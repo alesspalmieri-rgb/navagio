@@ -64,6 +64,24 @@ Fail residui: sella del rim, **tono dell'apron invertito** (più pallido delle p
 
 **Errori miei corretti in `CONVENTIONS.md`** — la direzione delle ombre: con sole SSE le ombre cadono a NNW, quindi il cuneo d'ombra sulla parte *meridionale* della spiaggia era geometricamente impossibile, come «concavo in sezione» contraddiceva la sporgenza. Trovati dal builder, fuori dal suo gap.
 
+## Round 05 — sella del rim, collare, tono dell'apron
+
+**Build** — 74 min, 462k token, 255 tool call.
+
+Sella: la scala di sezione del round 4 metteva il set-back più profondo al 33 % della corsa al 19 % della salita e portava il rim a 0,913, quindi l'ultimo quarto della faccia rientrava di **41,6 m** e gli ultimi 12 m di salita correvano a 10-30°. Corona di 30 m sulla mezzaluna con gate ad **arco** — tenuto piatto non produceva curvatura e il rumore residuo stampava comunque un minimo locale di 7,8 m. Risultato: minimo locale nel profilo della mezzaluna da 10,4 m a **3,96 m**, inclinazione dell'ultimo 20 % della salita da 10-30° a **84,6-85,9°**, `wallOverBeach` da 0,665 a **0,899**, `skyOverBeachPx` da 0,1003 a **0,0581**.
+
+Collare: non era l'apron. `bedSmooth` parametrizzava la piattaforma su `waterlineZ(x) − z`, e `waterlineZ` è definita per ogni x, quindi la piattaforma di 4,4-5,9 m che appartiene davanti alla spiaggia correva **attraverso tutta la cala** — 5,0-5,7 m di profondità per 100 m a sei metri dalla parete meridionale. Larghezza massima della banda sotto i 6 m alle basi di falesia fuori dalla mezzaluna: da **239,5 m a 2,0 m**. Trovata anche una seconda banda che il round 4 aveva mancato: il morso delle grotte lasciava una superficie di 11 m rivolta in alto a 17°, al sole, su calcare pallido, a ogni bocca di grotta.
+
+Tono dell'apron: il materiale roccia **non aveva alcun termine di visibilità del sole**, quindi ogni superficie rivolta in alto prendeva sole diretto non occluso. L'apron a 34° dava N·L = 0,582 contro 0 della parete che guarda a ponente: sette volte di luce diretta a favore dell'apron, e nessun albedo poteva invertirlo. Aggiunto `sunVisAt` marciato per vertice. Rapporto di luminanza apron/parete: da >1 a **0,516**, contro **0,50** misurato sulla fotografia.
+
+**Verdetto critico mondo** — `bar_wins`. 8 pass, 5 fail. Passano ora anche il rapporto altezza/lunghezza spiaggia (parete 430 px su spiaggia 440 px, cioè 1:1 come la panoramica), la parete di fondo continua, l'assenza di cupole, la roccia che entra in acqua e tutte e sette le inquadrature.
+
+**Tre regressioni su caratteristiche che passavano al round 4**: grotte e sottoscavo sul lato nord (il fix del cuneo luminoso alla base ha appiattito le bocche di grotta), promontorio sud (da «braccio lungo, quasi verticale» a «moncone corto e arrotondato, illuminato»), banda bagnata e lace di schiuma sulla battigia. Più due fail non regressivi: apron troppo ripido e rim del tutto spoglio, e piani piatti dei plateau fuori dalla cala.
+
+**Il critico di mondo è il gate di regressione.** Ririscorando tutte e sette le caratteristiche a ogni round, ha intercettato le tre regressioni senza che servisse un critico dedicato. Costa meno e vede di più. Da mettere in `PROTOCOL-v2.md`.
+
+**Quarto errore mio, dimostrato** — la clausola `cielo ≥ 8 %` e «nessun rim visibile sopra la sabbia» sono congiuntamente insoddisfacibili su qualunque inquadratura che contenga la mezzaluna, provato su 4860 candidati. Il rim della mezzaluna è l'elemento più distante da ogni camera legale, quindi ha sempre l'elevazione apparente più bassa. Clausola spostata sulle inquadrature senza spiaggia. Eliminato anche `CONVENTIONS-delta.md`, che conteneva ancora «rim posteriore più basso del rim laterale» — l'inverso dell'invariante attuale, e probabile origine del taglio di 64 m del round 2.
+
 ## Stato
 
 Pilota chiuso a due round su tre. Il terzo girerebbe sullo stesso protocollo e non testa niente di nuovo. Le conclusioni stanno in `PROTOCOL-v2.md` e in `CONVENTIONS-delta.md`.

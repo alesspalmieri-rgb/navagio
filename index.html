@@ -167,6 +167,40 @@ function inSea(x, z){
 // shelf outer edge and meadow line: irregular, lobed, follows nothing regular
 function edgeT(x){ return 94 + 17 * sm(x * 0.0118 + 3.1) + 7.5 * sm(x * 0.0305 + 11.7); }
 function meadowT(x){ return edgeT(x) + 16 + 5 * sm(x * 0.0163 - 4.4); }
+/* Where the pale pebble shelf exists at all. 1 in front of the sand, 0 where the shore is
+   rock, and this is the fix for the bright collar the critic named.
+
+   The profile below is parameterised on `waterlineZ(x) - z`, and `waterlineZ` is defined
+   for every x. So the 4.4-5.9 m pebble shelf that belongs in front of the beach ran right
+   across the cove: measured on the field, the bed at 6 m out from the southern inner wall
+   was 5.0-5.7 m deep for 100 m, and 0.9-4.7 m at the northern wall between z = 28 and
+   z = 104. A 200 m wall standing in five metres of pale water is the collar, and round 3's
+   apron-slope change from 32 to 51 degrees could not touch it because the collar was never
+   the apron — it was the shelf. CONVENTIONS: "rock enters deep water directly on the north
+   side and at both headland tips. No bright shallow collar or pale shelf may hug a cliff
+   base outside the crescent."
+
+   The crescent spans x = -111.5 to +84 as measured, so the transitions sit just outside it
+   and are 30 m wide, which is where the foot line and the waterline meet and the two
+   bathymetries agree on y = 0 anyway. */
+function shelfPresence(x, z){
+  /* Lobed, not axis-aligned. A gate on x alone cut the shelf along two lines of constant x,
+     and two straight north-south walls in the bathymetry printed the turquoise as a
+     rectangle with hard diagonal edges — a swimming pool, and a repeating straight feature
+     of exactly the kind the bar fails. Displacing the gate by +-25 m as z varies makes the
+     boundary a wandering line instead, at the same mean position. */
+  /* The wander is scaled by cross-shore distance, so at the shore the gate sits exactly on
+     the ends of the sand and out in the basin it lobes by up to 25 m. Unscaled, a 25 m
+     wander either ate the last 25 m of the crescent's shelf — leaving deep blue against the
+     sand at the beach's south quarter, where the measured cross-shore distance to 5.2 m of
+     depth fell from 68 m to 9 m — or pushed the shelf 25 m past the sand onto rock, which is
+     the collar again. The crescent runs x = -111.5 to +84 as measured, so the transitions
+     are placed just outside those, 17 m wide. */
+  const t = waterlineZ(x) - z;
+  const j = THREE.MathUtils.smoothstep(t, 8, 85) * (16 * sm(z * 0.021 + 3.7) + 9 * sm(z * 0.058 - 1.4));
+  return THREE.MathUtils.smoothstep(x + j, -128, -111)
+       * (1 - THREE.MathUtils.smoothstep(x + j, 84, 101));
+}
 
 // smooth bed profile (no micro-relief) — drives waves, colour and the drop-off line
 function bedSmooth(x, z){
@@ -187,12 +221,41 @@ function bedSmooth(x, z){
       y = -22.2 - 0.10 * (t - tM) - 0.16 * Math.pow(Math.max(0, t - 215), 1.15);
     }
   }
+  /* Rock shores plunge. Outside the crescent the bed leaves the foot of the rock on an
+     exponential that is 3.0 m down at one metre, 12.6 m at six and 20.4 m at twelve, and
+     asymptotes at 32 m — so the deep basin's own floor takes over as soon as it is deeper
+     than that, and `min` is what hands off between them without a seam. Blended by
+     shelfPresence, so in front of the sand nothing changes and the pebble shelf keeps the
+     profile above; on rock the shelf is gone. Only applied below the still waterline: at
+     the crescent's ends shelfPresence is already falling while the sand is still there,
+     and without the gate the plunge would carve the last metres of beach. */
+  const spX = shelfPresence(x, z);
+  if (y < 0.0 && spX < 0.999){
+    /* Two gates, and the second one is not optional. shelfPresence is a function of x
+       alone, so over the 34 m in which it falls it still has weight where the crescent's
+       sand is thinning — and the crescent's ends are exactly where the foot line comes
+       down onto the waterline, so a plunge keyed on x alone put 7.7 m of water 1.4 m
+       seaward of the waterline at x = -100 and cut the swash band off at the beach's
+       ends. The cross-shore gate stops it: the plunge shapes nothing inside the first
+       3 m of cross-shore distance and reaches full weight at 22 m, which is past any
+       run-up. On a rock shore the waterline lies tens of metres inland of the foot, so
+       `t` is large there and the gate is open. */
+    /* The weight scales the plunge itself and the plunge is then a floor, rather than the
+       weight interpolating between two beds. Interpolating, a weight of 0.14 applied to a
+       26 m plunge still took 3.6 m out of the bed and printed a step in the shelf at
+       x = -92; scaling, the same weight takes 0.75 m. Same limits at w = 0 and w = 1. */
+    const w = (1 - spX) * THREE.MathUtils.smoothstep(t, 3, 22);
+    if (w > 1e-4){
+      const plunge = -32 * (1 - Math.exp(-wallDist(x, z) / 9.2)) * w;
+      if (plunge < y) y = plunge;
+    }
+  }
   // Rock apron / talus where the walls plunge in. Steepened from 0.62 (32 deg) to
-  // 1.25 (51 deg): the new massing stands the headland tips and the whole northern
-  // wall in the deep basin, and a 32 deg ramp wrapped every one of them in a 15 m
-  // collar of turquoise, so a 200 m wall read as standing in a puddle. At 51 deg the
-  // pale collar is ~7 m wide, which is what the photographs show. This is the only
-  // change made to the bathymetry.
+  // 1.25 (51 deg) in round 3 and to 3.20 (72.7 deg) now: with the plunge above carrying
+  // the depth, the apron's only remaining job is to keep the baked field crossing y = 0
+  // within a fraction of a metre of the foot line, and at 72.7 degrees that crossing is
+  // 0.11 m wide instead of 0.27. It is no longer a ramp and no longer contributes any
+  // shallow band of its own.
   /* Round 3 started this apron at -1.4 m, which left a 4.4 m step to the +3.0 m
      land clamp below. The bake is 512^2 over 640x550 m, so a bilinear read across
      that step lifts every sea texel within about 1.9 m of the foot line toward
@@ -205,7 +268,7 @@ function bedSmooth(x, z){
      The pale collar is unchanged in width - it reaches -5.9 m at 4.8 m out
      against 4.4 m before. */
   const dw = wallDist(x, z);
-  const apron = 0.35 - 1.30 * dw;
+  const apron = 0.35 - 3.20 * dw;
   if (apron > y) y = apron;
   if (!inSea(x, z)) y = Math.max(y, 3.0 + 1.8 * Math.min(dw, 60));   // solid rock
   return Math.max(Math.min(y, 120), -80);
@@ -226,6 +289,18 @@ function bedDetail(x, z, yS){
   return yS + n * g * (0.75 + 1.4 * talus);
 }
 function pebbleBright(depth){ return 0.66 - 0.34 * THREE.MathUtils.smoothstep(depth, 2.5, 16.0); }
+/* Bed brightness as built, and the second half of the collar fix. Pale clean pebble is
+   what the crescent's wave-worked shelf is made of; submerged limestone at the foot of a
+   plunging wall is algae-dark, and in both photographs the water runs saturated blue right
+   up to the rock on the north side and at both tips. Two gates: the shelf's own presence,
+   and metres from the foot line, which also darkens the rocky corners at each end of the
+   crescent. Geometry alone was not enough — a two-metre band of bright bed under one metre
+   of water still reads as a bright collar. */
+function bedBright(x, z, depth, dw){
+  return pebbleBright(depth)
+       * (0.17 + 0.83 * shelfPresence(x, z))
+       * (0.22 + 0.78 * THREE.MathUtils.smoothstep(dw, 1.5, 19.0));
+}
 function posidoniaAt(x, z, depth, dw){
   let p = THREE.MathUtils.smoothstep(depth, 7.0, 10.5);   // meadow begins right at the lip
   p *= THREE.MathUtils.smoothstep(34.0, depth, 26.0) * 0 + (1 - THREE.MathUtils.smoothstep(depth, 27.0, 36.0));
@@ -265,7 +340,7 @@ for (let j = 0; j < N; j++){
     fBed[k] = bedDetail(x, z, ys);
     const depth = Math.max(0, -fBed[k]);
     const dw = wallDist(x, z);
-    fWhite[k] = ys > 0 ? 0.66 : pebbleBright(depth);
+    fWhite[k] = ys > 0 ? 0.66 : bedBright(x, z, depth, dw);
     fPosid[k] = ys > 0 ? 0 : posidoniaAt(x, z, depth, dw);
   }
 }
@@ -309,25 +384,59 @@ function rimHeight(x, z){
   // three wavelengths: 280 m, 170 m and 87 m. The short one matters most — with only
   // the long ones the skyline came out as one smooth arc, and a 200 m limestone rim
   // is a broken line of blocks and notches at 50-100 m.
-  let r = 200 + 11 * sm(x * 0.0225 + 2.0) + 6 * sm(z * 0.037 + 5.0) + 8.5 * sm(x * 0.072 + 4.4);
+  /* Amplitudes cut from 11/6/8.5 to 5.5/3.2/4.4. Round 4 gave the whole enclosure one
+     height and one noise field, and the noise alone was enough to put a 10.4 m local
+     minimum in the rim at x = +10, directly behind the sand: the crescent ran
+     193.3-214.7 m while the flanks ran 190.6-198.4 m, so the back rim was not the
+     highest part of the enclosure and was not continuous over the crescent. Halving
+     the amplitudes keeps the skyline broken at 50-100 m and leaves the crown below in
+     charge of the profile rather than the noise. */
+  /* Base 181, not 200: the crown below adds up to 30 m over the crescent and the figure
+     CONVENTIONS pins — y about 200 at the back of the beach — has to come out of the two
+     together, not out of the base alone. The back rim then runs 191-220 with a mean of
+     205, and the flanks 182-199, so the back rim is the highest part of the enclosure
+     while the enclosure itself keeps the height it had. */
+  let r = 181 + 5.5 * sm(x * 0.0225 + 2.0) + 3.2 * sm(z * 0.037 + 5.0) + 4.4 * sm(x * 0.072 + 4.4);
+  /* The crown over the crescent — CONVENTIONS: "the back rim is the highest part of the
+     enclosure and it is continuous. It never dips into a saddle behind the beach."
+     Gated in world space rather than on shoreY, and deliberately wide: keyed on the
+     crescent's own foot the crown went 0 to 28 m across two stations at each end of the
+     beach and cut a 65 degree notch into the skyline where the crescent closes on the
+     waterline. Over 110 m of z and 86 m of |x| the transition is 15 degrees of skyline
+     and the crown swallows the residual noise, so the profile across the crescent has
+     no local minimum at all. */
+  /* The |x| gate is an arch, not a plateau. Held flat out to |x + 14| = 104 the crown was
+     constant across the whole crescent and contributed no curvature at all, so the
+     residual noise still printed a 7.8 m local minimum at x = +13. Falling from 30 m at
+     the middle to 15 m at the crescent's ends puts more trend into the profile than the
+     noise has amplitude, and the profile stops having a minimum. */
+  r += 30 * THREE.MathUtils.smoothstep(z, 40, 150)
+          * (1 - 0.52 * THREE.MathUtils.smoothstep(Math.abs(x + 14), 26, 118));
   // Only the two headland tips fall away, and they fall away steeply: at a 105 m wide
   // taper the southern tip rounded over into exactly the convex nose the bar counts as
   // an automatic failure. A 68 m Gaussian drops the rim at about 45 deg over the last
   // stations, which reads as a ridge ending in a cliff.
   const tipS = Math.hypot(x + 116, (z + 214) * 0.90);
   const tipN = Math.hypot(x - 108, (z + 120) * 0.90);
-  r -= 58 * Math.exp(-Math.pow(tipS / 58, 2.2));
-  r -= 50 * Math.exp(-Math.pow(tipN / 52, 2.2));
+  r -= 54 * Math.exp(-Math.pow(tipS / 58, 2.2));
+  r -= 46 * Math.exp(-Math.pow(tipN / 52, 2.2));
   // the coast either side settles onto a lower plateau
   const far = THREE.MathUtils.clamp((Math.hypot(x, (z - 40) * 0.8) - 250) / 430, 0, 1);
-  return r * (1 - far) + (166 + 18 * sm(x * 0.0032 + 1.7)) * far;
+  return r * (1 - far) + (160 + 14 * sm(x * 0.0032 + 1.7)) * far;
 }
 // Horizontal run from the foot of the wall proper to the rim edge. The back wall
 // stands back furthest; the side walls are near-vertical; the headlands are sharper
 // still. Add the talus run to this for the figure the conventions pin at 60-120 m.
+/* 26 -> 34, not 25 -> 48. The horizontal run CONVENTIONS pins at 60-120 m from the back of
+   the beach is spent on the talus apron, which is where the convention itself puts the
+   collapsed material, and not on the wall. A first attempt spent it on the wall instead —
+   a 104 m run and a 44 m basal recess — and a 44 m recess reached over 30 m of rise is a
+   34 degree upward-facing ramp, in sun, on pale limestone: a bright terrace round the whole
+   base of the cove, which is the same class of defect as the bright shelf. The wall proper
+   is near-vertical everywhere now and the apron carries the setback. */
 function runAt(x, z){
   const back = THREE.MathUtils.smoothstep(z, 50, 150);
-  let R = 25 + 23 * back;
+  let R = 26 + 8 * back;
   const tip = Math.min(Math.hypot(x + 116, z + 214), Math.hypot(x - 108, z + 120));
   return R * (1 - 0.40 * Math.exp(-Math.pow(tip / 95, 2)));
 }
@@ -343,9 +452,24 @@ function talusAt(x, z){
   // apron still stood at full height where the crescent closes on the waterline, and
   // the loft's quads there twisted into a fan of pale shards at both corners of the
   // beach. The apron now closes 10-20 m before the sand does.
-  return 26 * THREE.MathUtils.smoothstep(z, 126, 170)
-            * THREE.MathUtils.smoothstep(shoreY(x, z), 0.10, 1.60)
-            * (1 - THREE.MathUtils.smoothstep(Math.abs(x + 13), 84, 104))
+  /* 52 m of run, not 26. This is where the 60-120 m CONVENTIONS pins between the back of the
+     beach and the rim now comes from: the apron at 34 degrees plus the wall's own 20 m basal
+     recess, and the wall above it stays near-vertical instead of being turned into a ramp to
+     make the number. The apron reaches 35 m of height at its widest, and in
+     bar-composition-overlook.jpg the vegetated band at the back of the sand is a band of
+     that order, not a fillet. */
+  /* Fourth revision of the wet gate, and it is the amplitude that forced it. shoreY reaches
+     1.60 m nine metres inland of the waterline, so `smoothstep(shoreY, 0.10, 1.60)` opened
+     the apron over about two stations at each end of the crescent — tolerable at 26 m of
+     run, a staircase of lit green wedges at 52 m. Keyed on the beach's own cross-shore
+     depth instead, the gate opens over 27 m of beach depth, which is four to five stations,
+     and the same two remaining gates then close it before the sand does. */
+  return 52 * THREE.MathUtils.smoothstep(z, 120, 172)
+            * THREE.MathUtils.smoothstep(z - waterlineZ(x), 3, 30)
+            // 58-114 rather than 84-104: over 20 m of |x| the apron's top edge climbed 5.5 m
+            // per station and its silhouette against the wall read as a staircase. Over 56 m
+            // the same closure is six or seven stations instead of two.
+            * (1 - THREE.MathUtils.smoothstep(Math.abs(x + 13), 58, 114))
             * (0.66 + 0.34 * (0.5 + 0.5 * sm(x * 0.055 + 1.7)));
 }
 // Wave-cut notch where the foot stands in water, deepening into three cave mouths
@@ -360,9 +484,24 @@ function talusAt(x, z){
    deep bite, because a cave mouth is a hole and its floor is in the dark. */
 function notchAt(x, z){
   const wet = 1 - THREE.MathUtils.smoothstep(shoreY(x, z), 0.15, 1.4);
+  return wet * 1.6;
+}
+/* Cave depth, separated from the general notch. Round 4 fixed the *general* bite — 1.6 m,
+   deepest at the lowest row above the water — and left the cave bite at 9 m on the same
+   ladder, whose first entry is 1.00. Row 2 sits at the waterline and row 3 at 3.4 m above
+   it, so a 10 m bite between them built an 11 m wide upward-facing surface at 17 degrees,
+   in sun, on pale limestone, at every cave mouth on the northern wall: measured on the
+   artifact at station 168 the face normals there ran to +-0.95 in y and the flat shading
+   printed them as a row of bright wedges. It is the same defect round 3 had at 20 degrees
+   and 9 m, in the one place round 4 did not look.
+   A cave mouth is a hole. The bite is now carried by the rows *at and below* the waterline
+   as well, so the recess is bounded by faces at 50-71 degrees and the only upward-facing
+   surface above water is the same 2.6 m at 53 degrees that every wet foot has. */
+function caveAt(x, z){
+  const wet = 1 - THREE.MathUtils.smoothstep(shoreY(x, z), 0.15, 1.4);
   const cave = Math.exp(-Math.pow((z - 44) / 24, 2)) + Math.exp(-Math.pow((z + 14) / 20, 2))
              + Math.exp(-Math.pow((z + 80) / 22, 2));
-  return wet * (1.6 + 9.0 * cave * THREE.MathUtils.smoothstep(x, 72, 106));
+  return wet * 9.0 * Math.min(1, cave) * THREE.MathUtils.smoothstep(x, 72, 106);
 }
 
 // Base-zone row heights, absolute above the foot. A wave-cut notch is 3-8 m tall and
@@ -378,19 +517,36 @@ const LT = [0.17, 0.37, 0.67, 1.00];         // the same ladder as fractions of 
 // maximum belongs at the bottom, and then no row is ever further out than the row
 // below it.
 const NOTCH_B = [1.00, 0.66, 0.22, 0.03];
+/* The cave's own ladder, over rows 0..6 — the submerged rows included, which is the point.
+   Full depth is held from the waterline to 7 m above it and then leans back out, so the
+   recess is a hole with an overhanging roof and no lit floor. The two submerged entries put
+   the cave's floor under the water, where it belongs and where the water column hides it. */
+const CAVE_B = [0.30, 0.70, 1.00, 1.00, 0.95, 0.62, 0.20];
 const TAL_COT = 1.483;                       // cot(34 deg): apron run per metre of rise
 // The wall proper: height fraction of (rim - WALL_Y), inward offset fraction of the
-// run. The offset peaks at row 2 and falls to row 6, which is the whole point: the
-// face leans about 13 m out over its own base across 96 m of rise, so from the beach
-// the rim is hidden behind the overhang and the sky is an opening rather than a
-// backdrop. The last two rows are the cliff-top shelf and its fall away inland.
+// run. The last two rows are the cliff-top shelf and its fall away inland.
 // Nineteen rows to the rim, not ten: at ten the flat-shaded bands were 18 m tall and
 // the wall read as a stack of plates. Halving the spacing halves the inclination step
 // between neighbouring bands, which is what the plate reading was made of.
 const WA = [0.000, 0.040, 0.080, 0.135, 0.190, 0.255, 0.325, 0.395, 0.470, 0.540,
             0.610, 0.675, 0.740, 0.798, 0.855, 0.898, 0.940, 0.980, 1.000, 0.995, 0.905];
-const WB = [0.000, 0.125, 0.240, 0.295, 0.330, 0.295, 0.255, 0.203, 0.155, 0.113,
-            0.075, 0.056, 0.045, 0.065, 0.100, 0.165, 0.250, 0.500, 0.913, 1.500, 2.400];
+/* The wall's inward offset, as a fraction of the run. CONVENTIONS pins the section as
+   "vertical to overhanging above a basal recess".
+
+   Round 4's ladder put its deepest set-back at 0.330 of the run at 19 % of the rise and
+   then took the rim to 0.913 — so the top quarter of the face leaned *back* 41.6 m, the
+   last 12 m of rise ran at 10-30 degrees, and the skyline over the crescent was a rounded
+   shoulder 11 m below the rim standing 66.5 m behind the sand. That shoulder is the "low
+   smooth saddle" the critic named: the silhouette was not the rim at all.
+
+   The recess now sits low and the face leans out to the rim, so the outermost row above the
+   recess *is* the rim and the roll-over happens on the plateau behind it. At the back wall's
+   34 m run: base zone 6.0 m in over 6.3 m of rise (46 deg), recess 20.4 m at 30 m of rise,
+   rim 6.1 m — 14.3 m of overhang over 150 m of rise, and the last 20 % of the rise runs at
+   86 degrees. On the flanks, at a 26 m run, the same ladder is a near-vertical face with a
+   15.6 m recess and a 4.7 m rim offset. */
+const WB = [0.000, 0.230, 0.430, 0.540, 0.600, 0.585, 0.560, 0.525, 0.480, 0.430,
+            0.380, 0.335, 0.295, 0.262, 0.235, 0.214, 0.198, 0.187, 0.180, 1.600, 2.800];
 const ROWS = 7 + WA.length;                  // 28
 const RIM_ROW = 7 + 18;                      // the rim edge
 const rowY = new Float64Array(ROWS), rowD = new Float64Array(ROWS);
@@ -398,7 +554,7 @@ const rowY = new Float64Array(ROWS), rowD = new Float64Array(ROWS);
 // Fill rowY / rowD for one station. `hs` scales the horizontal extent only.
 function wallRows(x, z, hs){
   const y0 = shoreY(x, z);
-  const Tw = talusAt(x, z) * hs, Nw = notchAt(x, z) * hs;
+  const Tw = talusAt(x, z) * hs, Nw = notchAt(x, z) * hs, Cw = caveAt(x, z) * hs;
   const H  = Math.max(58, rimHeight(x, z)), Rw = runAt(x, z) * hs;
   // How far the foot stands in water, blended. As a hard boolean this flipped the whole
   // base zone between two profiles from one station to the next, and the twisted quads
@@ -419,12 +575,13 @@ function wallRows(x, z, hs){
      foot is the 2.6 m between rowD[2] and rowD[3], at 52 degrees.
      Where the foot stands on sand the skirt rows tuck inland and stay buried, so the
      beach surface cannot z-fight against them. */
-  rowY[0] = mixw(y0 - 2.4, -16.0);  rowD[0] = mixw(2.0, -2.6);
-  rowY[1] = mixw(y0 - 0.8,  -4.0);  rowD[1] = mixw(0.7, -1.8);
-  rowY[2] = y0;                     rowD[2] = mixw(0.0, -1.0);
+  rowY[0] = mixw(y0 - 2.4, -16.0);  rowD[0] = mixw(2.0, -2.6 + CAVE_B[0] * Cw);
+  rowY[1] = mixw(y0 - 0.8,  -4.0);  rowD[1] = mixw(0.7, -1.8 + CAVE_B[1] * Cw);
+  rowY[2] = y0;                     rowD[2] = mixw(0.0, -1.0 + CAVE_B[2] * Cw);
   for (let k = 0; k < 4; k++){
     rowY[3 + k] = y0 + mixw(Math.max(LY[k] * 0.45, talH * LT[k]), LY[k]);
-    rowD[3 + k] = mixw(Math.max(NOTCH_B[k] * Nw, Tw * LT[k]), NOTCH_B[k] * Nw);
+    rowD[3 + k] = mixw(Math.max(NOTCH_B[k] * Nw, Tw * LT[k]),
+                       NOTCH_B[k] * Nw + CAVE_B[3 + k] * Cw);
   }
   // Vertical warp of the wall's ladder, +-5.5 % of its height along the base line.
   // Without it the height at which the face stops leaning back and starts leaning out
@@ -461,12 +618,35 @@ function cliffTop(x, z){
   if (q > rowD[RIM_ROW]) y = Math.max(y, rowY[RIM_ROW] + hillsAt(x, z) * THREE.MathUtils.smoothstep(q, rowD[RIM_ROW], rowD[RIM_ROW] + 60));
   return y;
 }
-// coarse cliff-top grid for the shadow march
-const cgW = 320, cgH = 300, CG = { x0: -900, z0: -900, x1: 900, z1: 700 };
+/* Cliff-top grid for the shadow march. 480x440 rather than 320x300: at 5.6 m per cell the
+   shadow the back wall throws onto the sand and the shelf carried visible 5.6 m steps in the
+   overhead framing once the crown steepened the gradient of `over` across the boundary. 3.75 m
+   per cell plus the wider penumbra below takes them out. The cost is 216k cliffTop() calls
+   against 96k, inside a bake that runs once. */
+const cgW = 480, cgH = 440, CG = { x0: -900, z0: -900, x1: 900, z1: 700 };
 const cTop = new Float32Array(cgW * cgH);
 for (let j = 0; j < cgH; j++){
   const z = CG.z0 + (j + 0.5) * (CG.z1 - CG.z0) / cgH;
   for (let i = 0; i < cgW; i++) cTop[j * cgW + i] = cliffTop(CG.x0 + (i + 0.5) * (CG.x1 - CG.x0) / cgW, z);
+}
+/* Smooth the caster, twice, three taps each way. `cliffTop` adds `hillsAt` behind the rim,
+   and `hillsAt` is value noise whose lattice spacing is 26, 13 and 6 m — a field with
+   derivative discontinuities on those lines. Round 4 read it 66 m inland of the sand, where
+   it had no say over the shadow on the beach; the rim now stands 40-55 m in, so the lattice
+   started deciding the shadow's edge and printed it as a staircase on the sand and the shelf
+   in the overhead framing. The mesh keeps its hills. Only the caster is smoothed, and a
+   shadow field that errs smooth is the right way to err. */
+for (let pass = 0; pass < 2; pass++){
+  const t = Float32Array.from(cTop);
+  for (let j = 0; j < cgH; j++) for (let i = 0; i < cgW; i++){
+    const i0 = Math.max(0, i - 1), i1 = Math.min(cgW - 1, i + 1);
+    cTop[j * cgW + i] = 0.25 * t[j * cgW + i0] + 0.5 * t[j * cgW + i] + 0.25 * t[j * cgW + i1];
+  }
+  const u = Float32Array.from(cTop);
+  for (let j = 0; j < cgH; j++) for (let i = 0; i < cgW; i++){
+    const j0 = Math.max(0, j - 1), j1 = Math.min(cgH - 1, j + 1);
+    cTop[j * cgW + i] = 0.25 * u[j0 * cgW + i] + 0.5 * u[j * cgW + i] + 0.25 * u[j1 * cgW + i];
+  }
 }
 function cTopAt(x, z){
   const u = (x - CG.x0) / (CG.x1 - CG.x0) * cgW - 0.5, v = (z - CG.z0) / (CG.z1 - CG.z0) * cgH - 0.5;
@@ -491,7 +671,11 @@ for (let j = 0; j < NS; j++){
       if (t <= 0.5) continue;
       over = Math.max(over, (t - d * sunTan) / Math.max(d, 6));
     }
-    sSun[j * NS + i] = 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.24);   // soft penumbra
+    // 0.42, not 0.24. The crown over the crescent raised the rock the march hits behind the
+    // sand, which steepened the gradient of `over` across the shadow's edge until the edge
+    // resolved inside one cell of the grid above and printed that cell as a staircase on the
+    // sand and on the shelf. The wider penumbra spreads the same edge over several cells.
+    sSun[j * NS + i] = 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.42);   // soft penumbra
     let vis = 0;
     for (let a = 0; a < 8; a++){
       const an = a * Math.PI / 4 + 0.31, cx = Math.cos(an), cz = Math.sin(an);
@@ -508,6 +692,42 @@ for (let j = 0; j < NS; j++){
     // fully enclosed corner is filled by bounce off shingle, walls and water
     sSky[j * NS + i] = THREE.MathUtils.clamp(vis / 8, 0.34, 1.0);
   }
+}
+/* Sun visibility on the rock itself, marched from a point at its own height against the
+   same monotone cliff-top hull the y = 0 bake marches against.
+
+   Round 4's cliff material carried no sun-visibility term of any kind: three's
+   directional light reaches every triangle whose normal faces it, so every upward-facing
+   surface inside the bowl took unoccluded direct sun. The largest upward-facing surface
+   in the cove is the talus apron — 34 degrees, standing at the foot of the back wall —
+   and at a 66 degree SSE sun its normal takes N.L = 0.582 while the wall above it, whose
+   normal looks WNW, takes 0. That is a factor of seven in direct light, and it is why the
+   apron rendered *paler* than the limestone whatever its albedo was; the inverted tone
+   relationship was a missing shadow, not a wrong colour.
+
+   The apron is geometrically in that wall's shadow: the sun ray leaving the foot of the
+   wall at z = 178 reaches the wall's own plane at z = 230 having climbed 151 m, and the
+   wall is 200 m tall, so nothing on the apron sees the sun. The same march also puts the
+   southern headland's inner face in shade, which is what CONVENTIONS asks of it.
+   Penumbra width and step schedule match the y = 0 bake so the rock and the sand agree
+   along the line where they meet. */
+function sunVisAt(x, y, z){
+  let over = 0;
+  for (let s = 1; s <= 30; s++){
+    const d = s * s * 0.50 + s * 1.7;
+    if (d > 600) break;
+    const t = cTopAt(x + sunStep.x * d, z + sunStep.y * d);
+    if (t <= 0.5) continue;
+    const o = (t - y - d * sunTan) / Math.max(d, 6);
+    if (o > over) over = o;
+  }
+  /* Penumbra 0 to 0.55, not the 0.24 the y = 0 bake uses. The bake reads a 256^2 field and
+     gets bilinear smoothing for free; this is evaluated per loft vertex and interpolated
+     across quads 7-9 m wide, so at 0.24 the shadow boundary where the apron's northern end
+     leaves the back wall's shadow was quantised to the quads and printed as a staircase of
+     lit wedges. The wider penumbra spreads the same boundary over six or seven quads.
+     `over` is negative wherever nothing blocks, so full sun is unaffected. */
+  return 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.55);
 }
 function shadAt(arr, x, z){
   const u = (x - REG.x0) / REG_W * NS - 0.5, v = (z - REG.z0) / REG_H * NS - 0.5;
@@ -764,6 +984,10 @@ scene.add(skyDome);
    staining, cave interiors and rockfall belong to the detail pass.
    --------------------------------------------------------------------- */
 let cliffMesh = null;
+/* The rim edge as built, one entry per loft station: the world position of the
+   RIM_ROW vertex plus the station it rises from. `__navRimProfile` reads this, so the
+   rim profile reported is the rim the mesh actually has and cannot drift from it. */
+const RIM_PTS = [];
 (function buildCliffs(){
   // resample the base polyline: dense inside the cove, coarse along the coast
   const st = [];
@@ -771,7 +995,16 @@ let cliffMesh = null;
     const a = WALL_PTS[i], b = WALL_PTS[i + 1];
     const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const mid = Math.hypot((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5 - 40);
-    const step = Math.max(5.5, 0.055 * mid);
+    /* Refined where the section changes fastest, which is the two corners of the crescent:
+       there the foot line leaves the waterline, the base zone crosses from the wet profile
+       to the dry one and the talus apron opens from nothing to its full 52 m of run, all
+       within a few stations. A quad that twists by more than its own width prints a wedge
+       whatever the gates do, and at 7.9 m of station spacing the apron's corner was a
+       staircase. 3.2 m there halves the twist per quad for about 900 extra triangles. */
+    const cz = (a[1] + b[1]) * 0.5, cx = (a[0] + b[0]) * 0.5;
+    const corner = Math.min(Math.hypot(cx + 108, cz - 132), Math.hypot(cx - 74, cz - 143));
+    const fine = 1 - 0.62 * Math.exp(-Math.pow(corner / 62, 2));
+    const step = Math.max(5.5 * fine, 0.055 * mid * fine);
     const n = Math.max(1, Math.ceil(len / step));
     for (let k = 0; k < n; k++) st.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
   }
@@ -853,13 +1086,36 @@ let cliffMesh = null;
   // is made against the geometry that is actually the rim and not against whatever
   // rock happens to be highest in the frame.
   const rimA = new Float32Array(M * ROWS);
+  /* Surface class, for the tone measurement. 1 = talus apron, 2 = wall proper below
+     the rim zone, 3 = rim edge and cliff-top cap, 0 = base/notch/skirt. The apron/wall
+     tone relationship the photographs fix is a ratio between classes 1 and 2, so the
+     ratio is read off tagged pixels of a rendered frame rather than asserted. */
+  const clsA = new Float32Array(M * ROWS);
+  const sunA = new Float32Array(M * ROWS);
   const idx = [];
-  const base = new THREE.Color(), SCRUB = new THREE.Color(0.206, 0.244, 0.126);
-  let o = 0, maxRim = 0, maxTerr = 0;
+  const base = new THREE.Color();
+  // The rim cap is sparse scrub on pale rock and stays where it was. The apron is closed
+  // maquis on collapsed material and is the darkest thing in the cove: in
+  // bar-composition-overlook.jpg it reads near sRGB (95, 105, 72) against limestone at
+  // (205, 200, 190), a linear luminance ratio of 0.25, and the albedo below is set to
+  // that ratio rather than to a taste.
+  const SCRUB = new THREE.Color(0.206, 0.244, 0.126);
+  // Blue is cut harder than the ratio alone needs. A shaded surface in this cove is lit by
+  // uSkyIrr (0.46, 0.62, 0.95) and a hemisphere light, so with MAQUIS at blue 0.062 the
+  // measured apron came out sRGB (87, 99, 97) — grey-teal, where the photograph's apron is
+  // olive. The albedo has to fight the sky's own colour, not match the target colour.
+  // Set by measurement, not by the target colour. The apron faces up, so it collects the
+  // hemisphere light at full strength while the walls collect half of it, and that alone is
+  // 1.6x of illumination in the apron's favour after the sun is gone. At MAQUIS
+  // (0.098, 0.130, 0.062) the measured frame gave an apron/wall luminance of 0.597 against
+  // the photograph's 0.50, so the albedo is scaled to land the *rendered* ratio on the
+  // photograph rather than the albedo ratio on an estimate.
+  const MAQUIS = new THREE.Color(0.068, 0.092, 0.012);
+  let o = 0, maxRim = 0, maxTerr = 0, sunMin = 1, sunApron = 0, sunApronN = 0;
   for (let i = 0; i < M; i++){
     const sx = st[i][0], sz = st[i][1], nx = nrm[i][0], nz = nrm[i][1];
     wallRows(sx, sz, hsc[i]);
-    const Tw = talusAt(sx, sz) * hsc[i], Nw = notchAt(sx, sz) * hsc[i];
+    const Tw = talusAt(sx, sz) * hsc[i], Cw = caveAt(sx, sz) * hsc[i];
     // Low-frequency modulation of the wall's set-back along the base line: bays and
     // buttresses at 40-90 m, which is what makes a 200 m wall read as concave in plan
     // from inside instead of as one swept surface.
@@ -887,6 +1143,15 @@ let cliffMesh = null;
       }
       pos[o] = x; pos[o + 1] = y; pos[o + 2] = z;
       rimA[i * ROWS + k] = k >= RIM_ROW - 2 ? 1 : 0;
+      const cls = k >= RIM_ROW - 2 ? 3 : k >= 7 ? 2 : (k >= 3 && Tw > 5.0) ? 1 : 0;
+      clsA[i * ROWS + k] = cls;
+      const sv = sunVisAt(x, y, z);
+      sunA[i * ROWS + k] = sv;
+      if (sv < sunMin) sunMin = sv;
+      if (cls === 1){ sunApron += sv; sunApronN++; }
+      if (k === RIM_ROW) RIM_PTS.push({ x: +x.toFixed(2), y: +y.toFixed(2), z: +z.toFixed(2),
+                                        sx: +sx.toFixed(2), sz: +sz.toFixed(2),
+                                        run: +q.toFixed(2), foot: +rowY[2].toFixed(2) });
       /* Pale Zakynthos limestone. Low-frequency only: rows are 10-25 m apart, so
          finer noise interpolates into vertical smears instead of reading as rock.
          The base is wet-dark and the recess under the overhang sees little sky —
@@ -902,7 +1167,9 @@ let cliffMesh = null;
       // right down to a wet band 2-4 m tall. What is genuinely dark is the inside of
       // the notch and the cave mouths, so that is where the occlusion is spent.
       let l = mot * (0.70 + 0.30 * THREE.MathUtils.smoothstep(y - rowY[2], 4.0, 95.0));
-      if (k >= 3 && k <= 6 && Nw > 1.0) l *= 1 - 0.44 * Math.min(1, Nw / 12);
+      // the inside of a cave mouth is a hole and sees almost no sky, so that is where the
+      // occlusion is spent; the 1.6 m general notch is too shallow to darken anything
+      if (k <= 6 && Cw > 1.0) l *= 1 - 0.52 * Math.min(1, Cw / 9);
       // Wetted zone. Round 3 stepped this at y < 3.2 with a flat 0.74, which printed a
       // hard line and left the 2.6 m ramp at the foot reading as bright rock. Smoothed
       // over 0-4 m and taken to 0.66, which is the 2-4 m dark band both photographs
@@ -910,11 +1177,19 @@ let cliffMesh = null;
       // detail - strata, gullies, staining, rockfall - stays with the detail pass.
       l *= 1 - 0.34 * (1 - THREE.MathUtils.smoothstep(y, 0.0, 4.0));
       base.setRGB(0.760 * l, 0.735 * l, 0.672 * l);
-      // vegetation: the talus apron, and the scrub cap along the rim and cliff top
-      let veg = 0;
-      if (k >= 3 && k <= 6 && Tw > 5.0) veg = 0.52 + 0.34 * fbm(x * 0.055 + 3.0, z * 0.055 + 9.0);
-      else if (k >= RIM_ROW) veg = 0.26 + 0.44 * fbm(x * 0.031 + 7.0, z * 0.031 - 4.0);
-      if (veg > 0) base.lerp(SCRUB, Math.min(veg, 0.88));
+      /* Vegetation: the talus apron, and the scrub cap along the rim and cliff top. The
+         apron's coverage went from 0.52-0.86 of SCRUB to 0.78-0.94 of MAQUIS, which takes
+         its linear albedo from about (0.34, 0.36, 0.28) to (0.13, 0.16, 0.09) — from 3 %
+         brighter than the limestone it stands under to 0.24 of it, which is the ratio the
+         photographs show. Albedo alone could not have fixed the tone: with the apron in
+         full sun and the wall in shade the illumination ratio was seven to one the other
+         way, and it took the sun-visibility term above to make the albedo decide. */
+      let veg = 0, vcol = SCRUB;
+      if (k >= 3 && k <= 6 && Tw > 5.0){
+        veg = 0.86 + 0.11 * fbm(x * 0.055 + 3.0, z * 0.055 + 9.0);
+        vcol = MAQUIS;
+      } else if (k >= RIM_ROW) veg = 0.26 + 0.44 * fbm(x * 0.031 + 7.0, z * 0.031 - 4.0);
+      if (veg > 0) base.lerp(vcol, Math.min(veg, 0.97));
       col[o] = base.r; col[o + 1] = base.g; col[o + 2] = base.b;
       o += 3;
     }
@@ -926,7 +1201,21 @@ let cliffMesh = null;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  /* Smooth the sun visibility along the base line, three taps, twice. It is marched against
+     a 5.6 m cliff-top grid at discrete step distances and then interpolated across quads
+     7-9 m wide, so the shadow boundary the southern headland throws onto the northern wall
+     came out as blocks the size of a quad. Smoothing along the station axis only leaves the
+     boundary where it is and takes the steps out of it; it costs nothing at run time. */
+  for (let pass = 0; pass < 2; pass++){
+    const t = Float32Array.from(sunA);
+    for (let i = 0; i < M; i++){
+      const a = Math.max(0, i - 1) * ROWS, b = i * ROWS, c = Math.min(M - 1, i + 1) * ROWS;
+      for (let k = 0; k < ROWS; k++) sunA[b + k] = 0.25 * t[a + k] + 0.5 * t[b + k] + 0.25 * t[c + k];
+    }
+  }
   g.setAttribute('aRim', new THREE.BufferAttribute(rimA, 1));
+  g.setAttribute('aClass', new THREE.BufferAttribute(clsA, 1));
+  g.setAttribute('aSun', new THREE.BufferAttribute(sunA, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   // flat shading: coarse massing reads as faceted rock instead of melted wax
@@ -958,26 +1247,40 @@ let cliffMesh = null;
   const CLIFF_GAIN = 1.40;
   // a copy, not the shared vector: SeaFloor and WaterSurface hold BOUNCE by reference
   const CLIFF_BOUNCE = BOUNCE.clone();
+  /* Third correction, and the one round 4 was missing entirely: the rock's own sun
+     visibility. `aSun` is marched per vertex against the cliff-top hull, and it gates the
+     direct term only — sky and bounce are unoccluded by construction, since the sky
+     visibility the enclosure loses is already spent in the vertex colour's occlusion
+     term. Without this every upward-facing surface in the bowl was lit as though the
+     200 m wall above it were not there. */
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uCliffGain = { value: CLIFF_GAIN };
     sh.uniforms.uCliffBounce = { value: CLIFF_BOUNCE };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aSun;\nvarying float vSun;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSun = aSun;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;')
+      .replace('#include <common>',
+        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nvarying float vSun;')
       .replace('#include <aomap_fragment>', [
-        'reflectedLight.directDiffuse   *= uCliffGain;',
+        'reflectedLight.directDiffuse   *= uCliffGain * vSun;',
+        'reflectedLight.directSpecular  *= vSun;',
         'reflectedLight.indirectDiffuse *= uCliffGain;',
         'reflectedLight.indirectDiffuse += diffuseColor.rgb * uCliffBounce * clamp(0.62 - 0.62 * normal.y, 0.0, 1.30);',
         '#include <aomap_fragment>'
       ].join('\n'));
   };
-  m.customProgramCacheKey = () => 'navCliffShading';
+  m.customProgramCacheKey = () => 'navCliffShading2';
   m.userData.bounce = CLIFF_BOUNCE;   // held by reference by the uniform: live-tunable
   cliffMesh = new THREE.Mesh(g, m);
   cliffMesh.layers.enable(REFLECT_LAYER);
   cliffMesh.frustumCulled = false;
   scene.add(cliffMesh);
   console.info('[navagio] cliff stations', M, 'rows', ROWS, 'tris', (idx.length / 3 | 0),
-               'max rim', maxRim.toFixed(1) + ' m', 'cliff-top relief +-' + maxTerr.toFixed(1) + ' m');
+               'max rim', maxRim.toFixed(1) + ' m', 'cliff-top relief +-' + maxTerr.toFixed(1) + ' m',
+               '| sun vis: min', sunMin.toFixed(3),
+               'mean on the talus apron', (sunApronN ? sunApron / sunApronN : 1).toFixed(3),
+               'over', sunApronN, 'vertices');
 })();
 
 /* ---------------------------------------------------------------------
@@ -1111,6 +1414,18 @@ let floorMesh = null;
   // defined by this flag and by nothing else, so "the beach exists only inside the
   // crescent" is a property of the geometry that a pixel count can test.
   const bea = new Float32Array((nx + 1) * (nz + 1));
+  /* Metres from the foot of the rock, and the bed's own height, per vertex. These are
+     what the collar measurement counts on: "shallow bed at a cliff base outside the
+     crescent" is (aBeach == 0) and (aWall small) and (bed shallower than the
+     threshold), all three read off the geometry the mesh is built from. */
+  const wal = new Float32Array((nx + 1) * (nz + 1));
+  /* And whether this metre of bed belongs to the crescent's shelf or to a rock shore.
+     `aBeach` cannot answer that: it flags the *dry* sand, so every submerged metre in front
+     of the beach reads as "outside the crescent" and the collar count then included the
+     crescent's own pale shelf wherever it reached toward a corner — 992 px of the
+     `deep-basin` frame, none of it a collar. shelfPresence is the authority the bathymetry
+     itself is built on, so the measurement uses the same one. */
+  const shf = new Float32Array((nx + 1) * (nz + 1));
   let o = 0, ob = 0, dryOut = 0;
   for (let j = 0; j <= nz; j++){
     const z = zs[j];
@@ -1146,6 +1461,8 @@ let floorMesh = null;
         if (!cres && dw < 3.5) y = Math.min(y, bedSmooth(x, z));
       }
       pos[o++] = x; pos[o++] = y; pos[o++] = z;
+      wal[ob] = Math.min(dw, 120);
+      shf[ob] = shelfPresence(x, z);
       bea[ob++] = cres ? 1 : 0;
       if (sea && y > 0.02 && !cres) dryOut++;
     }
@@ -1161,6 +1478,8 @@ let floorMesh = null;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('aBeach', new THREE.BufferAttribute(bea, 1));
+  g.setAttribute('aWall', new THREE.BufferAttribute(wal, 1));
+  g.setAttribute('aShelf', new THREE.BufferAttribute(shf, 1));
   g.setIndex(idx);
   const mesh = new THREE.Mesh(g, seaFloorMat);
   mesh.frustumCulled = false;
@@ -1783,6 +2102,11 @@ controls.update();
    ===================================================================== */
 const ID = { NONE: 0, SKY: 40, ROCK: 80, RIM: 120, BEACH: 160, BED: 200, WATER: 240 };
 const idC = v => (v / 255).toFixed(6);
+// The collar's two thresholds, declared once: metres of depth that still counts as a
+// pale shallow shelf, and metres from the foot of the rock that still counts as
+// hugging it. 6 m is the depth at which the baked pebble brightness is still within
+// 12 % of its shallow-water maximum, so it is the band that renders pale.
+const COLLAR_DEEP = 6.0, COLLAR_NEAR = 26.0, COLLAR_HUG = 8.0;
 const idMats = (() => {
   const idSky = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
@@ -1803,6 +2127,35 @@ const idMats = (() => {
         gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `varying float vB; varying float vY;
       void main(){ gl_FragColor = vec4((vY > 0.02 && vB > 0.5) ? ${idC(ID.BEACH)} : ${idC(ID.BED)}, 0.0, 0.0, 1.0); }`
+  });
+  /* Collar mask for the bed. CONVENTIONS: rock enters deep water directly on the north
+     side and at both tips, and no pale shelf may hug a cliff base outside the crescent.
+     Rendered with the water surface hidden, so every pixel of bed that lies under the
+     shallow collar is visible and countable; the cliff stays in the pass so rock
+     occludes correctly. R tags bed standing above the water, G tags bed shallower than
+     COLLAR_DEEP, both only outside the crescent and only within COLLAR_NEAR of the foot
+     of the rock. Ids are written raw and read back exactly. */
+  const idCollar = new THREE.ShaderMaterial({
+    fog: false,
+    vertexShader: `attribute float aBeach; attribute float aWall; attribute float aShelf;
+      varying float vB; varying float vY; varying float vW; varying float vS;
+      void main(){ vB = aBeach; vY = position.y; vW = aWall; vS = aShelf;
+        gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying float vB; varying float vY; varying float vW; varying float vS;
+      void main(){
+        // rock shore, by the same authority the bathymetry is built on, and not dry sand
+        float out_ = step(vB, 0.5) * step(vS, 0.5);
+        float shallow = out_ * step(-${COLLAR_DEEP.toFixed(1)}, vY) * step(vY, 0.02);
+        float dry = out_ * step(0.02, vY) * step(vW, ${COLLAR_NEAR.toFixed(1)});
+        /* Two radii, because one number cannot separate a band hugging the rock from the
+           crescent's own shelf reaching toward the corners. G is the wide radius; B carries
+           the tight one: 0.25 marks any bed pixel, 0.75 marks bed shallower than COLLAR_DEEP
+           within COLLAR_HUG metres of the foot, which is what "hugging a cliff base" means. */
+        float wide = shallow * step(vW, ${COLLAR_NEAR.toFixed(1)});
+        float hug  = shallow * step(vW, ${COLLAR_HUG.toFixed(1)});
+        gl_FragColor = vec4(dry, wide, hug > 0.5 ? 0.75 : 0.25, 1.0);
+        // B: 0.25 on every bed pixel, 0.75 on the tight-radius collar
+      }`
   });
   // Same vertex displacement and same discard as waterMat, sharing its uniform
   // objects by reference so the surface tested is the surface rendered.
@@ -1836,26 +2189,59 @@ const idMats = (() => {
         gl_FragColor = vec4(${idC(ID.WATER)}, 0.0, 0.0, 1.0);
       }`
   });
-  return { sky: idSky, cliff: idCliff, floor: idFloor, water: idWater };
+  /* Surface-class mask for the cliff, paired with a normal render of the same frame so
+     the apron/wall tone relationship is a measured ratio of rendered pixels. */
+  const idClass = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, fog: false,
+    vertexShader: `attribute float aClass; varying float vC;
+      void main(){ vC = aClass; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying float vC;
+      void main(){ gl_FragColor = vec4(vC / 8.0, 0.0, 0.0, 1.0); }`
+  });
+  // modelViewMatrix, not viewMatrix: the sky dome carries a position, the floor and the
+  // water meshes carry an identity matrix, and this one material has to serve all three.
+  const idBlack = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, fog: false,
+    vertexShader: `void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `void main(){ gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); }`
+  });
+  return { sky: idSky, cliff: idCliff, floor: idFloor, water: idWater,
+           collar: idCollar, cls: idClass, black: idBlack };
 })();
 
 const IDW = 320;
-let idTarget = null, idBuf = null, idH = 0;
+let idTarget = null, idBuf = null, idH = 0, toneTarget = null, toneBuf = null;
 function idResize(){
   const h = Math.max(8, Math.round(IDW / Math.max(camera.aspect, 1e-3)));
   if (idTarget && h === idH) return;
   if (idTarget) idTarget.dispose();
+  if (toneTarget) toneTarget.dispose();
   idH = h;
   idTarget = new THREE.WebGLRenderTarget(IDW, idH, {
     minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
     type: THREE.UnsignedByteType, depthBuffer: true, generateMipmaps: false
   });
   idBuf = new Uint8Array(IDW * idH * 4);
+  /* The tone target carries SRGBColorSpace so the readback is the same sRGB byte the
+     canvas would show: `<colorspace_fragment>` and three's own output transform both
+     resolve against the target's colour space, so a mean taken here is a mean of
+     displayed values and can be compared with a value read off a photograph. */
+  toneTarget = new THREE.WebGLRenderTarget(IDW, idH, {
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    type: THREE.UnsignedByteType, depthBuffer: true, generateMipmaps: false,
+    colorSpace: THREE.SRGBColorSpace
+  });
+  toneBuf = new Uint8Array(IDW * idH * 4);
 }
 
 const _idSaveP = new THREE.Vector3(), _idSaveT = new THREE.Vector3(), _idAim = new THREE.Vector3();
 const _idClear = new THREE.Color();
-function idPass(p, t, fov){
+/* One pass, three material sets. `mode` is 'id' (the clause pass), 'collar' (the bed's
+   shallow-shelf mask, water hidden so the bed under the collar is visible) or 'class'
+   (the cliff's surface-class mask). Same camera, same target, same raw readback in all
+   three, so a count taken in one mode lines up pixel for pixel with a count taken in
+   another. */
+function idPass(p, t, fov, mode){
   idResize();
   _idSaveP.copy(camera.position); _idSaveT.copy(controls.target);
   const saveFov = camera.fov;
@@ -1867,22 +2253,35 @@ function idPass(p, t, fov){
 
   const mS = skyDome.material, mC = cliffMesh.material, mF = floorMesh.material,
         mW0 = waterMeshes[0].material, mW1 = waterMeshes[1].material;
-  skyDome.material = idMats.sky; cliffMesh.material = idMats.cliff;
-  floorMesh.material = idMats.floor;
-  waterMeshes[0].material = idMats.water; waterMeshes[1].material = idMats.water;
+  const vW0 = waterMeshes[0].visible, vW1 = waterMeshes[1].visible;
+  if (mode === 'collar'){
+    skyDome.material = idMats.black; cliffMesh.material = idMats.black;
+    floorMesh.material = idMats.collar;
+    waterMeshes[0].visible = waterMeshes[1].visible = false;
+  } else if (mode === 'class'){
+    skyDome.material = idMats.black; cliffMesh.material = idMats.cls;
+    floorMesh.material = idMats.black;
+    waterMeshes[0].visible = waterMeshes[1].visible = false;
+  } else if (mode !== 'real'){
+    skyDome.material = idMats.sky; cliffMesh.material = idMats.cliff;
+    floorMesh.material = idMats.floor;
+    waterMeshes[0].material = idMats.water; waterMeshes[1].material = idMats.water;
+  }
 
   renderer.getClearColor(_idClear);
   const saveAlpha = renderer.getClearAlpha();
-  renderer.setClearColor(0x000000, 1);
-  renderer.setRenderTarget(idTarget);
+  if (mode !== 'real') renderer.setClearColor(0x000000, 1);
+  renderer.setRenderTarget(mode === 'real' ? toneTarget : idTarget);
   renderer.clear(true, true, false);
   renderer.render(scene, camera);
-  renderer.readRenderTargetPixels(idTarget, 0, 0, IDW, idH, idBuf);
+  renderer.readRenderTargetPixels(mode === 'real' ? toneTarget : idTarget,
+                                  0, 0, IDW, idH, mode === 'real' ? toneBuf : idBuf);
   renderer.setRenderTarget(null);
   renderer.setClearColor(_idClear, saveAlpha);
 
   skyDome.material = mS; cliffMesh.material = mC; floorMesh.material = mF;
   waterMeshes[0].material = mW0; waterMeshes[1].material = mW1;
+  waterMeshes[0].visible = vW0; waterMeshes[1].visible = vW1;
   camera.position.copy(_idSaveP); controls.target.copy(_idSaveT);
   camera.fov = saveFov; camera.updateProjectionMatrix(); camera.lookAt(controls.target);
 }
@@ -1905,24 +2304,37 @@ function idStats(){
   }
   // per-column silhouette: what the first thing below the sky actually is
   let rimCols = 0, rockCols = 0, waterCols = 0, wcols = 0;
-  const wallH = [];
+  /* CONVENTIONS: the back rim is continuous and never dips into a saddle behind the
+     beach; in the photographs the face runs out of the top of the frame with no rim
+     visible above the sand. That is one countable thing — a column that contains
+     beach and also contains sky — so it is counted here rather than judged. `skyBeachPx`
+     is the area of the V, `skyOverBeachCols` its width, both as fractions of the frame.
+     `beachCols` is reported with them so a zero can be told apart from "no beach". */
+  let beachCols = 0, skyBeachCols = 0, skyBeachPx = 0;
+  const wallH = [], wallB = [];
   for (let x = 0; x < IDW; x++){
-    let firstId = 0, firstY = -1, waterY = -1;
+    let firstId = 0, firstY = -1, waterY = -1, hasBeach = 0, skyPx = 0, beachTop = -1;
     for (let y = idH - 1; y >= 0; y--){
       const v = idBuf[(y * IDW + x) * 4];
       if (firstY < 0 && v !== ID.SKY && v !== ID.NONE){ firstId = v; firstY = y; }
       if (waterY < 0 && v === ID.WATER) waterY = y;
-      if (firstY >= 0 && waterY >= 0) break;
+      if (v === ID.BEACH){ hasBeach = 1; if (beachTop < 0) beachTop = y; }
+      if (v === ID.SKY) skyPx++;
     }
     if (firstId === ID.RIM){ rimCols++; rockCols++; }
     else if (firstId === ID.ROCK) rockCols++;
     else if (firstId === ID.WATER) waterCols++;
     if (waterY >= 0) wcols++;
+    if (hasBeach){ beachCols++; if (skyPx > 0){ skyBeachCols++; skyBeachPx += skyPx; } }
     // apparent height of rock above the water in this column, in pixels
     if (waterY >= 0 && (firstId === ID.ROCK || firstId === ID.RIM) && firstY > waterY) wallH.push(firstY - waterY);
+    // and above the sand, which is the ratio CONVENTIONS pins at about one to one
+    if (beachTop >= 0 && (firstId === ID.ROCK || firstId === ID.RIM) && firstY > beachTop) wallB.push(firstY - beachTop);
   }
   wallH.sort((a, b) => a - b);
+  wallB.sort((a, b) => a - b);
   const med = wallH.length ? wallH[wallH.length >> 1] : 0;
+  const medB = wallB.length ? wallB[wallB.length >> 1] : 0;
   const f = v => +(v / n).toFixed(4);
   return {
     px: [IDW, idH],
@@ -1930,10 +2342,60 @@ function idStats(){
     water: f(c.water), sky: f(c.sky), beach: f(c.beach), bed: f(c.bed), none: f(c.none),
     rimCols: +(rimCols / IDW).toFixed(4), rockCols: +(rockCols / IDW).toFixed(4),
     horizonCols: +(waterCols / IDW).toFixed(4),
+    beachCols: +(beachCols / IDW).toFixed(4),
+    skyOverBeachCols: +(skyBeachCols / IDW).toFixed(4),
+    skyOverBeachPx: f(skyBeachPx),
     // the ratio the photographs are read by: apparent wall height over apparent
     // water width, both in pixels of the same frame
-    wallOverWater: wcols ? +(med / wcols).toFixed(3) : 0
+    wallOverWater: wcols ? +(med / wcols).toFixed(3) : 0,
+    /* And the ratio CONVENTIONS states directly — "height above the beach is roughly
+       equal to the beach's length" — as apparent wall above the sand over the apparent
+       length of the sand, in pixels of the same frame. This is the number the lead read
+       at 0.70 on the round-4 artifact. */
+    wallOverBeach: beachCols ? +(medB / beachCols).toFixed(3) : 0
   };
+}
+
+/* Counts from the collar mask. `dry` is bed standing above the water at a cliff base
+   outside the crescent — the white ring; `shallow` is bed under less than COLLAR_DEEP
+   metres of water there — the pale collar. Both as fractions of the whole frame, and
+   both also as fractions of the frame's non-sky area so a close framing and a wide one
+   can be compared. */
+function collarStats(){
+  const n = IDW * idH;
+  let dry = 0, shallow = 0, hug = 0, bed = 0;
+  for (let i = 0; i < n; i++){
+    const r = idBuf[i * 4], g = idBuf[i * 4 + 1], b = idBuf[i * 4 + 2];
+    if (b > 32) bed++;                        // 0.25 in B marks every bed pixel
+    if (b > 128) hug++;                       // 0.75 marks the tight-radius collar
+    if (r > 128) dry++;
+    if (g > 128) shallow++;
+  }
+  return { dryPx: dry, shallowPx: shallow, hugPx: hug, bedPx: bed, framePx: n,
+           dryFrac: +(dry / n).toFixed(5), shallowFrac: +(shallow / n).toFixed(5),
+           hugFrac: +(hug / n).toFixed(5),
+           deepM: COLLAR_DEEP, nearM: COLLAR_NEAR, hugM: COLLAR_HUG };
+}
+/* Mean displayed sRGB per cliff surface class, over a normal render of the same frame.
+   Class 1 is the talus apron, class 2 the wall proper. The photographs put the apron
+   darker than the limestone, so the number that matters is apron luminance over wall
+   luminance, and it is a ratio of rendered pixels rather than a claim about albedo. */
+function toneStats(){
+  const n = IDW * idH;
+  const acc = [0, 0, 0, 0].map(() => ({ n: 0, r: 0, g: 0, b: 0 }));
+  for (let i = 0; i < n; i++){
+    const c = Math.round(idBuf[i * 4] / 255 * 8);
+    if (c < 1 || c > 3) continue;
+    const a = acc[c];
+    a.n++; a.r += toneBuf[i * 4]; a.g += toneBuf[i * 4 + 1]; a.b += toneBuf[i * 4 + 2];
+  }
+  const lum = a => a.n ? (0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b) / a.n : 0;
+  const mean = a => a.n ? [Math.round(a.r / a.n), Math.round(a.g / a.n), Math.round(a.b / a.n)] : null;
+  const la = lum(acc[1]), lw = lum(acc[2]);
+  return { apronPx: acc[1].n, wallPx: acc[2].n, rimPx: acc[3].n,
+           apronSrgb: mean(acc[1]), wallSrgb: mean(acc[2]), rimSrgb: mean(acc[3]),
+           apronLum: +la.toFixed(1), wallLum: +lw.toFixed(1),
+           apronOverWall: lw > 0 ? +(la / lw).toFixed(3) : null };
 }
 
 /* ---- camera clearance, in metres ---- */
@@ -2056,15 +2518,31 @@ const FRAMINGS = {
     // rim-against-sky clause, because this is the framing that carries it.
     need: { rock: [0.45, 0.75], water: [0.15, 1], sky: [0.08, 1], beach: [0.008, 1],
             bed: [0, 0.015], rimCols: [0.10, 1] },
-    prefer: s => s.wallOverWater,
+    /* Chosen on the two numbers CONVENTIONS names for this frame: the apparent wall above
+       the sand against the apparent length of the sand, which the convention pins at about
+       one to one, minus the area of sky standing over the sand, which the convention
+       forbids. Round 4 chose on `wallOverWater` alone, and `wallOverWater` is blind to both
+       — it measures the wall against the water's width, so a camera that spreads the
+       crescent across the frame and opens a V above it scores the same as one that does
+       not. The weight is 3, declared: one point of `skyOverBeachPx` costs three of the
+       ratio, so 1 % of the frame's area trades against 0.03 of the ratio. The clauses are
+       untouched, so nothing registers on this preference that would not have registered
+       before. */
+    prefer: s => s.wallOverBeach - 3 * s.skyOverBeachPx,
     cands(){
       const o = [];
-      for (const pz of [-195, -155, -115, -75])
-        for (const py of [16, 26, 38, 52])
-          for (const px of [-28, 0])
-            for (const ty of [55, 85])
-              for (const fov of [70, 80])
-                o.push({ p: [px, py, pz], t: [px * 0.2, ty, 172], fov });
+      /* Widened on three axes at once, because the placement that minimises the V is not
+         on the axis and not at the mouth. Round 4 offered only pz -195..-75 — every
+         candidate outside or at the mouth, 250-370 m from the sand, which is the distance
+         that makes the back rim the lowest thing in the frame. Interior stations and
+         off-axis aims are now in the search; the clause set still decides. */
+      for (const pz of [-195, -155, -115, -75, -40])
+        for (const py of [16, 30, 52, 74])
+          for (const px of [-64, -28, 0, 28, 64])
+            for (const tx of [-45, 0, 45])
+              for (const ty of [70])
+                for (const fov of [70, 80])
+                  o.push({ p: [px, py, pz], t: [tx, ty, 172], fov });
       return o;
     }
   },
@@ -2082,15 +2560,16 @@ const FRAMINGS = {
        `shore-band`. */
     need: { rock: [0.45, 0.75], water: [0.15, 1], sky: [0.08, 1], beach: [0.008, 1],
             bed: [0, 0.015], rockCols: [0.50, 1] },
-    prefer: s => s.wallOverWater,
+    prefer: s => s.wallOverBeach - 3 * s.skyOverBeachPx,
     cands(){
       const o = [];
-      for (const pz of [6, 16, 26])
-        for (const px of [-46, -22, 4])
+      for (const pz of [-14, 6, 16, 26])
+        for (const px of [-46, -22, 4, 30])
           for (const py of [1.6, 2.6])
-            for (const ty of [70, 95])
-              for (const fov of [70, 80])
-                o.push({ p: [px, py, pz], t: [34, ty, 168], fov });
+            for (const tx of [-20, 12, 34])
+              for (const ty of [70, 95])
+                for (const fov of [70, 80])
+                  o.push({ p: [px, py, pz], t: [tx, ty, 168], fov });
       return o;
     }
   },
@@ -2361,6 +2840,29 @@ window.__navScene = scene;
 window.__navRenderer = renderer;
 window.__navFloor = seaFloorMat;
 window.__navCliffs = cliffMesh;     // the massing, for the lead's numeric geometry checks
+/* World position under a normalised screen point, for the lead's and the builder's own
+   identification of what a pixel is standing on. Returns the hit on the cliff or the bed
+   with the loft row and station it belongs to, so an artefact seen in a frame can be traced
+   to the rows that made it instead of guessed at. */
+window.__navPick = function (ndcX, ndcY){
+  const rc = new THREE.Raycaster();
+  rc.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+  rc.far = 4000;
+  const hits = rc.intersectObjects([cliffMesh, floorMesh], false);
+  if (!hits.length) return null;
+  const h = hits[0];
+  const out = { object: h.object === cliffMesh ? 'cliff' : 'floor',
+                point: h.point.toArray().map(v => +v.toFixed(2)), dist: +h.distance.toFixed(1) };
+  if (h.object === cliffMesh && h.face){
+    const v = h.face.a, i = Math.floor(v / ROWS), k = v % ROWS;
+    out.station = i; out.row = k;
+    out.aRim = cliffMesh.geometry.attributes.aRim.array[v];
+    out.aClass = cliffMesh.geometry.attributes.aClass.array[v];
+    out.aSun = +cliffMesh.geometry.attributes.aSun.array[v].toFixed(3);
+    out.normalY = +h.face.normal.y.toFixed(3);
+  }
+  return out;
+};
 // The silhouette test's own output: which framings passed which clauses, with the
 // pixel counts and the metres they were decided on. Unregistered framings are in
 // here too, with the clause they failed.
@@ -2379,6 +2881,70 @@ window.__navTestFraming = function (name, p, t, fov){
                 verdict: st ? judge(fr, st, clr) : { pass: false, clauses: [], score: -1 } };
   renderer.info.reset();
   return JSON.parse(JSON.stringify(out));
+};
+/* The rim as built, station by station, with the apparent elevation each rim vertex
+   subtends from a camera. CONVENTIONS pins two things about the back rim — that it is
+   the highest part of the enclosure and that it is continuous over the crescent — and
+   adds that apparent height is what the bar is judged on. Both are read here off
+   RIM_PTS, which is the RIM_ROW vertex of the loft itself.
+
+   `crescent` covers the stations whose foot stands on sand; `flank` is everything else
+   inside the cove. `dip` is the deepest local minimum of the apparent-elevation profile
+   across the crescent, in degrees: 0 means the profile has no saddle. */
+window.__navRimProfile = function (name){
+  const pr = (name && PRESETS[name]) || PRESETS['cove-basin'] ||
+             { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const cx = pr.p[0], cy = pr.p[1], cz = pr.p[2];
+  const rows = RIM_PTS.map(r => {
+    const d = Math.hypot(r.x - cx, r.z - cz);
+    return { sx: r.sx, sz: r.sz, x: r.x, z: r.z, rimY: r.y, footY: r.foot,
+             run: r.run, dist: +d.toFixed(1),
+             elevDeg: +(Math.atan2(r.y - cy, Math.max(d, 1e-3)) * 180 / Math.PI).toFixed(2),
+             azDeg: +(Math.atan2(r.x - cx, r.z - cz) * 180 / Math.PI).toFixed(2) };
+  }).filter(r => Math.abs(r.sx) < 230 && r.sz > -232);
+  // a station is "crescent" when its own foot stands above the still waterline
+  const isCres = r => shoreY(r.sx, r.sz) > 0.10 && r.sx > CRES_X0 - 6 && r.sx < CRES_X1 + 6;
+  const cres = rows.filter(isCres).sort((a, b) => a.sx - b.sx);
+  const flank = rows.filter(r => !isCres(r));
+  const stat = a => a.length ? { n: a.length,
+      minY: +Math.min(...a.map(r => r.rimY)).toFixed(1),
+      maxY: +Math.max(...a.map(r => r.rimY)).toFixed(1),
+      minElev: +Math.min(...a.map(r => r.elevDeg)).toFixed(2),
+      maxElev: +Math.max(...a.map(r => r.elevDeg)).toFixed(2) } : null;
+  // deepest local minimum of the crescent's height profile, and of its apparent profile
+  const dipOf = key => {
+    let worst = 0;
+    for (let i = 1; i < cres.length - 1; i++){
+      let l = -Infinity, r2 = -Infinity;
+      for (let j = 0; j < i; j++) l = Math.max(l, cres[j][key]);
+      for (let j = i + 1; j < cres.length; j++) r2 = Math.max(r2, cres[j][key]);
+      worst = Math.max(worst, Math.min(l, r2) - cres[i][key]);
+    }
+    return +worst.toFixed(2);
+  };
+  return { camera: pr, crescent: stat(cres), flank: stat(flank),
+           crescentMinusFlankY: cres.length && flank.length
+             ? +(Math.min(...cres.map(r => r.rimY)) - Math.max(...flank.map(r => r.rimY))).toFixed(1) : null,
+           heightDipM: dipOf('rimY'), elevDipDeg: dipOf('elevDeg'),
+           profile: cres.map(r => [r.sx, r.rimY, r.dist, r.elevDeg]) };
+};
+/* The collar and the apron tone, measured on one framing. Both run the same camera the
+   framing was placed at, through the same target and the same raw readback the clause
+   pass uses. */
+window.__navCollar = function (name){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  idPass(pr.p, pr.t, pr.fov, 'collar');
+  const out = collarStats();
+  renderer.info.reset();
+  return out;
+};
+window.__navTone = function (name){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  idPass(pr.p, pr.t, pr.fov, 'real');    // the frame as displayed, into an sRGB target
+  idPass(pr.p, pr.t, pr.fov, 'class');   // the class mask, same camera
+  const out = toneStats();
+  renderer.info.reset();
+  return out;
 };
 /* Fresnel of the water surface against view angle, so "the water's body colour
    dominates at every view steeper than grazing" is a number and not an opinion.
@@ -2411,7 +2977,10 @@ window.__navReflection = function (slopeRms){
 // is lofted from, so a capture can quote the geometry instead of estimating it.
 window.__navMeasure = function (){
   let rim = 0, rimAt = null;
-  for (let x = -160; x <= 160; x += 2) for (let z = -20; z <= 200; z += 2){
+  // z to 265, not 200: the back rim now stands 40-55 m inland of a foot line at z = 178, so
+  // a scan that stopped at 200 reported the plateau behind the northern wall as the world's
+  // highest rock and missed the crown by 7 m.
+  for (let x = -180; x <= 180; x += 2) for (let z = -20; z <= 265; z += 2){
     if (inSea(x, z)) continue;
     const t = cliffTop(x, z);
     if (t > rim){ rim = t; rimAt = [x, z]; }
@@ -2423,14 +2992,23 @@ window.__navMeasure = function (){
     for (let z = 120; z < 210; z += 0.5) if (!inSea(x, z)) { foot = z; break; }
     if (foot === null) continue;
     wallRows(x, foot + 0.5, 1);
-    // overhang: how far the face at the top of the leaning zone stands out over the
-    // deepest point of the recess below it
-    let dIn = 0, dOut = 1e9;
-    for (let k = 7; k <= RIM_ROW - 4; k++){ if (rowD[k] > dIn) dIn = rowD[k]; }
-    for (let k = 7; k <= RIM_ROW - 4; k++){ if (rowY[k] > rowY[7] + 40 && rowD[k] < dOut) dOut = rowD[k]; }
+    /* Three numbers, because one "run" cannot describe an overhanging section.
+       `footprint` is the deepest point of the wall's own horizontal extent measured from
+       the back of the beach — the figure CONVENTIONS pins at 60-120 m. `run` is the rim's
+       own offset, which on an overhanging face is necessarily smaller. `overhang` is the
+       difference: how far the face leans back out over its recess on the way to the rim.
+       `topSlopeDeg` is the inclination of the last 20 % of the rise, which is what
+       decides whether the skyline is an edge or a rounded shoulder. */
+    let dIn = 0;
+    for (let k = 7; k <= RIM_ROW; k++) if (rowD[k] > dIn) dIn = rowD[k];
+    let kTop = 7;
+    for (let k = 7; k <= RIM_ROW; k++) if (rowY[k] < rowY[RIM_ROW] - 0.20 * (rowY[RIM_ROW] - rowY[7])) kTop = k;
+    const dy = rowY[RIM_ROW] - rowY[kTop], dd = Math.abs(rowD[RIM_ROW] - rowD[kTop]);
     back.push({ x, footZ: +foot.toFixed(1), groundY: +shoreY(x, foot).toFixed(2),
                 rimY: +rowY[RIM_ROW].toFixed(1), run: +rowD[RIM_ROW].toFixed(1),
-                overhang: +(dIn - dOut).toFixed(1) });
+                footprint: +dIn.toFixed(1),
+                overhang: +(dIn - rowD[RIM_ROW]).toFixed(1),
+                topSlopeDeg: +(Math.atan2(dy, dd) * 180 / Math.PI).toFixed(1) });
   }
   // beach: shoreline length where the crescent is wider than 2 m, and its max depth
   let len = 0, maxDeep = 0, x0 = null, x1 = null, prev = null;
