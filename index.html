@@ -1155,7 +1155,7 @@ const RIM_PTS = [];
 
   const pos = new Float32Array(M * ROWS * 3), col = new Float32Array(M * ROWS * 3);
   // Per-vertex flag for the silhouette assertions: 1 on the top 6 % of the wall's
-  // height and everything above it, which is the rim edge and its scrub cap. The
+  // height and everything above it, which is the rim edge and the plateau behind it. The
   // pixel test for "the rim stands against sky" reads this attribute, so the claim
   // is made against the geometry that is actually the rim and not against whatever
   // rock happens to be highest in the frame.
@@ -1174,10 +1174,6 @@ const RIM_PTS = [];
   // (205, 200, 190), a linear luminance ratio of 0.25, and the albedo below is set to
   // that ratio rather than to a taste.
   const SCRUB = new THREE.Color(0.206, 0.244, 0.126);
-  /* The rim cap's own albedo, set by inverting the tone curve for a sunlit up-facing surface
-     rather than by choosing a colour: see the veg block below. SCRUB is kept as the value
-     the cap used to carry, so the two can be compared. */
-  const CAP = new THREE.Color(0.134, 0.181, 0.022);
   // Blue is cut harder than the ratio alone needs. A shaded surface in this cove is lit by
   // uSkyIrr (0.46, 0.62, 0.95) and a hemisphere light, so with MAQUIS at blue 0.062 the
   // measured apron came out sRGB (87, 99, 97) — grey-teal, where the photograph's apron is
@@ -1194,7 +1190,7 @@ const RIM_PTS = [];
      of the downward-weighted bounce, and the measured apron/wall luminance went from 0.515 to
      0.547 on `back-wall`. The photograph's ratio is 0.50 and it is the thing being matched,
      so the albedo absorbs the change. */
-  const MAQUIS = new THREE.Color(0.061, 0.083, 0.011);
+  const MAQUIS = new THREE.Color(0.052, 0.071, 0.009);
   let o = 0, maxRim = 0, maxTerr = 0, sunMin = 1, sunApron = 0, sunApronN = 0;
   for (let i = 0; i < M; i++){
     const sx = st[i][0], sz = st[i][1], nx = nrm[i][0], nz = nrm[i][1];
@@ -1268,8 +1264,8 @@ const RIM_PTS = [];
       // detail - strata, gullies, staining, rockfall - stays with the detail pass.
       l *= 1 - 0.34 * (1 - THREE.MathUtils.smoothstep(y, 0.0, 4.0));
       base.setRGB(0.760 * l, 0.735 * l, 0.672 * l);
-      /* Vegetation: the talus apron, and the scrub cap along the rim and cliff top. The
-         apron's coverage went from 0.52-0.86 of SCRUB to 0.78-0.94 of MAQUIS, which takes
+      /* Vegetation, and it lives on the talus apron and nowhere else in this world. The
+         apron's coverage went from 0.52-0.86 of SCRUB to 0.90-0.98 of MAQUIS, which takes
          its linear albedo from about (0.34, 0.36, 0.28) to (0.13, 0.16, 0.09) — from 3 %
          brighter than the limestone it stands under to 0.24 of it, which is the ratio the
          photographs show. Albedo alone could not have fixed the tone: with the apron in
@@ -1277,29 +1273,27 @@ const RIM_PTS = [];
          way, and it took the sun-visibility term above to make the albedo decide. */
       let veg = 0, vcol = SCRUB;
       if (k >= 3 && k <= 6 && Tw > 5.0){
-        veg = 0.86 + 0.11 * fbm(x * 0.055 + 3.0, z * 0.055 + 9.0);
+        /* Coverage stays uniform and high. The photograph does show two zones on the apron — a
+           dense thicket band at the wall's foot and a stippled zone of tufts on pale gravel in
+           front of it — and grading the coverage 0.93 to 0.40 across the four rows was tried
+           and measured here: the apron/wall luminance ratio went from 0.547 to 0.671 and its
+           colour from olive to grey-teal, because at 0.40 coverage the pale limestone under it
+           sets the tone and no albedo on MAQUIS can pull it back. The tone relationship is the
+           thing the photograph fixes and the lead's correction says to preserve, and a
+           two-material apron is the only way to have both. That is a Cliffs-detail change, not
+           a massing change, so the grading is reverted and recorded here instead. */
+        veg = 0.90 + 0.08 * fbm(x * 0.055 + 3.0, z * 0.055 + 9.0);
         vcol = MAQUIS;
-      } else if (k >= RIM_ROW - 2){
-        /* The scrub cap, and the reason round 5 rendered a bare white rim line while this
-           branch already existed. Coverage was 0.26-0.70 of SCRUB, whose albedo is
-           (0.206, 0.244, 0.126); a cliff-top faces up, takes N.L = 0.91 of an unoccluded
-           66 degree sun and lands on a pre-exposure radiance near 1.2, which is deep in the
-           ACES shoulder. Measured through the tone curve that cap renders at sRGB (189, 189,
-           181) — white. The albedo has to be set by inverting the curve, not by picking a
-           colour that looks like scrub: at (0.134, 0.181, 0.065) and 0.94 coverage the same
-           surface lands near (110, 125, 80), which is the olive the rim carries in
-           bar-cliff-face.jpg, and the floor of 0.46 keeps the palest patch off white.
-           Coarse and broken on purpose - two octaves through a threshold, so the cap reads
-           as patches of maquis on pale rock at massing resolution. Detailed vegetation is
-           out of scope; a tone is not.
-           Rows RIM_ROW-2 upward, which is exactly the span aRim already declares as "the
-           rim edge and its scrub cap", so the cap now fringes the skyline instead of
-           starting behind it. */
-        const c = 0.62 * fbm(x * 0.0135 + 7.0, z * 0.0135 - 4.0)
-                + 0.38 * fbm(x * 0.0440 - 2.0, z * 0.0440 + 5.0);
-        veg = 0.46 + 0.48 * THREE.MathUtils.smoothstep(c, 0.32, 0.70);
-        vcol = CAP;
       }
+      /* No rim cap, and no vegetation anywhere on the rock above the apron. Round 5 carried
+         0.26-0.70 of SCRUB on every row from RIM_ROW up, and this round briefly replaced it
+         with a darker cap set by inverting the tone curve. Both are void:
+         reference/BAR-world.md characteristic 6, re-read at the lead's correction, states that
+         the wall face above the beach is bare, that the faces carry only isolated dark specks
+         in crevices at a few percent, and that no vegetated cap on any rim is visible in
+         bar-composition-overlook.jpg — "a green band on a face, or a scrub cap on a rim, is a
+         failure". Vegetation therefore exists in one place in this world, the apron, and
+         SCRUB is left defined and unused as the value the rim used to carry. */
       if (veg > 0) base.lerp(vcol, Math.min(veg, 0.97));
       col[o] = base.r; col[o + 1] = base.g; col[o + 2] = base.b;
       o += 3;
@@ -1475,12 +1469,16 @@ const seaFloorMat = new THREE.ShaderMaterial({
            line and not a contour. Round 5 faded it over 1.05-2.55 m of berm, which is 7.3 m
            to 19.4 m of cross-shore distance: measured on the round-5 capture that is a 40 px
            ramp across a 78 px beach, from (237,234,222) to (209,202,179), and a smooth 12 m
-           ramp reads as shading whatever its end values are. The edge now sits at 2.05-2.30 m
-           of berm, 12.9 to 14.6 m out, with +-1.4 m of wander on it: a band over the seaward
-           quarter of the beach ending in a scalloped line 1.7 m wide, which is the proportion
-           and the character bar-composition-overlook.jpg shows. */
+           ramp reads as shading whatever its end values are. The edge now sits at 1.55-1.80 m
+           of berm with +-0.22 m of wander on it, which is a scalloped line 1.4 m wide at 9 to
+           13 m from the waterline. The width is measured off the photograph, not chosen: on
+           bar-composition-overlook.jpg the step from dry to wet spans about a fifth of the
+           sand's cross-shore depth, and a fifth of 59 m is 11 m. A first attempt put the edge
+           at 12.9-14.6 m, which measured 218 for the brightest dry sand on the canvas against
+           237 in round 5, because at this camera the band then covered the part of the beach
+           that reads brightest and the sand beyond it sits in the wall's penumbra. */
         float wander = 0.44 * (fbm3(p * 0.16 + 31.0) - 0.5);
-        float damp = 1.0 - smoothstep(2.05, 2.30, vW.y + wander);
+        float damp = 1.0 - smoothstep(1.55, 1.80, vW.y + wander);
         alb *= uSandTint;
         /* 0.34, not the 0.56 round 3 used and not the ~0.55 that wet sand's albedo
            actually falls to. Both of those are invisible here: the dry berm sits at a
@@ -1579,10 +1577,14 @@ let floorMesh = null;
          floor is exposed instead of buried, and a notch floor 0.5 m under the surface is a
          pale shallow band hugging every cliff base — the collar, by the letter of the
          convention. It drops at 7 m per metre instead, so it is past COLLAR_DEEP within
-         0.8 m of the foot line and the water column renders the rest of it near-black,
-         which is what the inside of an undercut looks like. */
+         0.4 m of the foot line and the water column renders the rest of it near-black,
+         which is what the inside of an undercut looks like. 12 m per metre and a 1.2 m start,
+         not 7 and 0.6: the collar mask counts geometric depth rather than rendered brightness,
+         so even a notch floor that renders black is flagged while it is shallower than
+         COLLAR_DEEP, and at 7 m per metre the flagged strip took `mouth`'s hugFrac from
+         0.00485 to 0.02186 at grazing incidence along 200 m of wall. */
       let y = cres ? (dw < 3.5 ? shoreY(x, z) - 0.5 : -8)
-                   : Math.max(-8, -0.6 - 7.0 * dw);
+                   : Math.max(-8, -1.2 - 12.0 * dw);
       if (sea){
         y = bedAt(x, z);
         /* bedAt is a bilinear read of the 512^2 field, whose land texels carry the
@@ -2084,7 +2086,12 @@ const waterMat = new THREE.ShaderMaterial({
          instead of only the draining half; and both noise gates open about 0.06 earlier. */
       float lace  = smoothstep(0.95, 0.004, wd) * adv * smoothstep(0.14, 0.52, mot) * 1.45;
       float sheet = smoothstep(1.45, 0.02, wd) * rec * smoothstep(0.14, 0.52, mot * 0.6 + mot2 * 0.4) * 1.10;
-      float band  = smoothstep(2.30, 0.10, wd) * (0.34 + 0.66 * rec) * smoothstep(0.22, 0.60, mot2) * 0.80;
+      /* The bubble band's own weight comes down from 0.80 to 0.55 as its floor goes up. It
+         reaches out to 2.30 m of water, which is 8 m of cross-shore distance on this bank, and
+         with the brighter foam colour above it was carrying a wide pale zone rather than
+         letting the 3 m lace read as the lace. Persistence is what the floor buys; brightness
+         belongs to the lace. */
+      float band  = smoothstep(2.30, 0.10, wd) * (0.26 + 0.74 * rec) * smoothstep(0.22, 0.60, mot2) * 0.55;
       float foam = clamp(lace + sheet + band, 0.0, 1.0) * smoothstep(9.0, 1.2, depthS) * crescentBand(p);
       /* Foam coverage, written raw so it can be counted instead of judged. __navFoam sets
          uDebug and reads this back: R is the foam fraction at this fragment, G the water
@@ -2093,7 +2100,14 @@ const waterMat = new THREE.ShaderMaterial({
       if (uDebug > 0.5){ gl_FragColor = vec4(foam, clamp(wd, 0.0, 1.0), crescentBand(p), 1.0); return; }
       // Foam is a high-albedo scatterer in full sun and open sky, so it has to sit
       // near the top of the exposure range; at round 1's level it read as grey.
-      vec3 foamCol = vec3(0.95, 0.972, 0.980) * (uSunIrr * 0.42 * mix(0.50, 1.0, sunVis) + uSkyIrr * 0.70 * skyVis);
+      /* 0.95 and 0.85, not 0.42 and 0.70. Measured on the canvas at 1440x847, the round-5 lace
+         peaked at sRGB (184, 190, 197) — a pale grey-blue, and the bar asks for "a thin white
+         lace". Whitewater is a thick multiple-scattering layer with an albedo near 0.9 standing
+         in full sun, so the coefficient on a horizontal-plane irradiance should be of order
+         albedo x N.L = 0.9 x 0.914 = 0.82 before the layer's own forward scattering, and 0.42
+         was about half of the physical figure. At 0.95 the lace renders near (219, 221, 222),
+         which is white against damp sand at (200, 186, 162). */
+      vec3 foamCol = vec3(0.95, 0.972, 0.980) * (uSunIrr * 0.95 * mix(0.55, 1.0, sunVis) + uSkyIrr * 0.85 * skyVis);
       col = mix(col, foamCol, foam);
       // the bubble band drags a darker, disturbed pebble streak with it
       col *= 1.0 - 0.30 * band * (1.0 - foam) * smoothstep(0.65, 0.15, mot2);
@@ -2384,8 +2398,18 @@ const idMats = (() => {
            collar: idCollar, cls: idClass, black: idBlack, berm: idBerm };
 })();
 
-const IDW = 320;
+/* 320 for the clause pass, which counts ids and wants to be cheap. A tone measurement is a
+   different job: it has to be taken at the resolution the capture is taken at, because the bed
+   and ripple noise is filtered per pixel and a 320-wide read of a 1440-wide image is a read of
+   an unfiltered one. Measured on the dry berm: 254 with 704 pixels clipped at 320, against 241
+   and none clipped at 1440. `withIdWidth` swaps the width for one measurement and restores it. */
+let IDW = 320;
 let idTarget = null, idBuf = null, idH = 0, toneTarget = null, toneBuf = null;
+function withIdWidth(w, fn){
+  const save = IDW;
+  IDW = w; idH = 0; idResize();
+  try { return fn(); } finally { IDW = save; idH = 0; idResize(); }
+}
 function idResize(){
   const h = Math.max(8, Math.round(IDW / Math.max(camera.aspect, 1e-3)));
   if (idTarget && h === idH) return;
@@ -3128,6 +3152,23 @@ window.__navCollar = function (name){
   const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
   idPass(pr.p, pr.t, pr.fov, 'collar');
   const out = collarStats();
+  /* And what those pixels actually render as. The convention forbids a *bright* shallow collar
+     hugging a cliff base, and the mask counts geometric depth: the floor of the wave-cut notch
+     is shallower than COLLAR_DEEP for its first 0.4 m and is therefore counted, whatever it
+     looks like. The mean rendered sRGB over the counted pixels, against the mean over the bed
+     pixels the mask does not count, says whether the count is a collar or bookkeeping. */
+  const mask = Uint8Array.from(idBuf);
+  idPass(pr.p, pr.t, pr.fov, 'real');
+  const hug = { n: 0, r: 0, g: 0, b: 0 }, rest = { n: 0, r: 0, g: 0, b: 0 };
+  for (let i = 0; i < IDW * idH; i++){
+    if (mask[i * 4 + 2] < 32) continue;                 // not bed at all
+    const a = mask[i * 4 + 2] > 128 ? hug : rest;
+    a.n++; a.r += toneBuf[i * 4]; a.g += toneBuf[i * 4 + 1]; a.b += toneBuf[i * 4 + 2];
+  }
+  const m = a => a.n ? [Math.round(a.r / a.n), Math.round(a.g / a.n), Math.round(a.b / a.n)] : null;
+  const lum = a => a.n ? +((0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b) / a.n).toFixed(1) : null;
+  out.hugSrgb = m(hug); out.hugLum = lum(hug);
+  out.otherBedSrgb = m(rest); out.otherBedLum = lum(rest);
   renderer.info.reset();
   return out;
 };
@@ -3297,7 +3338,10 @@ window.__navFoam = function (name, times){
    id pass calls BEACH, and of the pixels it calls WATER. Round 5's damp band was correct in
    albedo and the question the gap asks - which of the two readings is true at this camera -
    is answered by these two columns and nothing else. */
-window.__navBeachRows = function (name){
+window.__navBeachRows = function (name, width){
+  return withIdWidth(width || 1440, () => __navBeachRowsAt(name));
+};
+function __navBeachRowsAt(name){
   const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
   idPass(pr.p, pr.t, pr.fov, 'real');
   const tone = Uint8Array.from(toneBuf);
@@ -3330,17 +3374,51 @@ window.__navBeachRows = function (name){
   const mrgb = a => { if (!a.length) return null; const t = [0, 0, 0]; let n = 0;
     for (const r of a){ n += r.px; for (let c = 0; c < 3; c++) t[c] += r.srgb[c] * r.px; }
     return t.map(v => Math.round(v / n)); };
-  return { framing: name, beachPx, foreignPx: foreign, clippedPx: clipped,
+  return { framing: name, px: [IDW, idH], beachPx, foreignPx: foreign, clippedPx: clipped,
            dryLum: mean(dry), drySrgb: mrgb(dry), dampLum: mean(damp), dampSrgb: mrgb(damp),
            dampOverDryLum: mean(dry) ? +(mean(damp) / mean(dry)).toFixed(3) : null, bins: rows };
-};
-window.__navTone = function (name){
+}
+/* "Flat blank plateau planes" as a number. Over the pale, low-saturation pixels of a framing —
+   which is limestone and nothing else — the standard deviation of luminance and the mean
+   absolute luminance gradient per pixel. A plane has a low gradient by definition, so the two
+   figures are comparable between one round's capture and the next's. */
+window.__navFlat = function (name, width){
   const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
-  idPass(pr.p, pr.t, pr.fov, 'real');    // the frame as displayed, into an sRGB target
-  idPass(pr.p, pr.t, pr.fov, 'class');   // the class mask, same camera
-  const out = toneStats();
-  renderer.info.reset();
-  return out;
+  return withIdWidth(width || 1440, () => {
+    idPass(pr.p, pr.t, pr.fov, 'real');
+    const w = IDW, h = idH, L = new Float32Array(w * h), pale = new Uint8Array(w * h);
+    for (let k = 0, i = 0; k < w * h; k++, i += 4){
+      const R = toneBuf[i], G = toneBuf[i + 1], B = toneBuf[i + 2];
+      L[k] = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+      const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
+      pale[k] = (mn > 140 && mx - mn < 34) ? 1 : 0;
+    }
+    let n = 0, s = 0, ss = 0, g = 0, gn = 0;
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++){
+      const k = y * w + x;
+      if (!pale[k]) continue;
+      n++; s += L[k]; ss += L[k] * L[k];
+      if (pale[k - 1] && pale[k + 1] && pale[k - w] && pale[k + w]){
+        g += Math.abs(L[k + 1] - L[k - 1]) * 0.5 + Math.abs(L[k + w] - L[k - w]) * 0.5; gn++;
+      }
+    }
+    const mean = s / Math.max(n, 1);
+    renderer.info.reset();
+    return { framing: name, px: [w, h], palePx: n, paleFrac: +(n / (w * h)).toFixed(4),
+             meanLum: +mean.toFixed(1),
+             sdLum: +Math.sqrt(Math.max(0, ss / Math.max(n, 1) - mean * mean)).toFixed(2),
+             meanGradPerPx: +(g / Math.max(gn, 1)).toFixed(4) };
+  });
+};
+window.__navTone = function (name, width){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  return withIdWidth(width || 1440, () => {
+    idPass(pr.p, pr.t, pr.fov, 'real');    // the frame as displayed, into an sRGB target
+    idPass(pr.p, pr.t, pr.fov, 'class');   // the class mask, same camera
+    const out = toneStats();
+    renderer.info.reset();
+    return out;
+  });
 };
 /* Fresnel of the water surface against view angle, so "the water's body colour
    dominates at every view steeper than grazing" is a number and not an opinion.

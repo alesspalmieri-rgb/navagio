@@ -34,6 +34,15 @@ A wide framing passes only when **all** of these hold, counted in pixels and ass
 
 A framing that fails any clause is not registered.
 
+## Colour
+Every colour in the world comes from `reference/BAR-PALETTE.md`, which carries measured values from the one reference photograph whose numbers survive inspection, plus the ratios that survive exposure differences. No component invents a tone, and no component takes a colour from `bar-composition-overlook.jpg` or `bar-cliff-face.jpg` — both are graded and void for colour while remaining valid for form.
+
+Load-bearing consequences:
+- Rock is **warm at every light level**: `B/R ≤ 0.80` lit or shaded. Shadow on limestone does not turn it blue.
+- Sunlit limestone is **about half the luminance of the dry sand** in front of it, ratio 0.527. A wall brighter than the beach is wrong.
+- The wet sand band is a **subtle** darkening, wet/dry luminance 0.924.
+- Foam is a desaturated brightening, not white, and is less blue than the water under it.
+
 ## Light
 - Sun azimuth SSE, altitude **66°**, fixed. Below 57° a 200 m wall throws 130 m of shadow, covering half the basin and removing the direct sun that caustics and the bright shelf require.
 - **Shadows fall toward the NNW.** The south headland throws its shadow north-northwest, across the water and onto the northern side of the cove. At 66° the beach at the foot of the back wall is largely lit. Faces looking seaward, west-northwest, take no direct sun and live on sky and bounce.
