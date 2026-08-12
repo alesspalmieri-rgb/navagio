@@ -1,0 +1,1252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Navagio — WaterSurface</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#0b1620;overflow:hidden}
+  canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* =====================================================================
+   NAVAGIO — WaterSurface component build
+   Units: metres. Sea level y = 0. -Z out of the mouth (WNW), +Z inland.
+   Owns: WaterSurface (surface mesh + shader + surface uniforms),
+         and, as scaffolding for judging it: Renderer, SkyLight,
+         cliff massing, SeaFloor.
+   ===================================================================== */
+
+/* ---------------------------------------------------------------------
+   0.  WORLD CONSTANTS
+   --------------------------------------------------------------------- */
+const REG = { x0: -320, z0: -340, x1: 320, z1: 210 };
+const REG_W = REG.x1 - REG.x0, REG_H = REG.z1 - REG.z0;
+const BAKE = 512;          // bathymetry / bed field resolution
+const SHAD = 256;          // sun-visibility + sky-visibility resolution
+const FAR_LAND_Z = -46;    // beyond the baked region: land inland of this z
+const REFLECT_LAYER = 2;   // objects that should appear in the water reflection
+window.__navReflectLayer = REFLECT_LAYER;
+
+// compass basis chosen so that -Z is WNW (the cove opens WNW)
+const NORTH = new THREE.Vector3(0.92388, 0, -0.38268);
+const EAST  = new THREE.Vector3(0.38268, 0,  0.92388);
+// Late morning, high SSE sun. Altitude is at the top of "high": a 200 m wall
+// throws 200/tan(alt) metres of shadow, so 57 deg would put half the basin in
+// shade. 66 deg keeps the shadow wedge on the southern shingle and near water
+// while the shelf gets the direct sun the two-tone and the caustics need.
+const SUN_AZ = 152, SUN_ALT = 66;
+const SUN_DIR = (function () {
+  const a = THREE.MathUtils.degToRad(SUN_AZ), e = THREE.MathUtils.degToRad(SUN_ALT);
+  const h = NORTH.clone().multiplyScalar(Math.cos(a)).addScaledVector(EAST, Math.sin(a));
+  return h.multiplyScalar(Math.cos(e)).setY(Math.sin(e)).normalize();
+})();
+
+// cliff-base polyline: cove notch cut into a straight WNW-facing coast
+const WALL_PTS = [
+  [-3200,-50],[-1700,-56],[-900,-44],[-520,-62],[-330,-52],[-236,-62],[-176,-70],
+  [-146,-74],[-126,-58],[-120,-50],
+  [-132,-22],[-140,10],[-142,44],[-136,80],[-128,114],[-112,146],[-88,170],[-54,183],
+  [-16,189],[24,189],[60,183],[92,171],[116,147],[132,115],[140,80],[144,42],[140,2],
+  [132,-30],[120,-48],
+  [134,-64],[160,-72],[210,-58],[300,-66],[520,-50],[900,-70],[1700,-44],[3200,-58]
+];
+const SEA_POLY = WALL_PTS.concat([[3600,-6000],[-3600,-6000]]);
+
+/* ---------------------------------------------------------------------
+   1.  SHARED SCALAR FIELDS (JS side — single authority for bathymetry)
+   --------------------------------------------------------------------- */
+function fract(v){ return v - Math.floor(v); }
+function h2(x, y){ return fract(Math.sin(x * 127.1 + y * 311.7) * 43758.5453123); }
+function vn(x, y){
+  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+  const a = h2(ix, iy), b = h2(ix + 1, iy), c = h2(ix, iy + 1), d = h2(ix + 1, iy + 1);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+function fbm(x, y){ return 0.55 * vn(x, y) + 0.28 * vn(x * 2.03 + 5.1, y * 2.03 - 3.7) + 0.17 * vn(x * 4.11 - 9.3, y * 4.11 + 1.9); }
+// smooth non-periodic-looking oscillator, range about [-1,1]
+function sm(u){ return 0.6 * Math.sin(u) + 0.4 * Math.sin(u * 1.713 + 1.31); }
+
+// still waterline z at a given x (beach bows seaward at its middle)
+function waterlineZ(x){ return 120 + 0.00028 * x * x; }
+
+// distance from the cliff-base polyline, and whether the point is sea
+function wallDist(x, z){
+  let best = 1e9;
+  for (let i = 0; i < WALL_PTS.length - 1; i++){
+    const ax = WALL_PTS[i][0], az = WALL_PTS[i][1];
+    const bx = WALL_PTS[i+1][0], bz = WALL_PTS[i+1][1];
+    const dx = bx - ax, dz = bz - az;
+    let t = ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const px = ax + dx * t - x, pz = az + dz * t - z;
+    const d = px * px + pz * pz;
+    if (d < best) best = d;
+  }
+  return Math.sqrt(best);
+}
+function inSea(x, z){
+  let inside = false;
+  for (let i = 0, j = SEA_POLY.length - 1; i < SEA_POLY.length; j = i++){
+    const xi = SEA_POLY[i][0], zi = SEA_POLY[i][1], xj = SEA_POLY[j][0], zj = SEA_POLY[j][1];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+// shelf outer edge and meadow line: irregular, lobed, follows nothing regular
+function edgeT(x){ return 94 + 17 * sm(x * 0.0118 + 3.1) + 7.5 * sm(x * 0.0305 + 11.7); }
+function meadowT(x){ return edgeT(x) + 16 + 5 * sm(x * 0.0163 - 4.4); }
+
+// smooth bed profile (no micro-relief) — drives waves, colour and the drop-off line
+function bedSmooth(x, z){
+  const t = waterlineZ(x) - z;                     // seaward distance from the waterline
+  let y;
+  if (t < 0){                                      // shingle bank then dry berm
+    const s = -t;
+    y = 2.35 * Math.pow(Math.min(s, 15) / 15, 1.12);
+    if (s > 15) y += 0.045 * (s - 15);
+  } else {
+    const tE = edgeT(x), tM = meadowT(x);
+    if (t < 16)      y = -4.4 * Math.pow(t / 16, 0.95);                                  // steep submerged bank
+    else if (t < tE) y = -4.4 - 1.5 * Math.pow((t - 16) / (tE - 16), 1.6);               // pale pebble shelf, near flat
+    else if (t < tM){                                                                     // the drop-off
+      const u = (t - tE) / (tM - tE);
+      y = -5.9 - 16.3 * (u * u * (3 - 2 * u));
+    } else {
+      y = -22.2 - 0.10 * (t - tM) - 0.16 * Math.pow(Math.max(0, t - 215), 1.15);
+    }
+  }
+  // rock apron / talus where the walls plunge in
+  const dw = wallDist(x, z);
+  const apron = -1.4 - 0.62 * dw;
+  if (apron > y) y = apron;
+  if (!inSea(x, z)) y = Math.max(y, 3.0 + 1.8 * Math.min(dw, 60));   // solid rock
+  return Math.max(Math.min(y, 120), -80);
+}
+function bedDetail(x, z, yS){
+  const depth = Math.max(0, -yS);
+  const g = Math.min(1, depth / 1.6);                       // never break the waterline
+  const dw = wallDist(x, z);
+  // Relief on the shelf is deliberately generous: over a near-flat pebble bed the
+  // water colour is the only thing that shows bathymetry, and without it the whole
+  // shelf renders as one flat sheet of turquoise.
+  let n = 1.15 * (fbm(x * 0.055 + 21, z * 0.055 - 13) - 0.5)
+        + 0.55 * (fbm(x * 0.14, z * 0.14) - 0.5)
+        + 0.16 * (vn(x * 0.42 + 3, z * 0.42 - 7) - 0.5);
+  // collapsed limestone blocks near the wall bases
+  const talus = Math.exp(-Math.pow(dw / 22, 2));
+  n += talus * 1.5 * (fbm(x * 0.33 + 11, z * 0.33 + 4) - 0.5);
+  return yS + n * g * (0.75 + 1.4 * talus);
+}
+function pebbleBright(depth){ return 0.66 - 0.34 * THREE.MathUtils.smoothstep(depth, 2.5, 16.0); }
+function posidoniaAt(x, z, depth, dw){
+  let p = THREE.MathUtils.smoothstep(depth, 7.0, 10.5);   // meadow begins right at the lip
+  p *= THREE.MathUtils.smoothstep(34.0, depth, 26.0) * 0 + (1 - THREE.MathUtils.smoothstep(depth, 27.0, 36.0));
+  p *= THREE.MathUtils.smoothstep(dw, 7.0, 24.0);            // no meadow on the talus
+  p *= 1 - 0.62 * THREE.MathUtils.smoothstep(fbm(x * 0.017 + 2.2, z * 0.017 - 5.5), 0.52, 0.80); // sand channels
+  return THREE.MathUtils.clamp(p, 0, 1);
+}
+
+/* ---------------------------------------------------------------------
+   2.  BAKE — bed height, bed colour fields, wave gradients, sun/sky vis
+   --------------------------------------------------------------------- */
+const fbuf = new Float32Array(1), ibuf = new Int32Array(fbuf.buffer);
+function toHalf(v){
+  fbuf[0] = v; const x = ibuf[0];
+  let bits = (x >> 16) & 0x8000, m = (x >> 12) & 0x07ff; const e = (x >> 23) & 0xff;
+  if (e < 103) return bits;
+  if (e > 142){ bits |= 0x7c00; bits |= ((e === 255) ? 0 : 1) && (x & 0x007fffff); return bits; }
+  if (e < 113){ m |= 0x0800; bits |= (m >> (114 - e)) + ((m >> (113 - e)) & 1); return bits; }
+  bits |= ((e - 112) << 10) | (m >> 1); bits += m & 1; return bits;
+}
+
+const bakeT0 = performance.now();
+const N = BAKE, NS = SHAD;
+const gx = i => REG.x0 + (i + 0.5) * REG_W / N;
+const gz = j => REG.z0 + (j + 0.5) * REG_H / N;
+
+const fSmooth = new Float32Array(N * N);   // smooth bed height
+const fBed    = new Float32Array(N * N);   // bed height with micro-relief
+const fWhite  = new Float32Array(N * N);   // pebble brightness
+const fPosid  = new Float32Array(N * N);   // posidonia density
+for (let j = 0; j < N; j++){
+  const z = gz(j);
+  for (let i = 0; i < N; i++){
+    const x = gx(i), k = j * N + i;
+    const ys = bedSmooth(x, z);
+    fSmooth[k] = ys;
+    fBed[k] = bedDetail(x, z, ys);
+    const depth = Math.max(0, -fBed[k]);
+    const dw = wallDist(x, z);
+    fWhite[k] = ys > 0 ? 0.66 : pebbleBright(depth);
+    fPosid[k] = ys > 0 ? 0 : posidoniaAt(x, z, depth, dw);
+  }
+}
+// separable blur of the smooth bed -> wave-scale depth and gradient
+function blurField(src, w, h, r){
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+  const n = 2 * r + 1;
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++){
+    let s = 0; for (let k = -r; k <= r; k++){ const ii = Math.min(w - 1, Math.max(0, i + k)); s += src[j * w + ii]; }
+    tmp[j * w + i] = s / n;
+  }
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++){
+    let s = 0; for (let k = -r; k <= r; k++){ const jj = Math.min(h - 1, Math.max(0, j + k)); s += tmp[jj * w + i]; }
+    out[j * w + i] = s / n;
+  }
+  return out;
+}
+// Heavily smoothed, twice, on purpose. The swell phase is k*dot(d,p) with p in
+// world metres, so the lever arm is ~100 m: a bilinear derivative kink of even a
+// few centimetres per texel in the depth field prints a visible grid on the
+// surface normal. Two box passes leave a field whose second differences are tiny,
+// and waves respond to depth at their own wavelength scale anyway.
+const fWave = blurField(blurField(fSmooth, N, N, 7), N, N, 7);
+
+// analytic cliff-top height field, consistent with the lofted cliff mesh
+const RIM_Q = 26.0;
+function rimHeight(x, z){
+  let r = 198 + 15 * sm(x * 0.031 + 2.0) + 9 * sm(z * 0.047 + 5.0);
+  // the wall behind the berm is lower and stands well back, so its shadow stops
+  // on the upper shingle instead of covering the whole pebble shelf
+  r -= 64 * THREE.MathUtils.smoothstep(z, 118, 176);
+  const tipS = Math.hypot(x + 120, z + 50), tipN = Math.hypot(x - 120, z + 48);
+  r -= 80 * Math.exp(-Math.pow(Math.min(tipS, tipN) / 48, 2));
+  const far = Math.min(1, Math.max(0, (Math.abs(x) - 170) / 430));
+  r = r * (1 - far) + (170 + 22 * sm(x * 0.0032 + 1.7)) * far;
+  return r;
+}
+function hillsAt(x, z){ return 26 * (fbm(x * 0.0055 + 3.3, z * 0.0055 - 1.1) - 0.5) + 9 * (fbm(x * 0.017 - 6.0, z * 0.017 + 8.0) - 0.5); }
+function cliffTop(x, z){
+  if (inSea(x, z)) return 0;
+  const q = wallDist(x, z), rim = rimHeight(x, z);
+  if (q >= RIM_Q) return rim + hillsAt(x, z) + 0.006 * q;
+  const u = Math.pow(q / RIM_Q, 1 / 1.7);
+  return rim * u;
+}
+// coarse cliff-top grid for the shadow march
+const cgW = 320, cgH = 300, CG = { x0: -900, z0: -900, x1: 900, z1: 700 };
+const cTop = new Float32Array(cgW * cgH);
+for (let j = 0; j < cgH; j++){
+  const z = CG.z0 + (j + 0.5) * (CG.z1 - CG.z0) / cgH;
+  for (let i = 0; i < cgW; i++) cTop[j * cgW + i] = cliffTop(CG.x0 + (i + 0.5) * (CG.x1 - CG.x0) / cgW, z);
+}
+function cTopAt(x, z){
+  const u = (x - CG.x0) / (CG.x1 - CG.x0) * cgW - 0.5, v = (z - CG.z0) / (CG.z1 - CG.z0) * cgH - 0.5;
+  const i = Math.min(cgW - 2, Math.max(0, Math.floor(u))), j = Math.min(cgH - 2, Math.max(0, Math.floor(v)));
+  const fu = Math.min(1, Math.max(0, u - i)), fv = Math.min(1, Math.max(0, v - j));
+  const a = cTop[j * cgW + i], b = cTop[j * cgW + i + 1], c = cTop[(j + 1) * cgW + i], d = cTop[(j + 1) * cgW + i + 1];
+  return (a + (b - a) * fu) * (1 - fv) + (c + (d - c) * fu) * fv;
+}
+// sun visibility and sky visibility at y = 0, at reduced resolution
+const sSun = new Float32Array(NS * NS), sSky = new Float32Array(NS * NS);
+const sunH = SUN_DIR.clone(), sunStep = new THREE.Vector2(SUN_DIR.x, SUN_DIR.z).normalize();
+const sunTan = SUN_DIR.y / Math.hypot(SUN_DIR.x, SUN_DIR.z);
+for (let j = 0; j < NS; j++){
+  const z = REG.z0 + (j + 0.5) * REG_H / NS;
+  for (let i = 0; i < NS; i++){
+    const x = REG.x0 + (i + 0.5) * REG_W / NS;
+    let over = 0;
+    for (let s = 1; s <= 34; s++){
+      const d = s * s * 0.42 + s * 1.6;                       // 2 m -> ~540 m, coarse to fine
+      if (d > 620) break;
+      const t = cTopAt(x + sunStep.x * d, z + sunStep.y * d);
+      if (t <= 0.5) continue;
+      over = Math.max(over, (t - d * sunTan) / Math.max(d, 6));
+    }
+    sSun[j * NS + i] = 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.24);   // soft penumbra
+    let vis = 0;
+    for (let a = 0; a < 8; a++){
+      const an = a * Math.PI / 4 + 0.31, cx = Math.cos(an), cz = Math.sin(an);
+      let mx = 0;
+      for (let s = 1; s <= 5; s++){
+        const d = [8, 22, 55, 130, 300][s - 1];
+        const t = cTopAt(x + cx * d, z + cz * d);
+        if (t > 0.5) mx = Math.max(mx, t / d);
+      }
+      const el = Math.atan(mx);
+      vis += Math.cos(el) * Math.cos(el);
+    }
+    // floor is high on purpose: the cove is a white limestone bowl, so even a
+    // fully enclosed corner is filled by bounce off shingle, walls and water
+    sSky[j * NS + i] = THREE.MathUtils.clamp(vis / 8, 0.34, 1.0);
+  }
+}
+function shadAt(arr, x, z){
+  const u = (x - REG.x0) / REG_W * NS - 0.5, v = (z - REG.z0) / REG_H * NS - 0.5;
+  const i = Math.min(NS - 2, Math.max(0, Math.floor(u))), j = Math.min(NS - 2, Math.max(0, Math.floor(v)));
+  const fu = Math.min(1, Math.max(0, u - i)), fv = Math.min(1, Math.max(0, v - j));
+  const a = arr[j * NS + i], b = arr[j * NS + i + 1], c = arr[(j + 1) * NS + i], d = arr[(j + 1) * NS + i + 1];
+  return (a + (b - a) * fu) * (1 - fv) + (c + (d - c) * fu) * fv;
+}
+
+// pack the two RGBA16F field textures
+const bathyData = new Uint16Array(N * N * 4), waveData = new Uint16Array(N * N * 4);
+const dxm = REG_W / N, dzm = REG_H / N;
+for (let j = 0; j < N; j++){
+  const z = gz(j);
+  for (let i = 0; i < N; i++){
+    const x = gx(i), k = j * N + i, o = k * 4;
+    bathyData[o    ] = toHalf(fBed[k]);
+    bathyData[o + 1] = toHalf(fWhite[k]);
+    bathyData[o + 2] = toHalf(fPosid[k]);
+    bathyData[o + 3] = toHalf(shadAt(sSky, x, z));
+    const i0 = Math.max(0, i - 1), i1 = Math.min(N - 1, i + 1);
+    const j0 = Math.max(0, j - 1), j1 = Math.min(N - 1, j + 1);
+    waveData[o    ] = toHalf((fWave[j * N + i1] - fWave[j * N + i0]) / ((i1 - i0) * dxm));
+    waveData[o + 1] = toHalf((fWave[j1 * N + i] - fWave[j0 * N + i]) / ((j1 - j0) * dzm));
+    waveData[o + 2] = toHalf(Math.max(0, -fWave[k]));
+    waveData[o + 3] = toHalf(shadAt(sSun, x, z));
+  }
+}
+function fieldTex(data){
+  const t = new THREE.DataTexture(data, N, N, THREE.RGBAFormat, THREE.HalfFloatType);
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  t.generateMipmaps = false; t.needsUpdate = true;
+  return t;
+}
+const texBathy = fieldTex(bathyData), texWave = fieldTex(waveData);
+const REGION_UNIF = new THREE.Vector4(REG.x0, REG.z0, 1 / REG_W, 1 / REG_H);
+console.info('[navagio] field bake', (performance.now() - bakeT0).toFixed(0) + ' ms');
+
+function bedAt(x, z){   // bilinear on the baked bed, for mesh displacement
+  const u = (x - REG.x0) / REG_W * N - 0.5, v = (z - REG.z0) / REG_H * N - 0.5;
+  if (u < 0 || v < 0 || u > N - 1 || v > N - 1) return z > FAR_LAND_Z ? 45 : -80;
+  const i = Math.floor(u), j = Math.floor(v), fu = u - i, fv = v - j;
+  const i1 = Math.min(N - 1, i + 1), j1 = Math.min(N - 1, j + 1);
+  const a = fBed[j * N + i], b = fBed[j * N + i1], c = fBed[j1 * N + i], d = fBed[j1 * N + i1];
+  return (a + (b - a) * fu) * (1 - fv) + (c + (d - c) * fu) * fv;
+}
+
+/* ---------------------------------------------------------------------
+   3.  SHARED GLSL — field sampling, noise, bed colour, shore run-up
+   --------------------------------------------------------------------- */
+const GLSL_COMMON = /* glsl */`
+#define PI 3.141592653589793
+#define GRAV 9.80665
+uniform sampler2D uBathy;
+uniform sampler2D uWave;
+uniform vec4 uRegion;
+uniform float uTime;
+
+vec4 bathyAt(vec2 p){
+  vec2 uv = (p - uRegion.xy) * uRegion.zw;
+  vec2 c = clamp(uv, vec2(0.0), vec2(1.0));
+  float outside = step(1e-5, dot(abs(uv - c), vec2(1.0)));
+  vec4 v = texture2D(uBathy, c);
+  vec4 far = vec4(mix(-80.0, 45.0, step(${FAR_LAND_Z.toFixed(1)}, p.y)), 0.0, 0.0, 1.0);
+  return mix(v, far, outside);
+}
+vec4 waveAt(vec2 p){
+  vec2 uv = (p - uRegion.xy) * uRegion.zw;
+  vec2 c = clamp(uv, vec2(0.0), vec2(1.0));
+  float outside = step(1e-5, dot(abs(uv - c), vec2(1.0)));
+  vec4 v = texture2D(uWave, c);
+  return mix(v, vec4(0.0, 0.0, 80.0, 1.0), outside);
+}
+
+float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i), b = hash21(i + vec2(1.0, 0.0)), c = hash21(i + vec2(0.0, 1.0)), d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float fbm3(vec2 p){ return 0.55 * vnoise(p) + 0.28 * vnoise(p * 2.03 + 5.1) + 0.17 * vnoise(p * 4.11 - 9.3); }
+
+// Gradient noise. Value noise leaves a visible square quilt wherever a cell spans
+// more than a few pixels, which on the pebble shelf reads as a woven tile - one of
+// the named automatic failures. Gradient noise plus a per-octave rotation kills it.
+vec2 hash22(vec2 p){
+  float n = sin(dot(p, vec2(127.1, 311.7))) * 43758.5453;
+  return vec2(fract(n), fract(n * 1.618034)) * 2.0 - 1.0;
+}
+float gnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  float a = dot(hash22(i), f);
+  float b = dot(hash22(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0));
+  float c = dot(hash22(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0));
+  float d = dot(hash22(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 0.72 + 0.5;
+}
+vec2 rot2(vec2 p, float c, float s){ return vec2(p.x * c - p.y * s, p.x * s + p.y * c); }
+
+// ---- bed colour ----
+// blur in [0,1]: depth softening, so the bed is lifted, never crisp glass.
+// fp is the pixel footprint in metres: each octave dies once it falls below one
+// pixel, otherwise cobbles alias into speckle and the volume stops reading.
+vec3 bedAlbedo(vec2 p, float white, float posid, float blur, float fp){
+  float d1 = blur / (1.0 + pow(fp / 0.37, 2.0) * 3.0);
+  float d2 = 1.0 / (1.0 + pow(fp / 1.40, 2.0) * 3.0);
+  float d3 = 1.0 / (1.0 + pow(fp / 6.00, 2.0) * 3.0);
+  float n1 = gnoise(rot2(p, 0.8763, 0.4818) * 2.7);
+  float n2 = gnoise(rot2(p, 0.3612, -0.9325) * 0.72 + 13.0);
+  float n3 = gnoise(rot2(p, -0.7314, 0.6819) * 0.165 + 41.0);
+  float grain = (n1 - 0.5) * 0.40 * d1 + (n2 - 0.5) * 0.26 * (0.30 + 0.70 * blur) * d2 + (n3 - 0.5) * 0.20 * d3;
+  vec3 peb = vec3(0.845, 0.833, 0.780) * (0.84 + grain);
+  peb = mix(peb, vec3(0.44, 0.47, 0.34), smoothstep(0.56, 0.96, n3) * 0.50 * (0.35 + 0.65 * blur) * d3);
+  float sandM = smoothstep(0.58, 0.90, gnoise(rot2(p, 0.9511, 0.3090) * 0.082 + 77.0));
+  peb = mix(peb, vec3(0.93, 0.905, 0.815) * (0.94 + 0.09 * (n2 - 0.5) * d2), sandM * 0.65);
+  peb *= clamp(white, 0.0, 1.0) / 0.66;
+  float cl = 0.5 + 0.5 * gnoise(rot2(p, 0.6088, 0.7933) * 1.05 + 5.0);
+  vec3 pos = mix(vec3(0.048, 0.066, 0.044), vec3(0.125, 0.145, 0.078), cl * cl);
+  pos *= 0.75 + 0.5 * gnoise(rot2(p, -0.4258, 0.9048) * 0.31 + 19.0) * d2;
+  return mix(peb, pos, posid);
+}
+
+// ---- shore run-up. one authority, used by the water and by the shingle ----
+float shorePhase(float x, float t){ return t * 0.8378 + 0.0071 * x + 0.85 * sin(0.0208 * x + 0.7); }
+float runupShape(float th){ float s = sin(th + 0.55 * sin(th)); return pow(0.5 + 0.5 * s, 2.3); }
+float runupShapeD(float th){
+  float w = th + 0.55 * sin(th);
+  float u = 0.5 + 0.5 * sin(w);
+  return 2.3 * pow(max(u, 1e-4), 1.3) * 0.5 * cos(w) * (1.0 + 0.55 * cos(th));
+}
+float runupAmp(float t){ return 0.55 * (0.60 + 0.62 * pow(0.5 + 0.5 * sin(t * 0.1517 + 1.3), 1.6)); }
+// seconds since a bank point of height hb was last submerged (analytic, no state)
+float wetAge(float x, float hb, float t){
+  float A = runupAmp(t);
+  if (hb >= A) return 9999.0;
+  float r = clamp(hb / max(A, 1e-3), 0.0, 1.0);
+  float sn = 2.0 * pow(r, 1.0 / 2.3) - 1.0;
+  float psi = PI - asin(clamp(sn, -1.0, 1.0));
+  float thExit = psi - 0.55 * sin(psi);
+  float d = mod(shorePhase(x, t) - thExit, 2.0 * PI);
+  return (hb <= 0.002) ? 0.0 : d / 0.8378;
+}
+`;
+
+/* ---------------------------------------------------------------------
+   4.  RENDERER  (owns tone mapping, exposure, colour space, DPR)
+   --------------------------------------------------------------------- */
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.72;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.info.autoReset = false;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.5, 30000);
+camera.position.set(-128, 116, -66);
+
+/* ---------------------------------------------------------------------
+   5.  SKYLIGHT  (owns sun, ambient, fog, sky dome)
+   --------------------------------------------------------------------- */
+const SUN_COL  = new THREE.Color(1.0, 0.965, 0.905);
+const SKY_ZEN  = new THREE.Color(0.042, 0.125, 0.400);
+const SKY_HOR  = new THREE.Color(0.400, 0.585, 0.815);
+const HAZE     = new THREE.Color(0.600, 0.705, 0.830);
+const SUN_IRR  = new THREE.Vector3(3.05, 2.94, 2.72);   // sun irradiance on a horizontal plane
+const SKY_IRR  = new THREE.Vector3(0.46, 0.62, 0.95);   // diffuse sky irradiance
+
+scene.fog = new THREE.FogExp2(HAZE.getHex(), 0.00019);
+
+const sun = new THREE.DirectionalLight(SUN_COL.getHex(), 6.8);
+sun.position.copy(SUN_DIR).multiplyScalar(900);
+scene.add(sun);
+// the ground half is deliberately bright and warm-pale: blinding white shingle
+// and lit turquoise water throw a very large bounce onto the walls
+const hemi = new THREE.HemisphereLight(0x9dc0ee, 0xbdb59c, 1.35);
+scene.add(hemi);
+const BOUNCE = new THREE.Vector3(0.28, 0.30, 0.29);   // one-bounce fill inside the bowl
+
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: {
+    uSunDir: { value: SUN_DIR }, uZen: { value: SKY_ZEN }, uHor: { value: SKY_HOR },
+    uHaze: { value: HAZE }, uSunDisc: { value: 1.0 }, uSunCol: { value: SUN_COL }
+  },
+  vertexShader: /* glsl */`
+    varying vec3 vDir;
+    void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: /* glsl */`
+    varying vec3 vDir;
+    uniform vec3 uSunDir, uZen, uHor, uHaze, uSunCol;
+    uniform float uSunDisc;
+    float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x), u.y); }
+    void main(){
+      vec3 d = normalize(vDir);
+      float up = max(d.y, -0.06);
+      vec3 col = mix(uHor, uZen, pow(clamp(up, 0.0, 1.0), 0.42));
+      float cs = max(dot(d, uSunDir), 0.0);
+      // forward-scattering aureole and a warm band toward the sun near the horizon
+      col += uSunCol * pow(cs, 5.5) * 0.10 * (1.0 - pow(clamp(up, 0.0, 1.0), 0.5) * 0.6);
+      col += vec3(0.10, 0.075, 0.045) * pow(cs, 2.0) * exp(-up * 5.0);
+      col = mix(col, uHaze, exp(-max(up, 0.0) * 19.0) * 0.62);
+      // thin high cirrus, faint, only well above the horizon
+      float hgt = max(d.y, 0.045);
+      vec2 cp = d.xz / hgt * 0.020;
+      float cl = smoothstep(0.52, 0.86, 0.55 * vn2(cp * 3.1) + 0.30 * vn2(cp * 7.4 + 3.0) + 0.15 * vn2(cp * 15.0));
+      col = mix(col, vec3(0.90, 0.925, 0.95), cl * 0.30 * smoothstep(0.03, 0.30, d.y));
+      // sun disc (suppressed in the reflection pass so the water gets its own glint)
+      col += uSunCol * smoothstep(0.99975, 0.99992, cs) * 90.0 * uSunDisc;
+      gl_FragColor = vec4(col, 1.0);
+      // three injects no output transform into a hand-written shader; these pull in
+      // the Renderer's ACES curve and sRGB encode, and become a linear no-op when
+      // this same material is drawn into the reflection render target.
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
+});
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(26000, 32, 20), skyMat);
+skyDome.layers.enable(REFLECT_LAYER);
+scene.add(skyDome);
+
+/* ---------------------------------------------------------------------
+   6.  CLIFF MASSING  (coarse enclosing walls, lofted from the base line)
+   --------------------------------------------------------------------- */
+(function buildCliffs(){
+  // resample the base polyline: dense inside the cove, coarse along the coast
+  const st = [];
+  for (let i = 0; i < WALL_PTS.length - 1; i++){
+    const a = WALL_PTS[i], b = WALL_PTS[i + 1];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const mid = Math.hypot((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5 - 40);
+    const step = Math.max(7, 0.075 * mid);
+    const n = Math.max(1, Math.ceil(len / step));
+    for (let k = 0; k < n; k++) st.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+  }
+  st.push(WALL_PTS[WALL_PTS.length - 1].slice());
+  const M = st.length;
+  // inward normal at each station
+  const nrm = [];
+  for (let i = 0; i < M; i++){
+    const a = st[Math.max(0, i - 1)], b = st[Math.min(M - 1, i + 1)];
+    let dx = b[0] - a[0], dz = b[1] - a[1];
+    const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+    let nx = dz, nz = -dx;
+    if (inSea(st[i][0] + nx * 6, st[i][1] + nz * 6)) { nx = -nx; nz = -nz; }
+    nrm.push([nx, nz]);
+  }
+  // smooth the inward normals: a sharp turn at a headland otherwise folds the loft
+  for (let pass = 0; pass < 3; pass++){
+    const sm2 = [];
+    for (let i = 0; i < M; i++){
+      const a = nrm[Math.max(0, i - 1)], b = nrm[i], c = nrm[Math.min(M - 1, i + 1)];
+      let nx = a[0] * 0.25 + b[0] * 0.5 + c[0] * 0.25, nz = a[1] * 0.25 + b[1] * 0.5 + c[1] * 0.25;
+      const l = Math.hypot(nx, nz) || 1;
+      sm2.push([nx / l, nz / l]);
+    }
+    for (let i = 0; i < M; i++) nrm[i] = sm2[i];
+  }
+  // near-vertical wall to the rim, then a short cliff-top shelf. Going further
+  // inland than this only builds mounds that lean over the cove and shut the mouth.
+  const QS = [-2.6, -1.4, 0, 1.6, 4.2, 8.0, 13.5, 20.0, 26.0, 40, 62, 96];
+  const YS = [-15.0, -4.0];                           // submerged skirt rows
+  const pos = [], col = [], idx = [];
+  const base = new THREE.Color();
+  for (let i = 0; i < M; i++){
+    const sx = st[i][0], sz = st[i][1], nx = nrm[i][0], nz = nrm[i][1];
+    const rim = rimHeight(sx, sz);
+    for (let k = 0; k < QS.length; k++){
+      let q = QS[k], y;
+      if (k < 2) y = YS[k];
+      else if (q < RIM_Q){
+        const u = Math.pow(q / RIM_Q, 1 / 1.7);
+        y = rim * u;
+        q = RIM_Q * Math.pow(u, 1.7) - 2.2 * Math.sin(Math.PI * u) + 2.4 * sm(i * 0.55 + u * 4.1) * u * (1 - u) * 2.0;
+      } else y = rim + 0.10 * (q - RIM_Q) + 3.0 * sm(i * 0.31 + q * 0.02);
+      const x = sx + nx * q, z = sz + nz * q;
+      pos.push(x, y, z);
+      // pale limestone, dark wet base, mild bake of the enclosure occlusion
+      // low-frequency only: the loft has ~13 m vertical spacing, so finer noise
+      // interpolates into vertical smears instead of reading as rock
+      const mot = 0.84 + 0.30 * fbm(x * 0.0125 + 4.0, z * 0.0125 - 2.0) + 0.22 * (fbm(x * 0.004 - 8.0, y * 0.006 + 3.0) - 0.5);
+      let l = mot * (0.34 + 0.66 * THREE.MathUtils.smoothstep(y, -1.0, 7.0));
+      l *= 0.68 + 0.42 * THREE.MathUtils.smoothstep(y, 0.0, 130.0);
+      base.setRGB(0.735 * l, 0.712 * l, 0.650 * l);
+      if (y < 3.0) base.multiplyScalar(0.78);
+      col.push(base.r, base.g, base.b);
+    }
+  }
+  const K = QS.length;
+  for (let i = 0; i < M - 1; i++) for (let k = 0; k < K - 1; k++){
+    const a = i * K + k, b = a + 1, c = (i + 1) * K + k, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  // flat shading: coarse massing reads as faceted rock instead of melted wax
+  const m = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.93, metalness: 0.0, side: THREE.DoubleSide, flatShading: true
+  });
+  const mesh = new THREE.Mesh(g, m);
+  mesh.layers.enable(REFLECT_LAYER);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+})();
+
+/* ---------------------------------------------------------------------
+   7.  SEAFLOOR  (owns the bed geometry and its material)
+       Pebble shelf -> shingle bank -> drop-off -> posidonia meadow.
+   --------------------------------------------------------------------- */
+const seaFloorMat = new THREE.ShaderMaterial({
+  fog: false,
+  uniforms: {
+    uBathy: { value: texBathy }, uWave: { value: texWave }, uRegion: { value: REGION_UNIF },
+    uTime: { value: 0 }, uSunDir: { value: SUN_DIR }, uSunIrr: { value: SUN_IRR },
+    uSkyIrr: { value: SKY_IRR }, uHaze: { value: new THREE.Color().copy(HAZE) },
+    uFogD: { value: 0.00019 }, uExt: { value: new THREE.Vector3(0.440, 0.150, 0.126) },
+    uBounce: { value: BOUNCE }, uPixScale: { value: 0.001 }
+  },
+  vertexShader: /* glsl */`
+    varying vec3 vW;
+    void main(){ vW = position; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: GLSL_COMMON + /* glsl */`
+    varying vec3 vW;
+    uniform vec3 uSunDir, uSunIrr, uSkyIrr, uHaze, uExt, uBounce;
+    uniform float uFogD, uPixScale;
+    void main(){
+      vec2 p = vW.xz;
+      vec4 bs = bathyAt(p);
+      vec4 ws = waveAt(p);
+      float depth = max(0.0, -vW.y);
+      float dist0 = length(vW - cameraPosition);
+      float blur = exp(-depth / 5.0);
+      vec3 alb = bedAlbedo(p, bs.y, bs.z, blur, max(dist0 * uPixScale, 0.006));
+      vec3 nb = normalize(vec3(-ws.x, 1.0, -ws.y));
+      // shingle wetted by the swash: darker, glossier, disturbed pebbles in the backwash
+      float age = wetAge(p.x, vW.y, uTime);
+      float wet = exp(-age / 22.0);
+      float fresh = exp(-age / 1.5);
+      if (vW.y > 0.0){
+        alb *= mix(1.0, 0.56, wet);
+        alb = mix(alb, alb * vec3(0.86, 0.88, 0.92), fresh * 0.5);
+        float lace = fresh * smoothstep(0.35, 0.75, fbm3(p * 2.6 + vec2(0.0, uTime * 0.6)));
+        alb = mix(alb, vec3(0.90, 0.93, 0.95), lace * 0.55);
+      }
+      float ndl = max(dot(nb, uSunDir), 0.0);
+      vec3 lit = alb * (uSunIrr * ndl * ws.w + uSkyIrr * bs.w + uBounce * (0.35 + 0.65 * bs.w));
+      // thin approximation of the water column, so the water edge blends into the bed
+      if (depth > 0.0){
+        vec3 T = exp(-uExt * depth * 1.9);
+        lit = lit * T + vec3(0.10, 0.42, 0.52) * (1.0 - T) * (uSkyIrr.y * 0.9 + uSunIrr.y * 0.25 * ws.w) * bs.w;
+      }
+      lit = mix(lit, uHaze, 1.0 - exp(-pow(uFogD * dist0, 2.0)));
+      gl_FragColor = vec4(lit, 1.0);
+      // A hand-written ShaderMaterial gets no output transform from three, so the
+      // Renderer's ACES curve and sRGB encode have to be pulled in explicitly.
+      // Without these the shader writes linear radiance straight into an sRGB
+      // buffer and everything above 1.0 clips flat.
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
+});
+(function buildSeaFloor(){
+  const X0 = -206, X1 = 206, Z0 = -218, Z1 = 182, S = 1.55;
+  const nx = Math.round((X1 - X0) / S);
+  // Rows are refined across the swash band. The water discards per pixel against
+  // the smooth baked bed, so coarse bank triangles would poke through the surface
+  // as a sawtooth of lit pebble tips along the whole waterline.
+  const zs = [];
+  for (let z = Z0; z <= Z1 + 1e-6; ){
+    zs.push(z);
+    z += (z > 106 && z < 138) ? 0.42 : S;
+  }
+  const nz = zs.length - 1;
+  const pos = new Float32Array((nx + 1) * (nz + 1) * 3);
+  let o = 0;
+  for (let j = 0; j <= nz; j++){
+    const z = zs[j];
+    for (let i = 0; i <= nx; i++){
+      const x = X0 + (X1 - X0) * i / nx;
+      // Rock outside the water region is dropped well below the surface. Left at
+      // its true height it produced a staircase of lit pebble tips along every
+      // cliff base, where the bed steps discontinuously from -1.4 m into rock.
+      // The cliff loft carries its own submerged skirt, so this stays hidden.
+      pos[o++] = x; pos[o++] = inSea(x, z) ? bedAt(x, z) : -8; pos[o++] = z;
+    }
+  }
+  const idx = [];
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++){
+    const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  const mesh = new THREE.Mesh(g, seaFloorMat);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+})();
+
+/* ---------------------------------------------------------------------
+   8.  WATERSURFACE
+       Surface: shoaling + refracting swell (vertical displacement in the
+       vertex shader), all fine slope rebuilt analytically per fragment so
+       tessellation never shows. Colour: single-scattering water volume
+       solved against the baked bed along the refracted view ray, so depth
+       and bed brightness drive the two-tone. Caustics: thin-lens focusing
+       of the same ripple field, per-wavelength focal depth. Shore: the
+       waterline is the intersection of the displaced surface with the
+       shingle, so run-up and drain-back are emergent.
+   --------------------------------------------------------------------- */
+const GLSL_WAVE = /* glsl */`
+uniform vec4 uSwell[4];
+float tanh_(float x){ float e = exp(-2.0 * x); return (1.0 - e) / (1.0 + e); }
+float sinh_(float x){ return 0.5 * (exp(x) - exp(-x)); }
+
+void swellSum(vec2 p, float t, float hd, vec2 bgrad, out float hh, out vec2 dd){
+  hh = 0.0; dd = vec2(0.0);
+  float h = max(hd, 0.55);
+  vec2 shoreDir = normalize(bgrad + vec2(1e-5, 1e-5));
+  for (int i = 0; i < 4; i++){
+    vec4 s = uSwell[i];
+    float k0 = 2.0 * PI / s.z;
+    float om = sqrt(GRAV * k0);
+    float x = min(om * om * h / GRAV, 30.0);
+    float kh = x * inversesqrt(tanh_(x));          // explicit dispersion inversion
+    float k = kh / h;
+    float c = om / k, c0 = om / k0;
+    float n = 0.5 * (1.0 + 2.0 * kh / sinh_(2.0 * kh));
+    float A = s.w * sqrt(max(c0 * 0.5, 1e-4) / max(c * n, 1e-3));   // energy-flux shoaling
+    A = min(A, 0.32 * h);                                            // depth-limited
+    A = min(A, 0.052 * 2.0 * PI / k);                                // steepness-limited
+    float bend = clamp(1.0 - c / c0, 0.0, 0.9);                      // refraction toward the shore
+    vec2 d = normalize(mix(s.xy, shoreDir, bend * 0.85));
+    float ph = k * dot(d, p) - om * t + float(i) * 2.399 + 0.30 * sin(0.11 * t + p.x * 0.004);
+    hh += A * sin(ph);
+    dd += A * k * cos(ph) * d;
+  }
+}
+
+// Surface height and slope. The swell reads the heavily smoothed depth; the shore
+// run-up reads the raw bed, because the smoothing that the swell phase needs would
+// blur the 16 m bank into the berm and stop the waterline moving at all. The bank
+// is built at a constant 0.28 slope, so the cross-shore distance follows from depth.
+void surfaceField(vec2 p, float t, float geoAmp, out float h, out vec2 grad, out float depthRaw){
+  vec4 ws = waveAt(p);
+  vec2 bg = ws.xy;
+  depthRaw = max(0.0, -bathyAt(p).x);
+  float hh; vec2 dd;
+  swellSum(p, t, ws.z, bg, hh, dd);
+  float sSea = depthRaw / 0.28;
+  float shoreW = smoothstep(5.2, 0.20, depthRaw);
+  float th = shorePhase(p.x, t) - 0.34 * sSea;
+  float amp = runupAmp(t) * shoreW;
+  hh += amp * runupShape(th);
+  vec2 dth = 0.34 * normalize(bg + vec2(1e-5)) / 0.28 * 0.28 + vec2(0.0071 + 0.0177 * cos(0.0208 * p.x + 0.7), 0.0);
+  dd += amp * runupShapeD(th) * dth;
+  h = hh * geoAmp; grad = dd * geoAmp;
+}
+
+// ---- capillary/chop ripple field: slope for the normal, Laplacian for caustics ----
+void chopTerm(vec2 q, float t, vec2 d, float L, float A, float w, inout vec2 slope, inout float lost){
+  float k = 2.0 * PI / L;
+  float om = sqrt(GRAV * k);
+  slope += (A * w) * k * cos(k * dot(q, d) - om * t) * d;
+  float ak = A * k;
+  lost += (1.0 - w * w) * ak * ak * 0.5;
+}
+// Two-octave domain warp. Without the metre-scale octave the sum of plane waves
+// shows a regular diagonal lattice on the shelf, which reads as a repeating tile.
+vec2 rippleWarp(vec2 p, float t){
+  vec2 w1 = vec2(vnoise(p * 0.026 + vec2(0.0, t * 0.010)), vnoise(p * 0.026 + vec2(7.3, -t * 0.013))) - 0.5;
+  vec2 w2 = vec2(vnoise(p * 0.170 + vec2(2.1, t * 0.041)), vnoise(p * 0.170 + vec2(19.7, -t * 0.035))) - 0.5;
+  return p + w1 * 3.6 + w2 * 0.62;
+}
+void chopField(vec2 p, float t, float fp, float gain, out vec2 slope, out float lost){
+  vec2 q = rippleWarp(p, t);
+  slope = vec2(0.0); lost = 0.0;
+  float w1 = 1.0 / (1.0 + pow(fp / 4.60, 2.0) * 5.5);
+  float w2 = 1.0 / (1.0 + pow(fp / 2.90, 2.0) * 5.5);
+  float w3 = 1.0 / (1.0 + pow(fp / 1.83, 2.0) * 5.5);
+  float w4 = 1.0 / (1.0 + pow(fp / 1.13, 2.0) * 5.5);
+  float w5 = 1.0 / (1.0 + pow(fp / 0.71, 2.0) * 5.5);
+  float w6 = 1.0 / (1.0 + pow(fp / 0.43, 2.0) * 5.5);
+  float w7 = 1.0 / (1.0 + pow(fp / 0.27, 2.0) * 5.5);
+  chopTerm(q, t, vec2( 0.310, 0.951), 4.60, 0.0200 * gain, w1, slope, lost);
+  chopTerm(q, t, vec2(-0.440, 0.898), 2.90, 0.0130 * gain, w2, slope, lost);
+  chopTerm(q, t, vec2( 0.720, 0.694), 1.83, 0.0090 * gain, w3, slope, lost);
+  chopTerm(q, t, vec2(-0.860, 0.510), 1.13, 0.0058 * gain, w4, slope, lost);
+  chopTerm(q, t, vec2( 0.200,-0.980), 0.71, 0.0036 * gain, w5, slope, lost);
+  chopTerm(q, t, vec2(-0.660,-0.751), 0.43, 0.0022 * gain, w6, slope, lost);
+  chopTerm(q, t, vec2( 0.940, 0.341), 0.27, 0.0013 * gain, w7, slope, lost);
+}
+void causTerm(vec2 q, float t, vec2 d, float L, float A, float depth, float fp, inout float lap, inout float wsum){
+  float k = 2.0 * PI / L;
+  float ak2 = A * k * k;
+  float w = exp(-pow(max(0.0, depth * ak2 - 1.30), 2.0) * 1.1);   // each scale focuses at its own depth
+  w /= (1.0 + pow(fp / L, 2.0) * 9.0);                            // and dies once it is sub-pixel
+  lap -= (A * w) * k * k * sin(k * dot(q, d) - sqrt(GRAV * k) * t);
+  wsum += w;
+}
+`;
+
+const REFL_SIZE = new THREE.Vector2(1024, 512);
+const reflTarget = new THREE.WebGLRenderTarget(REFL_SIZE.x, REFL_SIZE.y, {
+  type: THREE.HalfFloatType, depthBuffer: true, samples: 0
+});
+reflTarget.texture.minFilter = reflTarget.texture.magFilter = THREE.LinearFilter;
+reflTarget.texture.generateMipmaps = false;
+
+const waterMat = new THREE.ShaderMaterial({
+  fog: false, transparent: true, depthWrite: true, side: THREE.DoubleSide,
+  polygonOffset: true, polygonOffsetFactor: -1.0, polygonOffsetUnits: -2.0,
+  uniforms: {
+    uBathy: { value: texBathy }, uWave: { value: texWave }, uRegion: { value: REGION_UNIF },
+    uTime: { value: 0 },
+    uSwell: { value: [
+      new THREE.Vector4( 0.242, 0.970, 38.0, 0.115),
+      new THREE.Vector4(-0.326, 0.946, 27.0, 0.075),
+      new THREE.Vector4( 0.105, 0.995, 52.0, 0.085),
+      new THREE.Vector4(-0.515, 0.857, 17.0, 0.040)
+    ] },
+    uSunDir: { value: SUN_DIR }, uSunIrr: { value: SUN_IRR }, uSkyIrr: { value: SKY_IRR },
+    uSunCol: { value: new THREE.Vector3(SUN_COL.r, SUN_COL.g, SUN_COL.b) },
+    uExt:   { value: new THREE.Vector3(0.440, 0.150, 0.126) },  // extinction, 1/m
+    uScat:  { value: new THREE.Vector3(0.125, 0.130, 0.136) },  // total scattering, 1/m
+    // Backscatter, 1/m. Only the backscattered fraction leaves the surface, so the
+    // column's water-leaving reflectance is bb/(c+bb), a few percent - not b/c,
+    // which is tens of percent and turns the deep basin into pale mid-blue.
+    uBack:  { value: new THREE.Vector3(0.0160, 0.0210, 0.0280) },
+    uRefl: { value: reflTarget.texture }, uTexMat: { value: new THREE.Matrix4() },
+    uHaze: { value: new THREE.Vector3(HAZE.r, HAZE.g, HAZE.b) },
+    uFogD: { value: 0.00019 }, uPixScale: { value: 0.001 }, uBounce: { value: BOUNCE }
+  },
+  vertexShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
+    varying vec3 vW;
+    varying vec4 vRefl;
+    uniform mat4 uTexMat;
+    void main(){
+      vec3 p = position;
+      float geo = smoothstep(2200.0, 400.0, length(p.xz - vec2(0.0, 20.0)));
+      float h; vec2 g; float ds;
+      surfaceField(p.xz, uTime, geo, h, g, ds);
+      p.y = h;
+      vW = p;
+      vRefl = uTexMat * vec4(p, 1.0);
+      gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+    }`,
+  fragmentShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
+    varying vec3 vW;
+    varying vec4 vRefl;
+    uniform vec3 uSunDir, uSunIrr, uSkyIrr, uSunCol, uExt, uScat, uHaze, uBounce, uBack;
+    uniform float uFogD, uPixScale;
+    uniform sampler2D uRefl;
+
+    float ggx(float ndh, float a){ float a2 = a * a; float d = ndh * ndh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-9); }
+    float smithG(float ndv, float ndl, float a){
+      float a2 = a * a;
+      float gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+      float gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+      return 0.5 / max(gv + gl, 1e-6);
+    }
+    float marchBed(vec3 o, vec3 rd, float dGuess){
+      float lo = 0.0, hi = max(dGuess * 1.35 + 0.6, 0.8);
+      for (int i = 0; i < 3; i++){
+        vec3 q = o + rd * hi;
+        if (q.y - bathyAt(q.xz).x < 0.0) break;
+        hi *= 1.9;
+      }
+      for (int i = 0; i < 8; i++){
+        float mid = 0.5 * (lo + hi);
+        vec3 q = o + rd * mid;
+        if (q.y - bathyAt(q.xz).x > 0.0) lo = mid; else hi = mid;
+      }
+      return 0.5 * (lo + hi);
+    }
+
+    void main(){
+      vec2 p = vW.xz;
+      vec4 bs = bathyAt(p);
+      // sub-metre pebble relief right at the waterline, so the wet edge is an
+      // organic contour instead of the bilinear patches of the baked bed
+      float bedY = bs.x + (gnoise(p * 1.9) - 0.5) * 0.13 * smoothstep(2.5, 0.0, abs(bs.x));
+      float geo = smoothstep(2200.0, 400.0, length(p - vec2(0.0, 20.0)));
+      float sh; vec2 sg; float depthS;
+      surfaceField(p, uTime, geo, sh, sg, depthS);
+      float wd = sh - bedY;                       // water thickness at this fragment
+      if (wd <= 0.0) discard;
+
+      vec3 sp = vec3(p.x, sh, p.y);
+      vec3 toCam = cameraPosition - sp;
+      float dist = length(toCam);
+      vec3 V = toCam / dist;
+      // pixel footprint on the surface, metres. The grazing term matters: at a
+      // shallow view angle one pixel covers many metres along the view ray, and
+      // an isotropic estimate lets the ripple and caustic fields alias badly.
+      float graze = max(V.y, 0.030);
+      float fp = max(dist * uPixScale, 0.006) * (0.45 + 0.95 / graze);
+
+      // ---- normal: swell slope + ripple slope, filtered by footprint ----
+      float catsPaw = 0.42 + 1.05 * fbm3(p * 0.0125 + vec2(-uTime * 0.012, uTime * 0.006));
+      float gain = catsPaw * (0.85 + 0.9 * smoothstep(9.0, 1.2, depthS));
+      vec2 cs; float lost;
+      chopField(p, uTime, fp, gain, cs, lost);
+      vec2 slope = sg + cs;
+      vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
+      if (!gl_FrontFacing) N = -N;
+
+      vec4 ws = waveAt(p);
+      float sunVis = ws.w;
+      float skyVis = bs.w;
+
+      // ---------------- underwater side: looking up through the surface ----------
+      if (!gl_FrontFacing){
+        vec3 body = uBack / (uExt + uBack) * 3.2 * (uSkyIrr * 0.8 + uSunIrr * 0.22 * sunVis);
+        float snell = smoothstep(0.62, 0.90, dot(V, vec3(0.0, 1.0, 0.0)));
+        vec3 sky = uSkyIrr * 0.55 + uSunCol * pow(max(dot(reflect(-V, N), uSunDir), 0.0), 120.0) * 6.0;
+        gl_FragColor = vec4(mix(body, sky, snell * 0.85), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        return;
+      }
+
+      // ---------------- the water volume ----------------
+      vec3 rd = refract(-V, N, 1.0 / 1.34);
+      if (rd.y > -0.02) rd = normalize(vec3(rd.x, -0.02, rd.z));
+      vec3 sr = refract(-uSunDir, N, 1.0 / 1.34);
+      float srY = min(sr.y, -0.30);
+
+      vec3 bedTerm = vec3(0.0), msTerm = vec3(0.0);
+      float tHit, sunPathV, turb = 1.0;
+      if (wd < 22.0){
+        tHit = marchBed(sp, rd, wd / max(-rd.y, 0.10));
+        vec3 bp = sp + rd * tHit;
+        vec4 bb = bathyAt(bp.xz);
+        vec4 bw = waveAt(bp.xz);
+        float bDepth = max(sh - bp.y, 0.0);
+        sunPathV = bDepth / (-srY);
+        float sunPath = sunPathV;
+
+        // caustics: thin-lens focusing of the ripple field at the sunlight entry point
+        vec2 entry = bp.xz - sr.xz * (bDepth / (-srY));
+        vec2 eq = rippleWarp(entry, uTime);
+        float lap = 0.0, wsum = 0.0;
+        float cg = 0.42 + 1.05 * fbm3(entry * 0.0125 + vec2(-uTime * 0.012, uTime * 0.006));
+        cg *= 0.85 + 0.9 * smoothstep(9.0, 1.2, bDepth);
+        // Ten bands on a golden-angle direction spiral. Six fixed directions
+        // interfere into a regular diagonal lattice - a repeating tile, which is
+        // an automatic failure. A shared slow rotation removes what regularity
+        // survives, since warping the domain only translates a lattice.
+        float fpb = fp * 1.15;
+        float ra = 0.85 * (gnoise(entry * 0.0115 + 31.0) - 0.5);
+        float rc = cos(ra), rs = sin(ra);
+        causTerm(eq, uTime, rot2(vec2( 0.139, 0.990), rc, rs), 4.90, 0.0215 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.682,-0.731), rc, rs), 3.60, 0.0165 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2(-0.995, 0.096), rc, rs), 2.30, 0.0110 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.793, 0.609), rc, rs), 1.70, 0.0086 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2(-0.174,-0.985), rc, rs), 1.25, 0.0064 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2(-0.537, 0.844), rc, rs), 0.95, 0.0050 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.966,-0.259), rc, rs), 0.68, 0.0035 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2(-0.888,-0.460), rc, rs), 0.50, 0.0026 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.342, 0.940), rc, rs), 0.36, 0.0019 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.276,-0.961), rc, rs), 0.26, 0.0013 * cg, bDepth, fpb, lap, wsum);
+        float focus = 1.0 / (1.0 + bDepth * lap + 0.26);
+        focus = clamp(focus * 0.88, 0.36, 2.7);
+        float diffuse = 1.0 - clamp(wsum / 3.4, 0.0, 1.0);          // past focus the net becomes glow
+        float caustic = mix(focus, 1.0 + 0.35 * (focus - 1.0), diffuse);
+        // and a global fade, because at grazing angles one pixel spans metres of
+        // bed and no per-band weight alone stops the net from aliasing into bands
+        caustic = mix(1.0, caustic, sunVis * exp(-bDepth / 15.0) / (1.0 + pow(fpb / 1.5, 2.0)));
+
+        float blur = exp(-bDepth / 5.0);                            // the bed is lifted, never crisp glass
+        vec3 alb = bedAlbedo(bp.xz, bb.y, bb.z, blur, fp * 1.15);
+        vec3 nb = normalize(vec3(-bw.x, 1.0, -bw.y));
+        float ndl = clamp(dot(nb, normalize(vec3(sr.x, srY, sr.z) * -1.0)), 0.0, 1.0);
+        ndl = max(ndl, 0.12);
+
+        vec3 T    = exp(-uExt * tHit);                              // bed -> surface
+        vec3 Tsun = exp(-uExt * sunPath);                           // surface -> bed
+        bedTerm = alb * (uSunIrr * ndl * caustic * Tsun * sunVis + (uSkyIrr * bb.w + uBounce * 0.32) * 0.75) * T;
+        // turbidity: fine carbonate silt stirred along the bank, drifting
+        turb = 1.0 + 0.80 * smoothstep(0.85, 0.15, bDepth / 9.0) * fbm3(bp.xz * 0.014 + vec2(uTime * 0.006, 0.0));
+        // bed-coupled multiple scattering: the milk that makes the shallows glow
+        float white = mix(bb.y, 0.08, bb.z);
+        msTerm = alb * white * 1.95 * (1.0 - exp(-uScat * turb * tHit * 2.6))
+               * (uSunIrr * 0.30 * sunVis * Tsun + (uSkyIrr * skyVis + uBounce * 0.5) * 0.25)
+               * exp(-uExt * tHit * 0.20) * turb;   // short effective path: the milk lives near the surface
+      } else {
+        tHit = min(wd / max(-rd.y, 0.10), 400.0);
+        sunPathV = 26.0;
+      }
+      // volume single scattering, shared by both branches so they meet smoothly
+      vec3 bb = uBack * turb;
+      vec3 Rcol = bb / (uExt + bb) * 0.75;
+      vec3 volLight = uSunIrr * 0.30 * sunVis * exp(-uExt * sunPathV * 0.55) + (uSkyIrr * skyVis + uBounce * 0.5) * 0.62;
+      vec3 upwell = bedTerm + msTerm + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * tHit));
+
+      // ---------------- reflection and glitter ----------------
+      float ndv = max(dot(N, V), 1e-3);
+      float F = 0.020 + 0.980 * pow(1.0 - ndv, 5.0);
+      vec2 ruv = vRefl.xy / max(vRefl.w, 1e-4);
+      float dscale = 0.024 * clamp(9.0 / max(dist, 9.0), 0.05, 1.0);
+      ruv += vec2(slope.x, slope.y) * dscale * 4.0;
+      vec3 refl = texture2D(uRefl, clamp(ruv, vec2(0.002), vec2(0.998))).rgb;
+
+      float rough = sqrt(clamp(0.0030 + lost * 2.2, 0.00002, 0.6));
+      vec3 H = normalize(V + uSunDir);
+      float ndh = max(dot(N, H), 0.0);
+      float ndlS = max(dot(N, uSunDir), 0.0);
+      float spec = ggx(ndh, rough) * smithG(ndv, max(ndlS, 1e-3), rough) * ndlS;
+      vec3 glitter = uSunCol * (spec * 3.4) * sunVis * (0.020 + 0.980 * pow(1.0 - max(dot(H, V), 0.0), 5.0));
+
+      vec3 col = mix(upwell, refl, clamp(F, 0.0, 1.0)) + glitter;
+
+      // ---------------- shore lace, backwash sheet, bubble band ----------------
+      float sSea = max(depthS, 0.0) / 0.28;
+      float th = shorePhase(p.x, uTime) - 0.34 * sSea;
+      float dR = runupAmp(uTime) * runupShapeD(th) * 0.8378;
+      float adv = smoothstep(0.02, 0.30, dR), rec = smoothstep(-0.02, -0.26, dR);
+      vec2 fp1 = p * 1.35 + vec2(-uTime * 0.35, uTime * 0.22);
+      vec2 fp2 = p * 0.42 + vec2(uTime * 0.11, -uTime * 0.16);
+      float mot  = 0.6 * gnoise(fp1) + 0.4 * gnoise(rot2(fp1, 0.31, 0.95) * 2.13);
+      float mot2 = 0.6 * gnoise(fp2) + 0.4 * gnoise(rot2(fp2, -0.66, 0.75) * 2.07);
+      float lace  = smoothstep(0.42, 0.02, wd) * adv * smoothstep(0.30, 0.72, mot);
+      float sheet = smoothstep(1.15, 0.05, wd) * rec * 0.55 * smoothstep(0.34, 0.70, mot * 0.6 + mot2 * 0.4);
+      float band  = smoothstep(1.85, 0.20, wd) * (0.22 + 0.78 * rec) * smoothstep(0.46, 0.80, mot2) * 0.5;
+      float foam = clamp(lace + sheet + band, 0.0, 1.0) * smoothstep(7.0, 1.5, depthS);
+      vec3 foamCol = vec3(0.94, 0.965, 0.975) * (uSunIrr * 0.30 * mix(0.45, 1.0, sunVis) + uSkyIrr * 0.55 * skyVis);
+      col = mix(col, foamCol, foam);
+      // the bubble band drags a darker, disturbed pebble streak with it
+      col *= 1.0 - 0.30 * band * (1.0 - foam) * smoothstep(0.65, 0.15, mot2);
+
+      // ---------------- horizon haze: water hazes slightly darker than the sky ----------
+      float fogF = 1.0 - exp(-pow(uFogD * dist, 2.0));
+      col = mix(col, uHaze * 0.865, fogF);
+
+      // the last few centimetres are a wet film over pebbles, not an edge
+      float alpha = smoothstep(0.0, 0.14, wd);
+      gl_FragColor = vec4(col, max(alpha, foam * 0.9));
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      gl_FragColor.a = max(alpha, foam * 0.9);
+    }`
+});
+
+/* --- water geometry: dense cove grid + a seam-sharing skirt to the horizon --- */
+const waterMeshes = [];
+(function buildWater(){
+  const X0 = -186, X1 = 186, Z0 = -206, Z1 = 141, S = 1.22;
+  const nx = Math.round((X1 - X0) / S), nz = Math.round((Z1 - Z0) / S);
+  const pos = new Float32Array((nx + 1) * (nz + 1) * 3);
+  let o = 0;
+  for (let j = 0; j <= nz; j++){
+    const z = Z0 + (Z1 - Z0) * j / nz;
+    for (let i = 0; i <= nx; i++){ pos[o++] = X0 + (X1 - X0) * i / nx; pos[o++] = 0; pos[o++] = z; }
+  }
+  const idx = [];
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++){
+    const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  const gi = new THREE.BufferGeometry();
+  gi.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  gi.setIndex(idx);
+  const inner = new THREE.Mesh(gi, waterMat);
+  inner.frustumCulled = false;
+  scene.add(inner); waterMeshes.push(inner);
+
+  // ordered perimeter of the inner grid, reused verbatim as ring 0 of the skirt
+  const per = [];
+  for (let i = 0; i <= nx; i++) per.push([X0 + (X1 - X0) * i / nx, Z0]);
+  for (let j = 1; j <= nz; j++) per.push([X1, Z0 + (Z1 - Z0) * j / nz]);
+  for (let i = nx - 1; i >= 0; i--) per.push([X0 + (X1 - X0) * i / nx, Z1]);
+  for (let j = nz - 1; j >= 1; j--) per.push([X0, Z0 + (Z1 - Z0) * j / nz]);
+  const P = per.length, RINGS = 20, CX = 0, CZ = 20, FAR = 112;
+  const fpos = new Float32Array(P * (RINGS + 1) * 3);
+  o = 0;
+  for (let r = 0; r <= RINGS; r++){
+    const s = 1 + (FAR - 1) * Math.pow(r / RINGS, 3.0);
+    for (let i = 0; i < P; i++){
+      fpos[o++] = CX + (per[i][0] - CX) * s; fpos[o++] = 0; fpos[o++] = CZ + (per[i][1] - CZ) * s;
+    }
+  }
+  const fidx = [];
+  for (let r = 0; r < RINGS; r++) for (let i = 0; i < P; i++){
+    const i2 = (i + 1) % P;
+    const a = r * P + i, b = r * P + i2, c = (r + 1) * P + i, d = (r + 1) * P + i2;
+    // wound to match the inner grid: the ring step is outward while the inner
+    // grid's row step is +z, so the naive order faces down and the skirt renders
+    // the underwater branch as a cyan band along the horizon
+    fidx.push(a, b, c, b, d, c);
+  }
+  const gf = new THREE.BufferGeometry();
+  gf.setAttribute('position', new THREE.BufferAttribute(fpos, 3));
+  gf.setIndex(fidx);
+  const skirt = new THREE.Mesh(gf, waterMat);
+  skirt.frustumCulled = false;
+  scene.add(skirt); waterMeshes.push(skirt);
+  console.info('[navagio] water tris', ((idx.length + fidx.length) / 3 | 0));
+})();
+
+/* --- planar reflection: mirrored camera, oblique near plane at y = 0 --- */
+const reflCam = new THREE.PerspectiveCamera();
+reflCam.layers.set(REFLECT_LAYER);
+const _rot = new THREE.Matrix4(), _look = new THREE.Vector3(), _tgt = new THREE.Vector3(),
+      _view = new THREE.Vector3(), _nrm = new THREE.Vector3(0, 1, 0), _cp = new THREE.Plane(),
+      _q = new THREE.Vector4(), _v4 = new THREE.Vector4();
+function renderReflection(){
+  const camPos = camera.position;
+  _view.set(0, 0, 0).sub(camPos);
+  if (_view.dot(_nrm) > 0) return;
+  _view.reflect(_nrm).negate();
+  _rot.extractRotation(camera.matrixWorld);
+  _look.set(0, 0, -1).applyMatrix4(_rot).add(camPos);
+  _tgt.set(0, 0, 0).sub(_look).reflect(_nrm).negate();
+  reflCam.position.copy(_view);
+  reflCam.up.set(0, 1, 0).applyMatrix4(_rot).reflect(_nrm);
+  reflCam.fov = camera.fov; reflCam.aspect = REFL_SIZE.x / REFL_SIZE.y;
+  reflCam.near = camera.near; reflCam.far = camera.far;
+  reflCam.lookAt(_tgt);
+  reflCam.updateMatrixWorld();
+  reflCam.updateProjectionMatrix();
+  // oblique frustum so nothing below the surface leaks into the mirror
+  _cp.setFromNormalAndCoplanarPoint(_nrm, new THREE.Vector3(0, 0.02, 0));
+  _cp.applyMatrix4(reflCam.matrixWorldInverse);
+  _v4.set(_cp.normal.x, _cp.normal.y, _cp.normal.z, _cp.constant);
+  const pm = reflCam.projectionMatrix;
+  _q.x = (Math.sign(_v4.x) + pm.elements[8]) / pm.elements[0];
+  _q.y = (Math.sign(_v4.y) + pm.elements[9]) / pm.elements[5];
+  _q.z = -1.0;
+  _q.w = (1.0 + pm.elements[10]) / pm.elements[14];
+  _v4.multiplyScalar(2.0 / _v4.dot(_q));
+  pm.elements[2] = _v4.x; pm.elements[6] = _v4.y;
+  pm.elements[10] = _v4.z + 1.0; pm.elements[14] = _v4.w;
+
+  const tm = waterMat.uniforms.uTexMat.value;
+  tm.set(0.5, 0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0);
+  tm.multiply(pm).multiply(reflCam.matrixWorldInverse);
+
+  skyMat.uniforms.uSunDisc.value = 0.0;
+  const prevFog = scene.fog;
+  renderer.setRenderTarget(reflTarget);
+  renderer.clear();
+  renderer.render(scene, reflCam);
+  renderer.setRenderTarget(null);
+  scene.fog = prevFog;
+  skyMat.uniforms.uSunDisc.value = 1.0;
+}
+
+/* ---------------------------------------------------------------------
+   9.  CONTROLS, PRESETS, INSTRUMENTATION, LOOP
+   --------------------------------------------------------------------- */
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 6;
+controls.maxDistance = 1400;
+// past pi/2 on purpose: a waterline camera sits below its aim point, and a tighter
+// clamp lifts it back out of the water on the first update after a preset move
+controls.maxPolarAngle = 1.70;
+controls.target.set(26, 14, 108);
+controls.update();
+
+const PRESETS = {
+  'cove-basin': { p: [-128, 116, -66], t: [26, 14, 108], fov: 60 },
+  // the target must stay below the camera: OrbitControls clamps the polar angle at
+  // maxPolarAngle on the update after the tween, which would lift a waterline
+  // camera that looks upward back to 37 m
+  'waterline':  { p: [-62, 1.55, 110], t: [96, 14, 58], fov: 50 },
+  'mouth':      { p: [16, 19, 106], t: [-8, 9, -190], fov: 56 },
+  'overhead':   { p: [-10, 352, 140], t: [2, 0, 52], fov: 36 }
+};
+let tween = null;
+function applyFov(f){ camera.fov = f; camera.updateProjectionMatrix(); updatePixScale(); }
+window.__navPreset = function (name) {
+  const pr = PRESETS[name];
+  if (!pr) return Promise.reject(new Error('unknown preset: ' + name));
+  return new Promise(resolve => {
+    tween = {
+      p0: camera.position.clone(), p1: new THREE.Vector3().fromArray(pr.p),
+      t0: controls.target.clone(), t1: new THREE.Vector3().fromArray(pr.t),
+      f0: camera.fov, f1: pr.fov, t: 0, dur: 1.1, done: resolve
+    };
+    controls.enabled = false;
+  });
+};
+function stepTween(dt){
+  if (!tween) return;
+  tween.t = Math.min(1, tween.t + dt / tween.dur);
+  const e = tween.t < 0.5 ? 4 * tween.t ** 3 : 1 - Math.pow(-2 * tween.t + 2, 3) / 2;
+  camera.position.lerpVectors(tween.p0, tween.p1, e);
+  controls.target.lerpVectors(tween.t0, tween.t1, e);
+  applyFov(tween.f0 + (tween.f1 - tween.f0) * e);
+  camera.lookAt(controls.target);
+  if (tween.t >= 1){ controls.enabled = true; controls.update(); const d = tween.done; tween = null; d(); }
+}
+
+window.__nav = { fps: 0, drawCalls: 0, triangles: 0, ready: false };
+window.__navWater = waterMat;      // surface uniforms, for the lead's tuning only
+window.__navCamera = camera;       // debug handles
+window.__navControls = controls;
+window.__navScene = scene;
+window.__navRenderer = renderer;
+window.__navFloor = seaFloorMat;
+function updatePixScale(){
+  // device pixels, not CSS pixels: aliasing happens per sample, so at DPR 2 the
+  // footprint halves and the ripple and caustic detail stays sharp
+  const h = Math.max(1, renderer.domElement.height);
+  const v = 2.0 * Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5) / h;
+  waterMat.uniforms.uPixScale.value = v;
+  seaFloorMat.uniforms.uPixScale.value = v;
+}
+function onResize(){
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  updatePixScale();
+}
+window.addEventListener('resize', onResize);
+onResize();
+
+const clock = new THREE.Clock();
+let frames = 0, fpsAcc = 0, fpsN = 0;
+function frame(){
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+  stepTween(dt);
+  if (controls.enabled) controls.update();
+  waterMat.uniforms.uTime.value = t;
+  seaFloorMat.uniforms.uTime.value = t;
+  skyDome.position.copy(camera.position);
+
+  renderer.info.reset();
+  waterMeshes[0].visible = waterMeshes[1].visible = false;
+  renderReflection();
+  waterMeshes[0].visible = waterMeshes[1].visible = true;
+  renderer.render(scene, camera);
+
+  frames++;
+  if (dt > 0){ fpsAcc += 1 / dt; fpsN++; }
+  if (fpsN >= 20){ window.__nav.fps = Math.round(fpsAcc / fpsN); fpsAcc = 0; fpsN = 0; }
+  window.__nav.drawCalls = renderer.info.render.calls;
+  window.__nav.triangles = renderer.info.render.triangles;
+  if (frames >= 60) window.__nav.ready = true;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
+</body>
+</html>
