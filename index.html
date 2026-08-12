@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Navagio — WaterSurface</title>
+<link rel="icon" href="data:,">   <!-- the only console entry left was the automatic favicon 404 -->
+
 <style>
   html,body{margin:0;padding:0;height:100%;background:#0b1620;overflow:hidden}
   canvas{display:block;width:100%;height:100%}
@@ -41,6 +43,12 @@ const SHAD = 256;          // sun-visibility + sky-visibility resolution
 const FAR_LAND_Z = -46;    // beyond the baked region: land inland of this z
 const REFLECT_LAYER = 2;   // objects that should appear in the water reflection
 window.__navReflectLayer = REFLECT_LAYER;
+// World-space clip plane used by the reflection pass to drop the cliff loft's
+// submerged skirt. It stays assigned to the cliff material for the whole run and
+// is moved between passes: `constant = 0` keeps y >= 0 (reflection), `constant =
+// 1e5` keeps everything (main pass). Only the constant changes, so the plane
+// count is fixed at 1 and the cliff program is never recompiled.
+const REFL_CLIP = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e5);
 
 // compass basis chosen so that -Z is WNW (the cove opens WNW)
 const NORTH = new THREE.Vector3(0.92388, 0, -0.38268);
@@ -445,10 +453,12 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.72;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.info.autoReset = false;
+// per-material clipping, so the reflection pass can cut the cliff at sea level
+renderer.localClippingEnabled = true;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.5, 30000);
-camera.position.set(-128, 116, -66);
+const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.5, 30000);
+camera.position.set(-30, 190, 236);   // frame one is the cove-basin preset
 
 /* ---------------------------------------------------------------------
    5.  SKYLIGHT  (owns sun, ambient, fog, sky dome)
@@ -464,10 +474,19 @@ scene.fog = new THREE.FogExp2(HAZE.getHex(), 0.00019);
 
 const sun = new THREE.DirectionalLight(SUN_COL.getHex(), 6.8);
 sun.position.copy(SUN_DIR).multiplyScalar(900);
+// Lights must join the reflection layer. three.js runs `object.layers.test(camera
+// .layers)` in projectObject for lights exactly as it does for meshes, so a camera
+// restricted to REFLECT_LAYER collects no lights at all and every lit material in
+// that pass resolves to black. In round 1 this is what emptied the reflection: the
+// cliff was drawn into the target and shaded with zero light, so the water mixed
+// black in wherever Fresnel ran high - the whole swash edge - and the deep basin
+// next to a sunlit 200 m wall carried no image of it.
+sun.layers.enable(REFLECT_LAYER);
 scene.add(sun);
 // the ground half is deliberately bright and warm-pale: blinding white shingle
 // and lit turquoise water throw a very large bounce onto the walls
 const hemi = new THREE.HemisphereLight(0x9dc0ee, 0xbdb59c, 1.35);
+hemi.layers.enable(REFLECT_LAYER);
 scene.add(hemi);
 const BOUNCE = new THREE.Vector3(0.28, 0.30, 0.29);   // one-bounce fill inside the bowl
 
@@ -594,7 +613,8 @@ scene.add(skyDome);
   g.computeVertexNormals();
   // flat shading: coarse massing reads as faceted rock instead of melted wax
   const m = new THREE.MeshStandardMaterial({
-    vertexColors: true, roughness: 0.93, metalness: 0.0, side: THREE.DoubleSide, flatShading: true
+    vertexColors: true, roughness: 0.93, metalness: 0.0, side: THREE.DoubleSide, flatShading: true,
+    clippingPlanes: [REFL_CLIP]
   });
   const mesh = new THREE.Mesh(g, m);
   mesh.layers.enable(REFLECT_LAYER);
@@ -774,6 +794,18 @@ vec2 rippleWarp(vec2 p, float t){
 void chopField(vec2 p, float t, float fp, float gain, out vec2 slope, out float lost){
   vec2 q = rippleWarp(p, t);
   slope = vec2(0.0); lost = 0.0;
+  // Three independent slow rotations, one per band group. Seven fixed directions
+  // interfere into a regular streak lattice and the domain warp only translates it;
+  // it hides inside the diffuse colour, but an anisotropic specular lobe selects
+  // iso-slope contours and prints the lattice straight through the glitter band as
+  // a woven diagonal weave. One shared rotation preserves every relative angle, so
+  // the lattice survives it - the groups have to drift against each other.
+  float ra1 = 1.75 * (gnoise(p * 0.0098 + 73.0) - 0.5);
+  float ra2 = 1.75 * (gnoise(p * 0.0131 + 17.0) - 0.5);
+  float ra3 = 1.75 * (gnoise(p * 0.0169 - 41.0) - 0.5);
+  float rc1 = cos(ra1), rs1 = sin(ra1);
+  float rc2 = cos(ra2), rs2 = sin(ra2);
+  float rc3 = cos(ra3), rs3 = sin(ra3);
   float w1 = 1.0 / (1.0 + pow(fp / 4.60, 2.0) * 5.5);
   float w2 = 1.0 / (1.0 + pow(fp / 2.90, 2.0) * 5.5);
   float w3 = 1.0 / (1.0 + pow(fp / 1.83, 2.0) * 5.5);
@@ -781,13 +813,13 @@ void chopField(vec2 p, float t, float fp, float gain, out vec2 slope, out float 
   float w5 = 1.0 / (1.0 + pow(fp / 0.71, 2.0) * 5.5);
   float w6 = 1.0 / (1.0 + pow(fp / 0.43, 2.0) * 5.5);
   float w7 = 1.0 / (1.0 + pow(fp / 0.27, 2.0) * 5.5);
-  chopTerm(q, t, vec2( 0.310, 0.951), 4.60, 0.0200 * gain, w1, slope, lost);
-  chopTerm(q, t, vec2(-0.440, 0.898), 2.90, 0.0130 * gain, w2, slope, lost);
-  chopTerm(q, t, vec2( 0.720, 0.694), 1.83, 0.0090 * gain, w3, slope, lost);
-  chopTerm(q, t, vec2(-0.860, 0.510), 1.13, 0.0058 * gain, w4, slope, lost);
-  chopTerm(q, t, vec2( 0.200,-0.980), 0.71, 0.0036 * gain, w5, slope, lost);
-  chopTerm(q, t, vec2(-0.660,-0.751), 0.43, 0.0022 * gain, w6, slope, lost);
-  chopTerm(q, t, vec2( 0.940, 0.341), 0.27, 0.0013 * gain, w7, slope, lost);
+  chopTerm(q, t, rot2(vec2( 0.310, 0.951), rc1, rs1), 4.60, 0.0200 * gain, w1, slope, lost);
+  chopTerm(q, t, rot2(vec2(-0.440, 0.898), rc2, rs2), 2.90, 0.0130 * gain, w2, slope, lost);
+  chopTerm(q, t, rot2(vec2( 0.720, 0.694), rc3, rs3), 1.83, 0.0090 * gain, w3, slope, lost);
+  chopTerm(q, t, rot2(vec2(-0.860, 0.510), rc1, rs1), 1.13, 0.0058 * gain, w4, slope, lost);
+  chopTerm(q, t, rot2(vec2( 0.200,-0.980), rc2, rs2), 0.71, 0.0036 * gain, w5, slope, lost);
+  chopTerm(q, t, rot2(vec2(-0.660,-0.751), rc3, rs3), 0.43, 0.0022 * gain, w6, slope, lost);
+  chopTerm(q, t, rot2(vec2( 0.940, 0.341), rc1, rs1), 0.27, 0.0013 * gain, w7, slope, lost);
 }
 void causTerm(vec2 q, float t, vec2 d, float L, float A, float depth, float fp, inout float lap, inout float wsum){
   float k = 2.0 * PI / L;
@@ -799,7 +831,7 @@ void causTerm(vec2 q, float t, vec2 d, float L, float A, float depth, float fp, 
 }
 `;
 
-const REFL_SIZE = new THREE.Vector2(1024, 512);
+const REFL_SIZE = new THREE.Vector2(1024, 576);
 const reflTarget = new THREE.WebGLRenderTarget(REFL_SIZE.x, REFL_SIZE.y, {
   type: THREE.HalfFloatType, depthBuffer: true, samples: 0
 });
@@ -828,6 +860,11 @@ const waterMat = new THREE.ShaderMaterial({
     uBack:  { value: new THREE.Vector3(0.0160, 0.0210, 0.0280) },
     uRefl: { value: reflTarget.texture }, uTexMat: { value: new THREE.Matrix4() },
     uHaze: { value: new THREE.Vector3(HAZE.r, HAZE.g, HAZE.b) },
+    // SkyLight's gradient, mirrored here so a rough or thin-film fragment can fall
+    // back on the sky along its own reflected ray instead of point-sampling the
+    // mirror. Read-only copies; SkyLight remains the single owner of these values.
+    uSkyZen: { value: new THREE.Vector3(SKY_ZEN.r, SKY_ZEN.g, SKY_ZEN.b) },
+    uSkyHor: { value: new THREE.Vector3(SKY_HOR.r, SKY_HOR.g, SKY_HOR.b) },
     uFogD: { value: 0.00019 }, uPixScale: { value: 0.001 }, uBounce: { value: BOUNCE }
   },
   vertexShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
@@ -848,6 +885,7 @@ const waterMat = new THREE.ShaderMaterial({
     varying vec3 vW;
     varying vec4 vRefl;
     uniform vec3 uSunDir, uSunIrr, uSkyIrr, uSunCol, uExt, uScat, uHaze, uBounce, uBack;
+    uniform vec3 uSkyZen, uSkyHor;
     uniform float uFogD, uPixScale;
     uniform sampler2D uRefl;
 
@@ -993,20 +1031,84 @@ const waterMat = new THREE.ShaderMaterial({
       vec3 volLight = uSunIrr * 0.30 * sunVis * exp(-uExt * sunPathV * 0.55) + (uSkyIrr * skyVis + uBounce * 0.5) * 0.62;
       vec3 upwell = bedTerm + msTerm + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * tHit));
 
-      // ---------------- reflection and glitter ----------------
+      // ---------------- reflection, Fresnel and glitter ----------------
       float ndv = max(dot(N, V), 1e-3);
-      float F = 0.020 + 0.980 * pow(1.0 - ndv, 5.0);
+
+      // Slope variance of everything finer than the resolved ripple bands. The
+      // lost term counts only the bands the footprint filter removed, which close
+      // to the camera is nothing: it leaves a slope RMS near 4 degrees, a specular
+      // lobe a few pixels wide, and no glitter anywhere in any framing. Capillary
+      // waves shorter than the finest resolved band (0.27 m) carry slope without
+      // carrying visible geometry, and they are what actually builds a glint band.
+      float capVar = 0.0068 * catsPaw * catsPaw;
+      float sigma2 = 0.0026 + lost * 2.2 + capVar;
+      float rough = sqrt(clamp(sigma2 * 2.0, 2e-5, 0.6));
+
+      // Facet-averaged reflectance. A wind-roughened surface always presents some
+      // near-grazing facets, so it reflects more than its mean normal does. At the
+      // flat Fresnel alone the deep basin sits at 2-3 % and a sunlit 200 m wall
+      // standing in the water leaves no image on it from any downward view.
+      float F0 = 0.020 + 0.980 * pow(1.0 - ndv, 5.0);
+      float F = F0 + (1.0 - F0) * clamp(sigma2 * 5.6, 0.0, 0.085);
+      // Over the thin shallows the coherent mirror term collapses: the pebble relief
+      // and the swash sheet break the surface into facets pointing everywhere, and
+      // the water-leaving radiance off a white carbonate bed a metre down swamps
+      // what is left. Without this the grazing Fresnel spike near the shore wins,
+      // and a landward view paints the glowing shelf over with dark smears of the
+      // unlit back wall.
+      F *= mix(0.16, 1.0, smoothstep(0.40, 4.60, wd));
+
       vec2 ruv = vRefl.xy / max(vRefl.w, 1e-4);
       float dscale = 0.024 * clamp(9.0 / max(dist, 9.0), 0.05, 1.0);
       ruv += vec2(slope.x, slope.y) * dscale * 4.0;
+      // Linear radiance, directly mixable with upwell. three.js keys its program
+      // cache on both the output colour space and the tone mapping, and forces
+      // NoToneMapping whenever the destination is not the canvas, so every material
+      // drawn into this target gets a second variant with no output transform at
+      // all. Verified by writing a constant 0.5 from the sky shader ahead of its two
+      // output includes and reading 0.502 back out of the target: no decode belongs
+      // here, and applying one crushes every dark reflection by roughly 3x.
       vec3 refl = texture2D(uRefl, clamp(ruv, vec2(0.002), vec2(0.998))).rgb;
 
-      float rough = sqrt(clamp(0.0030 + lost * 2.2, 0.00002, 0.6));
+      // A swash sheet a few centimetres thick over pebbles is not a clean mirror:
+      // the pebble relief under it and the air it carries spread the specular lobe
+      // across most of the upper hemisphere. Fall back on the sky along the
+      // reflected ray there, and wherever the surface is rough, so no fragment can
+      // resolve to a point sample of one shaded wall.
+      vec3 rdir = reflect(-V, N);
+      float upd = clamp(rdir.y, 0.0, 1.0);
+      vec3 skyRefl = mix(uSkyHor, uSkyZen, pow(upd, 0.42));
+      skyRefl = mix(skyRefl, uHaze, exp(-upd * 19.0) * 0.62);
+      float wide = clamp(smoothstep(1.10, 0.08, wd) * 0.90 + smoothstep(0.07, 0.34, rough) * 0.30, 0.0, 0.94);
+      refl = mix(refl, skyRefl, wide);
+
+      // Glitter. Anisotropic on purpose: the slope distribution is wider along the
+      // wind and sun azimuth than across it, and that is what stretches a glint
+      // into a band rather than a round blob. The band is then broken into discrete
+      // facet flashes by the cat's-paw field and dies as the footprint grows.
       vec3 H = normalize(V + uSunDir);
-      float ndh = max(dot(N, H), 0.0);
       float ndlS = max(dot(N, uSunDir), 0.0);
-      float spec = ggx(ndh, rough) * smithG(ndv, max(ndlS, 1e-3), rough) * ndlS;
-      vec3 glitter = uSunCol * (spec * 3.4) * sunVis * (0.020 + 0.980 * pow(1.0 - max(dot(H, V), 0.0), 5.0));
+      vec2 sunAz = normalize(uSunDir.xz + vec2(1e-5, 1e-5));
+      vec3 azW = vec3(sunAz.x, 0.0, sunAz.y);
+      vec3 Tg = normalize(azW - N * dot(azW, N));
+      vec3 Bg = cross(N, Tg);
+      // The lobe has to stay narrow to reach white. Spreading the sun's specular
+      // energy over a wide cone is what kept round 1's glint below mid grey: the
+      // peak radiance of a glint scales as the mirror value times the solid angle
+      // of the sun over the solid angle of the lobe, so an alpha near 0.2 caps the
+      // core at about 0.4 no matter what multiplier is bolted on. Cross-azimuth
+      // alpha stays small so the patch elongates into a band instead of a disc.
+      float aAlong = max(rough * 1.25, 0.022), aCross = max(rough * 0.42, 0.012);
+      float hT = dot(H, Tg) / aAlong, hB = dot(H, Bg) / aCross, hN = max(dot(H, N), 1e-4);
+      float dGl = hT * hT + hB * hB + hN * hN;
+      float specD = 1.0 / (PI * aAlong * aCross * dGl * dGl + 1e-9);
+      float spec = specD * smithG(ndv, max(ndlS, 1e-3), rough) * ndlS;
+      float sparkPh = gnoise(rippleWarp(p, uTime) * 2.35 + 57.0);
+      float spark = mix(1.0, 0.30 + 1.75 * smoothstep(0.42, 0.86, sparkPh), 1.0 / (1.0 + pow(fp / 1.20, 2.0)));
+      float fresH = 0.020 + 0.980 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+      // uSunIrr, not uSunCol: a microfacet lobe is driven by irradiance, and round 1
+      // multiplied by the unit sun colour, losing the whole 3.0 factor.
+      vec3 glitter = uSunIrr * (spec * spark) * sunVis * fresH * clamp(catsPaw, 0.0, 1.6);
 
       vec3 col = mix(upwell, refl, clamp(F, 0.0, 1.0)) + glitter;
 
@@ -1014,16 +1116,23 @@ const waterMat = new THREE.ShaderMaterial({
       float sSea = max(depthS, 0.0) / 0.28;
       float th = shorePhase(p.x, uTime) - 0.34 * sSea;
       float dR = runupAmp(uTime) * runupShapeD(th) * 0.8378;
-      float adv = smoothstep(0.02, 0.30, dR), rec = smoothstep(-0.02, -0.26, dR);
+      // Gates on the run-up rate. Round 1 opened them at |dR| = 0.02..0.30 m/s and
+      // multiplied three sub-unity factors together, so the whole band peaked at
+      // 0.15 coverage - never white, and dark enough that the reflection showed
+      // straight through it. The waterline is only moving fast for a fraction of
+      // each cycle, so these have to open early and saturate.
+      float adv = smoothstep(0.004, 0.15, dR), rec = smoothstep(-0.004, -0.12, dR);
       vec2 fp1 = p * 1.35 + vec2(-uTime * 0.35, uTime * 0.22);
       vec2 fp2 = p * 0.42 + vec2(uTime * 0.11, -uTime * 0.16);
       float mot  = 0.6 * gnoise(fp1) + 0.4 * gnoise(rot2(fp1, 0.31, 0.95) * 2.13);
       float mot2 = 0.6 * gnoise(fp2) + 0.4 * gnoise(rot2(fp2, -0.66, 0.75) * 2.07);
-      float lace  = smoothstep(0.42, 0.02, wd) * adv * smoothstep(0.30, 0.72, mot);
-      float sheet = smoothstep(1.15, 0.05, wd) * rec * 0.55 * smoothstep(0.34, 0.70, mot * 0.6 + mot2 * 0.4);
-      float band  = smoothstep(1.85, 0.20, wd) * (0.22 + 0.78 * rec) * smoothstep(0.46, 0.80, mot2) * 0.5;
-      float foam = clamp(lace + sheet + band, 0.0, 1.0) * smoothstep(7.0, 1.5, depthS);
-      vec3 foamCol = vec3(0.94, 0.965, 0.975) * (uSunIrr * 0.30 * mix(0.45, 1.0, sunVis) + uSkyIrr * 0.55 * skyVis);
+      float lace  = smoothstep(0.55, 0.004, wd) * adv * smoothstep(0.20, 0.60, mot) * 1.45;
+      float sheet = smoothstep(1.45, 0.02, wd) * rec * smoothstep(0.18, 0.56, mot * 0.6 + mot2 * 0.4) * 1.10;
+      float band  = smoothstep(2.30, 0.10, wd) * (0.10 + 0.90 * rec) * smoothstep(0.28, 0.66, mot2) * 0.80;
+      float foam = clamp(lace + sheet + band, 0.0, 1.0) * smoothstep(9.0, 1.2, depthS);
+      // Foam is a high-albedo scatterer in full sun and open sky, so it has to sit
+      // near the top of the exposure range; at round 1's level it read as grey.
+      vec3 foamCol = vec3(0.95, 0.972, 0.980) * (uSunIrr * 0.42 * mix(0.50, 1.0, sunVis) + uSkyIrr * 0.70 * skyVis);
       col = mix(col, foamCol, foam);
       // the bubble band drags a darker, disturbed pebble streak with it
       col *= 1.0 - 0.30 * band * (1.0 - foam) * smoothstep(0.65, 0.15, mot2);
@@ -1101,8 +1210,13 @@ const waterMeshes = [];
 const reflCam = new THREE.PerspectiveCamera();
 reflCam.layers.set(REFLECT_LAYER);
 const _rot = new THREE.Matrix4(), _look = new THREE.Vector3(), _tgt = new THREE.Vector3(),
-      _view = new THREE.Vector3(), _nrm = new THREE.Vector3(0, 1, 0), _cp = new THREE.Plane(),
-      _q = new THREE.Vector4(), _v4 = new THREE.Vector4();
+      _view = new THREE.Vector3(), _nrm = new THREE.Vector3(0, 1, 0),
+      _clearCol = new THREE.Color(), _prevClear = new THREE.Color();
+// Haze, linearised. The target is cleared to it instead of to black: any texel the
+// mirror camera does not cover then reads as distant horizon rather than as a hole.
+// Round 1 cleared to black, and every fragment whose Fresnel ran high - the whole
+// swash edge and the grazing far field - resolved to mix(water, black, ~0.9).
+const REFL_CLEAR = new THREE.Color(HAZE.r, HAZE.g, HAZE.b);
 function renderReflection(){
   const camPos = camera.position;
   _view.set(0, 0, 0).sub(camPos);
@@ -1113,36 +1227,39 @@ function renderReflection(){
   _tgt.set(0, 0, 0).sub(_look).reflect(_nrm).negate();
   reflCam.position.copy(_view);
   reflCam.up.set(0, 1, 0).applyMatrix4(_rot).reflect(_nrm);
-  reflCam.fov = camera.fov; reflCam.aspect = REFL_SIZE.x / REFL_SIZE.y;
+  // The mirror camera must carry the main camera's aspect: the texture matrix is
+  // built from this same projection, so the plane-point identity that lets a water
+  // fragment look itself up at its own screen position only survives if the two
+  // frusta agree. The target is sized to match, so no resolution is wasted either.
+  reflCam.fov = camera.fov; reflCam.aspect = camera.aspect;
   reflCam.near = camera.near; reflCam.far = camera.far;
   reflCam.lookAt(_tgt);
   reflCam.updateMatrixWorld();
   reflCam.updateProjectionMatrix();
-  // oblique frustum so nothing below the surface leaks into the mirror
-  _cp.setFromNormalAndCoplanarPoint(_nrm, new THREE.Vector3(0, 0.02, 0));
-  _cp.applyMatrix4(reflCam.matrixWorldInverse);
-  _v4.set(_cp.normal.x, _cp.normal.y, _cp.normal.z, _cp.constant);
-  const pm = reflCam.projectionMatrix;
-  _q.x = (Math.sign(_v4.x) + pm.elements[8]) / pm.elements[0];
-  _q.y = (Math.sign(_v4.y) + pm.elements[9]) / pm.elements[5];
-  _q.z = -1.0;
-  _q.w = (1.0 + pm.elements[10]) / pm.elements[14];
-  _v4.multiplyScalar(2.0 / _v4.dot(_q));
-  pm.elements[2] = _v4.x; pm.elements[6] = _v4.y;
-  pm.elements[10] = _v4.z + 1.0; pm.elements[14] = _v4.w;
+  // No oblique near plane. Lengyel's method rewrites the whole third row of the
+  // projection; worked through at near 0.5 / far 30000 it lands the cove walls at
+  // z_clip well outside [-w, w], because q.w = (1 + m33) / m34 degenerates to 3e-5
+  // at that near/far ratio. Not the cause of round 1's empty mirror - that was the
+  // missing lights, measured - but it is a live hazard for no gain here, since sea
+  // level is a world constant and a real clip plane does the same job without
+  // touching the depth mapping.
+  REFL_CLIP.constant = 0.0;
 
   const tm = waterMat.uniforms.uTexMat.value;
   tm.set(0.5, 0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0);
-  tm.multiply(pm).multiply(reflCam.matrixWorldInverse);
+  tm.multiply(reflCam.projectionMatrix).multiply(reflCam.matrixWorldInverse);
 
   skyMat.uniforms.uSunDisc.value = 0.0;
-  const prevFog = scene.fog;
+  renderer.getClearColor(_prevClear);
+  const prevAlpha = renderer.getClearAlpha();
+  renderer.setClearColor(_clearCol.copy(REFL_CLEAR), 1.0);
   renderer.setRenderTarget(reflTarget);
   renderer.clear();
   renderer.render(scene, reflCam);
   renderer.setRenderTarget(null);
-  scene.fog = prevFog;
+  renderer.setClearColor(_prevClear, prevAlpha);
   skyMat.uniforms.uSunDisc.value = 1.0;
+  REFL_CLIP.constant = 1e5;
 }
 
 /* ---------------------------------------------------------------------
@@ -1156,17 +1273,44 @@ controls.maxDistance = 1400;
 // past pi/2 on purpose: a waterline camera sits below its aim point, and a tighter
 // clamp lifts it back out of the water on the first update after a preset move
 controls.maxPolarAngle = 1.70;
-controls.target.set(26, 14, 108);
+controls.target.set(4, 14, -62);
 controls.update();
 
+// The sun sits at azimuth 152 / altitude 66, so the specular point on a level
+// surface lies at 0.445 * cameraHeight from the camera, along the horizontal
+// direction (-0.636, +0.772), seen at 66 degrees below the horizon. A camera that
+// looks seaward has the glitter band behind it and a low camera has it underfoot;
+// only a steep look down that azimuth can contain it. `overhead` and
+// `shelf-caustics` are aimed so their specular point lands on water.
 const PRESETS = {
-  'cove-basin': { p: [-128, 116, -66], t: [26, 14, 108], fov: 60 },
+  // Whole bowl from above the low back rim: berm and swash in the lower frame, the
+  // shelf and the lobed drop-off across the middle, both headlands left and right,
+  // and the open Ionian horizon between them. Round 1 stood this camera at
+  // (-128, 116, -66), inside the southern headland's rock, which cropped the frame
+  // to a wall and a wedge of shadow. The height is set by a sightline constraint,
+  // not by taste: the back-beach crest around z = 214 stands at 146 m, so anything
+  // below y = 185 here hides the near shelf and the whole swash behind that crest.
+  'cove-basin': { p: [-30, 190, 236], t: [4, 14, -62], fov: 72 },
   // the target must stay below the camera: OrbitControls clamps the polar angle at
   // maxPolarAngle on the update after the tween, which would lift a waterline
   // camera that looks upward back to 37 m
   'waterline':  { p: [-62, 1.55, 110], t: [96, 14, 58], fov: 50 },
   'mouth':      { p: [16, 19, 106], t: [-8, 9, -190], fov: 56 },
-  'overhead':   { p: [-10, 352, 140], t: [2, 0, 52], fov: 36 }
+  // Near-nadir plan view of the two-tone gradient, tilted 10 degrees off vertical
+  // down the sun azimuth. The strip it covers runs from the swash on the bank, over
+  // the shelf and the drop-off, out to the deep water at the mouth, and the
+  // specular point at 0.445 * 150 m along that azimuth lands inside it.
+  'overhead':   { p: [37, 150, -31], t: [20, 0, -11], fov: 72 },
+
+  // ---- component close-ups. Still frames of the wide presets cannot resolve a
+  // 2 m lace band, a 6 % reflection or a 15 m glint patch, so each of the three
+  // things the bar asks about gets a framing of its own.
+  // surf edge on the shingle, from waterline height
+  'shore-band':     { p: [-14, 1.5, 99], t: [6, 0.55, 124], fov: 34 },
+  // deep zone with the sunlit northern wall standing behind it
+  'deep-basin':     { p: [-70, 22, 50], t: [110, 10, -36], fov: 55 },
+  // down into the shallow shelf, along the sun azimuth: caustic net plus glint band
+  'shelf-caustics': { p: [60, 34, 26], t: [46, 2, 43], fov: 46 }
 };
 let tween = null;
 function applyFov(f){ camera.fov = f; camera.updateProjectionMatrix(); updatePixScale(); }

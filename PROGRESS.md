@@ -22,4 +22,20 @@ Gap inoltrato al builder: la lista di sintomi verificata dal lead. La frase `CHA
 
 ## Round 02
 
-In corso.
+**Build** — 66 min, 317k token, 207 tool call. Causa radice del nero trovata e profonda: `reflCam.layers.set(REFLECT_LAYER)` affamava di luce il passo di riflessione, perché three testa i layer delle **luci** contro quelli della camera in `projectObject`; la falesia entrava nel target non illuminata, cioè nera, e il Fresnel della battigia tirava dentro quel nero. Lo stesso bug spiegava il riflesso assente in acqua profonda. Rimosso anche l'hack del frustum obliquo in favore di un clip plane in world space. Glitter ricostruito con GGX anisotropo. Sette preset registrati.
+
+**Barra sostituita a metà round** — installate quattro foto reali da Wikimedia Commons e riscritta `BAR-water.md`. Le foto hanno falsificato quattro affermazioni della barra scritta del round 1, ora dichiarate void: linea navy netta, bassofondo lattiginoso e opaco, riflessi verde smeraldo delle falesie in acqua profonda, banda di glitter come requisito. **Due dei cinque punti del gap del round 2 inseguivano quelle invenzioni**, e il builder ha chiuso prima che riuscissi a correggerlo.
+
+**Capture** — 7 preset, di cui tre frame di battigia a 3,4 s. 60 fps, 7 draw call, console pulita.
+
+**Verdetto critico acqua** — `bar_wins`. Sintomo: due lastre opache che si incontrano su un gradino netto, fondo invisibile attraverso il bassofondo, nessuna lace bianca. 12 fail su 13 voci. Il round 2 ha **peggiorato** trasparenza e acqua profonda, nella direzione esatta che la barra inventata chiedeva.
+
+**Verdetto critico mondo** (nuovo, introdotto in questo round) — `bar_wins`. Sintomo: la roccia legge come due cupole basse e arrotondate attorno a una lastra turchese, quindi il sito legge come baia aperta o piscina murata invece di anfiteatro calcareo su tre lati. Nessuna parete di fondo. Rapporto altezza parete / larghezza acqua stimato tra un decimo e un quarto, contro circa uno a uno nelle foto. Cinque inquadrature su otto non consegnano quello che promettono.
+
+**Verifica del lead** — confermato sull'artefatto: le falesie sono due cupole, la parete di fondo non esiste, il piano di terra è grigio piatto. Il mondo era rotto dal round 1 e nessuno lo giudicava.
+
+## Stato
+
+Pilota chiuso a due round su tre. Il terzo girerebbe sullo stesso protocollo e non testa niente di nuovo. Le conclusioni stanno in `PROTOCOL-v2.md` e in `CONVENTIONS-delta.md`.
+
+Costo totale builder: 144 minuti di parete, 735k token, 429 tool call, per un componente su nove.
