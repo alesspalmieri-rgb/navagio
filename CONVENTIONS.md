@@ -1,32 +1,62 @@
 # CONVENTIONS — shared invariants
 
-Every builder must respect these. The lead owns this file and appends to it whenever a round exposes a shared assumption.
+Every builder obeys these. The lead owns this file. Round 1 and 2 of the water pilot produced most of them; the geometry section is derived from `reference/bar-composition-overlook.jpg` and `reference/bar-cliff-face.jpg`, not from imagination.
 
-## World
+## World geometry — the amphitheatre, pinned
+
+The single failure of rounds 1 and 2 was shape: the massing came out as two convex domes around a turquoise slab, and the site read as an open bay. The photographs show something else. Match this.
+
 - Units are metres. Sea level is exactly `y = 0`.
-- The cove opens to the west-northwest. `-Z` points out through the mouth toward the open Ionian; `+Z` points inland toward the shingle berm and the back wall.
-- Cove basin footprint is roughly 240 m across at the mouth and 200 m deep. Cliff rim reaches `y ≈ 200`.
-- The shingle berm meets the water in a steep bank between `z = +120` and `z = +135`.
-- Sun is high in the south-southeast at late morning. The inner (northern and eastern) walls are lit; a cliff shadow wedge still lies over the southern shingle and near water.
+- The cove opens west-northwest. `−Z` points out through the mouth toward the open Ionian; `+Z` points inland toward the beach and the back wall.
+- **Beach**: a crescent about 200 m along the shoreline, 40–60 m deep from waterline to the foot of the rock at its widest, tapering to nothing at both ends.
+- **Back wall**: rises from the back of the beach to `y ≈ 200` over a horizontal run of 60–120 m. Height above the beach is roughly equal to the beach's length. The wall is **concave in plan and in section**: it curves around the beach and leans over it, with undercuts. No convex dome anywhere in the enclosure.
+- **South headland**: extends seaward 150–200 m, near-vertical outer face, inner face in shade for most of the morning, tip standing in deep water.
+- **North wall**: meets the water directly with a basal undercut and sea caves. No beach on that side.
+- **Mouth**: 200–250 m between headland tips. The open-sea horizon is visible through it.
+- **Talus fan**: a vegetated apron of collapsed material at the back of the beach, greener and flatter than the walls.
+- Silhouette test, and any builder must run it: from a camera inside the cove at `y < 20`, the rock must fill the frame left, right and behind, and the sky must read as an opening overhead rather than as a background. Two objects standing in water fail this regardless of their height.
+
+## Light
+- Sun azimuth SSE, altitude **66°**, fixed. Below 57° a 200 m wall throws 130 m of shadow, covering half the basin and removing the direct sun that caustics and the bright shelf require.
+- Lit: the northern wall and the shelf. Shadowed: the back wall, plus a shadow wedge over the southern part of the beach.
+- The v1 claim that the eastern inner wall is lit was geometrically impossible and is withdrawn.
 
 ## Single-owner rules
-- `WaterSurface` owns the sea surface mesh, its shader and all surface uniforms. No other component writes to them.
-- `Renderer` owns tone mapping, exposure, output colour space and DPR clamping. No other component changes them.
-- `SkyLight` owns the sun position, ambient/hemisphere light and fog. Anyone needing a different look asks the lead to change it here.
-- `SeaFloor` owns the submerged bed geometry and its material.
+- `WaterSurface` owns the sea surface mesh, its shader and all surface uniforms.
+- `Renderer` owns tone mapping, exposure, output colour space and DPR clamping.
+- `SkyLight` owns sun and ambient position, intensity and colour.
+- `SeaFloor` owns the submerged bed geometry and material.
+- `Cliffs` owns all rock above and below water, and the beach surface.
+- Layer membership is declared in this file, not owned by the component. See below.
+
+## Reflection layer — lights included
+`__navReflectLayer = 2`. Everything the reflection needs joins layer 2, **lights included**: `sun.layers.enable(2)` and `hemi.layers.enable(2)`.
+
+Three tests `object.layers.test(camera.layers)` in `projectObject` for lights exactly as for meshes, so a camera restricted to layer 2 collects no lights and every lit material in that pass renders **black**. In round 1 this was the cause of both the black shore-foam band and the missing deep-water reflection.
+
+## Hand-written shaders
+- Every hand-written fragment shader includes `<tonemapping_fragment>` and `<colorspace_fragment>`. Three injects no output transform into a custom `ShaderMaterial`, so without them the shader writes linear radiance into an sRGB buffer, everything above 1.0 clips flat and exposure has no effect. Verified in round 2: inside render targets the two includes are a correct linear no-op, and adding a manual decode instead darkens dark reflections about threefold.
+- Hand-written shading that starts from irradiance omits the `1/π` diffuse factor. Scene lights feeding three's built-in materials need a ~π factor to match. Declare which convention a component uses.
 
 ## Rendering
 - One `WebGLRenderer`. `setPixelRatio(Math.min(devicePixelRatio, 2))`.
 - ACES filmic tone mapping, `SRGBColorSpace` output, exposure set once in `Renderer`.
-- Everything procedural. No external assets, no textures loaded over the network.
+- Everything procedural. No external assets, no network textures. The reference photographs never enter the page.
 - Import map pins `three` and `three/addons/` to one version; imports go only through those names.
-
-## Performance budget
-- 60 fps at 1440x900 on an M-series laptop, measured over 5 s after the scene settles.
-- Zero console errors and zero shader warnings on load.
 - Repeated geometry goes through `InstancedMesh`.
 
-## Instrumentation the loop depends on
-- `window.__nav` must expose `{ fps, drawCalls, triangles, ready }`.
-- `ready` flips to `true` only after the first 60 frames have rendered, so the capture step never photographs an unsettled scene.
-- `window.__navPreset(name)` moves the camera to a named preset and resolves when the move has finished.
+## Performance budget
+- 60 fps at 1440×900 on an M-series laptop, over 5 s after the scene settles.
+- Zero console errors and zero shader warnings.
+- Current state to protect: 7 draw calls, 395k triangles.
+
+## Camera and capture
+- `maxPolarAngle ≥ π/2`. Below that, any preset whose camera sits under its target is silently relocated — in round 1 `waterline` landed at `y = 36.7` instead of `1.55`. The presets are the capture path.
+- `__navPreset(name)` resolves only when the move has finished, and every preset verifies the position it reached.
+- Every component registers its own **close-up** presets. Wide presets do not show what a bar asks about.
+- A component with time-varying behaviour is judged on three frames at least three seconds apart, and must stay representative at that sampling. A phenomenon that occupies under 5 % of its own cycle will be missed and will be scored as absent.
+- `window.__nav = { fps, drawCalls, triangles, ready }`, `ready` true only after 60 rendered frames.
+- Debug handles `__navWater`, `__navCamera`, `__navControls`, `__navScene`, `__navRenderer`, `__navFloor` are the lead's capture path. No builder removes them. In round 1 they were the only way to establish that the foam band existed and was rendering black.
+
+## Builder reporting
+A builder reports as verified only what a machine verifies: frame rate, draw calls, console output, instrumentation state, preset positions. Appearance is never a builder's claim — in round 1 a builder reported a working foam band that was rendering black on screen.
