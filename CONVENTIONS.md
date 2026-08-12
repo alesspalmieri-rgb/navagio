@@ -14,7 +14,22 @@ The single failure of rounds 1 and 2 was shape: the massing came out as two conv
 - **North wall**: meets the water directly with a basal undercut and sea caves. No beach on that side.
 - **Mouth**: 200–250 m between headland tips. The open-sea horizon is visible through it.
 - **Talus fan**: a vegetated apron of collapsed material at the back of the beach, greener and flatter than the walls.
-- Silhouette test, and any builder must run it: from a camera inside the cove at `y < 20`, the rock must fill the frame left, right and behind, and the sky must read as an opening overhead rather than as a background. Two objects standing in water fail this regardless of their height.
+- **Beach surface exists only inside the crescent.** Everywhere else rock meets water directly. A sand or shingle plane that continues around the headlands or past the mouth is a failure, and so is a beach whose seaward edge is a straight line.
+
+### Silhouette test, v2
+
+The v1 test asked only that rock fill the frame. That is a metric a builder satisfies by putting the camera inside a cliff, which is what happened in round 3: the `cove-basin` framing reported 59–77 % rock coverage as a pass and rendered a single pale rock face edge to edge. Coverage alone is void.
+
+A wide framing passes only when **all** of these hold, counted in pixels and asserted in code:
+
+- rock between **45 % and 75 %** of the frame;
+- water at least **15 %**;
+- sky at least **8 %**;
+- the camera at least **8 m** from any geometry, tested by raycast along the view direction and by a sphere check around the camera position;
+- the rock's **rim** visible against sky in at least one wide framing, so height is readable;
+- every framing contains, by pixel count, each element its name promises, asserted programmatically rather than judged.
+
+A framing that fails any clause is not registered.
 
 ## Light
 - Sun azimuth SSE, altitude **66°**, fixed. Below 57° a 200 m wall throws 130 m of shadow, covering half the basin and removing the direct sun that caustics and the bright shelf require.
@@ -34,6 +49,8 @@ The single failure of rounds 1 and 2 was shape: the massing came out as two conv
 
 Three tests `object.layers.test(camera.layers)` in `projectObject` for lights exactly as for meshes, so a camera restricted to layer 2 collects no lights and every lit material in that pass renders **black**. In round 1 this was the cause of both the black shore-foam band and the missing deep-water reflection.
 
+**The cliff stays on layer 2.** Round 3 measured that flat Schlick still runs at 30–60 % on grazing views of the basin, so the wall image survives the revert, and asked whether to drop the cliff from the reflection. Lead decision: keep it. At grazing incidence a real water surface does reflect the wall, and removing it trades one wrong answer for another. The requirement is that the reflection be **broken by surface roughness** so it never resolves as a smooth mirror, and that the water's own body colour dominate at every view steeper than grazing. `bar-cliff-face.jpg` shows deep water with chop under a 200 m wall carrying no coherent wall image — broken, not absent.
+
 ## Hand-written shaders
 - Every hand-written fragment shader includes `<tonemapping_fragment>` and `<colorspace_fragment>`. Three injects no output transform into a custom `ShaderMaterial`, so without them the shader writes linear radiance into an sRGB buffer, everything above 1.0 clips flat and exposure has no effect. Verified in round 2: inside render targets the two includes are a correct linear no-op, and adding a manual decode instead darkens dark reflections about threefold.
 - Hand-written shading that starts from irradiance omits the `1/π` diffuse factor. Scene lights feeding three's built-in materials need a ~π factor to match. Declare which convention a component uses.
@@ -51,7 +68,7 @@ Three tests `object.layers.test(camera.layers)` in `projectObject` for lights ex
 - Current state to protect: 7 draw calls, 395k triangles.
 
 ## Camera and capture
-- `maxPolarAngle ≥ π/2`. Below that, any preset whose camera sits under its target is silently relocated — in round 1 `waterline` landed at `y = 36.7` instead of `1.55`. The presets are the capture path.
+- **The clamp must not relocate any registered preset.** Current value `maxPolarAngle = 2.95`. The v1 wording `≥ π/2` was the wrong invariant: `1.70` is only 0.13 rad past π/2 and still silently relocated any framing that looks up a 200 m wall, which is most of them. Every preset asserts the position it actually reached.
 - `__navPreset(name)` resolves only when the move has finished, and every preset verifies the position it reached.
 - Every component registers its own **close-up** presets. Wide presets do not show what a bar asks about.
 - A component with time-varying behaviour is judged on three frames at least three seconds apart, and must stay representative at that sampling. A phenomenon that occupies under 5 % of its own cycle will be missed and will be scored as absent.

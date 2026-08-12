@@ -34,6 +34,16 @@ Gap inoltrato al builder: la lista di sintomi verificata dal lead. La frase `CHA
 
 **Verifica del lead** — confermato sull'artefatto: le falesie sono due cupole, la parete di fondo non esiste, il piano di terra è grigio piatto. Il mondo era rotto dal round 1 e nessuno lo giudicava.
 
+## Round 03 — CoveMassing
+
+**Build** — 59 min, 371k token, 192 tool call. Anfiteatro rifatto con numeri misurati via `__navMeasure()`: battigia 200,1 m, profondità spiaggia 58 m, parete di fondo media 202,8 m su 61-68 m di corsa, sporgenza 13,7 m su 96 m di salita, bocca 242,9 m tip-to-tip, promontorio sud 190 m verso il mare, notch basale 6,5-13,5 m con tre grotte sul lato nord. Revertiti i due termini costruiti sulla barra inventata. Corretta la pendenza dell'apron batimetrico da 32° a 51°, altrimenti un collare turchese di ~15 m avvolgeva i promontori. Guadagno 1,40 sul materiale roccia come conversione π dichiarata, più fill di rimbalzo sulla parete controsole. `maxPolarAngle` 1,70 → 2,95.
+
+**Verdetto critico mondo** — `bar_wins`. Sintomo: il fotogramma che porta il nome della conca intera è una superficie pallida convessa da bordo a bordo senza spiaggia, bacino né rim, e ogni inquadratura a livello acqua mostra una mensola bianca piatta che circonda la roccia dove le foto mostrano roccia che entra diretta in mare.
+
+**Verifica del lead** — confermato. `cove-basin` ha la camera dentro il promontorio sud. La spiaggia è un piano bianco puro con bordo rettilineo. In positivo, confermato anche il miglioramento: chiusura reale, concavità, notch basale visibile, e la **trasparenza dell'acqua è tornata** dopo il revert — nel bassofondo si legge la struttura del fondo attraverso la superficie.
+
+**Causa del fallimento di inquadratura, ed è mia** — il test di silhouette che avevo scritto premiava la copertura di roccia nel fotogramma. È una metrica che si soddisfa mettendo la camera dentro una falesia, ed è esattamente quello che è successo: il builder ha riportato 59-77 % di copertura come pass, in buona fede e con i numeri. Test riscritto in v2 con clausole congiunte su acqua, cielo, distanza minima della camera dalla geometria e rim visibile.
+
 ## Stato
 
 Pilota chiuso a due round su tre. Il terzo girerebbe sullo stesso protocollo e non testa niente di nuovo. Le conclusioni stanno in `PROTOCOL-v2.md` e in `CONVENTIONS-delta.md`.
