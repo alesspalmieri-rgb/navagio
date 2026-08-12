@@ -110,8 +110,26 @@ function fbm(x, y){ return 0.55 * vn(x, y) + 0.28 * vn(x * 2.03 + 5.1, y * 2.03 
 // smooth non-periodic-looking oscillator, range about [-1,1]
 function sm(u){ return 0.6 * Math.sin(u) + 0.4 * Math.sin(u * 1.713 + 1.31); }
 
-// still waterline z at a given x (beach bows seaward at its middle)
-function waterlineZ(x){ return 120 + 0.00028 * x * x; }
+/* Still waterline z at a given x. The seaward edge of the beach is this curve, so
+   its shape is the crescent's shape and nothing else sets it.
+   Round 3 used 120 + 0.00028 x^2: over the 200 m crescent that is 2.8 m of bow,
+   which is a straight line to any eye. The foot of the rock behind the beach bows
+   54 m inland between x = -112 and x = +86, and the crescent has to close on the
+   waterline at both of those ends, so the waterline's own bow is fixed by two
+   numbers already pinned: the depth at the middle (conventions: 40-60 m) and the
+   two ends. foot(0) = 178 and depth 59.4 give WL_A = 118.6; closing on
+   foot(-112) = 130 and foot(86) = 124 gives WL_B = 0.00078, i.e. 10.3 m of bow,
+   a 505 m radius arc. Nothing larger is available without moving the rock. */
+const WL_A = 118.6, WL_B = 0.00078;
+function waterlineZ(x){ return WL_A + WL_B * x * x; }
+/* The dry beach, and the single authority for "inside the crescent". The beach
+   surface exists here and nowhere else; every other metre of shoreline in this
+   world is rock meeting water. Used by the seafloor mesh to tag its beach
+   vertices, by the swash band in the water shader, and by the pixel assertions. */
+const CRES_X0 = -118, CRES_X1 = 92;
+function inCrescent(x, z){
+  return x > CRES_X0 && x < CRES_X1 && z > waterlineZ(x) && inSea(x, z);
+}
 // Dry-beach surface height. Identical to the berm branch of bedSmooth below, and
 // the reason it is a function of its own: the cliff loft has to stand its foot on
 // the sand at exactly the sand's height, or the beach buries the wall's base at the
@@ -175,8 +193,19 @@ function bedSmooth(x, z){
   // collar of turquoise, so a 200 m wall read as standing in a puddle. At 51 deg the
   // pale collar is ~7 m wide, which is what the photographs show. This is the only
   // change made to the bathymetry.
+  /* Round 3 started this apron at -1.4 m, which left a 4.4 m step to the +3.0 m
+     land clamp below. The bake is 512^2 over 640x550 m, so a bilinear read across
+     that step lifts every sea texel within about 1.9 m of the foot line toward
+     +3 and the seafloor mesh prints pebble tips up to 3 m tall along every cliff
+     base. Round 3 hid them by flaring the cliff's own base rows 2.2 m seaward of
+     the foot line, and that flare is one half of the bright shelf the critic saw.
+     Starting the apron at +0.35 removes the step instead: the interpolated bed now
+     crosses y = 0 within half a metre of the foot line, so the water discards
+     against rock, no tips are exposed, and the cliff's base rows can pull back in.
+     The pale collar is unchanged in width - it reaches -5.9 m at 4.8 m out
+     against 4.4 m before. */
   const dw = wallDist(x, z);
-  const apron = -1.4 - 1.25 * dw;
+  const apron = 0.35 - 1.30 * dw;
   if (apron > y) y = apron;
   if (!inSea(x, z)) y = Math.max(y, 3.0 + 1.8 * Math.min(dw, 60));   // solid rock
   return Math.max(Math.min(y, 120), -80);
@@ -310,17 +339,30 @@ function talusAt(x, z){
   // exact. The z gate is what makes it grow gradually: keyed to shoreY alone the apron
   // went from 0 to 19 m over three stations at each end of the crescent, and the
   // twisted quads bladed out into a stack of wedges at both corners of the beach.
+  // Third gate, on distance along the crescent. With only the z and shoreY gates the
+  // apron still stood at full height where the crescent closes on the waterline, and
+  // the loft's quads there twisted into a fan of pale shards at both corners of the
+  // beach. The apron now closes 10-20 m before the sand does.
   return 26 * THREE.MathUtils.smoothstep(z, 126, 170)
             * THREE.MathUtils.smoothstep(shoreY(x, z), 0.10, 1.60)
+            * (1 - THREE.MathUtils.smoothstep(Math.abs(x + 13), 84, 104))
             * (0.66 + 0.34 * (0.5 + 0.5 * sm(x * 0.055 + 1.7)));
 }
 // Wave-cut notch where the foot stands in water, deepening into three cave mouths
 // on the northern wall. Metre-scale and coarse: the detail pass owns their insides.
+/* Round 3 set the general notch to 6.5 m and put its deepest bite at 7.0 m above
+   the water, with the row below it pushed 1.4 m seaward. That builds a 9 m wide
+   upward-facing surface at 20 degrees, in full sun, on pale limestone, wherever
+   the foot stands in water - a bright shelf ringing every metre of rock in the
+   world, and exactly what the critic named. The bite is now 1.6 m and it is
+   deepest at the lowest row above the water, so the profile only ever leans out
+   as it rises and no upward-facing band wider than 2.6 m exists. Caves keep a
+   deep bite, because a cave mouth is a hole and its floor is in the dark. */
 function notchAt(x, z){
   const wet = 1 - THREE.MathUtils.smoothstep(shoreY(x, z), 0.15, 1.4);
   const cave = Math.exp(-Math.pow((z - 44) / 24, 2)) + Math.exp(-Math.pow((z + 14) / 20, 2))
              + Math.exp(-Math.pow((z + 80) / 22, 2));
-  return wet * (6.5 + 7.0 * cave * THREE.MathUtils.smoothstep(x, 72, 106));
+  return wet * (1.6 + 9.0 * cave * THREE.MathUtils.smoothstep(x, 72, 106));
 }
 
 // Base-zone row heights, absolute above the foot. A wave-cut notch is 3-8 m tall and
@@ -329,7 +371,13 @@ function notchAt(x, z){
 // is what stops the top of the talus from printing one dead-level line 200 m long.
 const LY = [3.4, 7.0, 12.5, 20.0];
 const LT = [0.17, 0.37, 0.67, 1.00];         // the same ladder as fractions of the apron
-const NOTCH_B = [0.00, 1.00, 0.46, 0.08];    // notch depth along LY
+// Notch depth along LY, monotonically decreasing: the bite is deepest at the lowest
+// row above the water and the face leans back out above it. Round 3's [0, 1.00,
+// 0.46, 0.08] put the maximum at 7 m and made the 3.4 m row the front edge of a
+// sunlit ledge. A wave-cut notch erodes hardest in the wave-action zone, so the
+// maximum belongs at the bottom, and then no row is ever further out than the row
+// below it.
+const NOTCH_B = [1.00, 0.66, 0.22, 0.03];
 const TAL_COT = 1.483;                       // cot(34 deg): apron run per metre of rise
 // The wall proper: height fraction of (rim - WALL_Y), inward offset fraction of the
 // run. The offset peaks at row 2 and falls to row 6, which is the whole point: the
@@ -360,21 +408,23 @@ function wallRows(x, z, hs){
   const talH = Tw / TAL_COT;                 // apron height at 34 deg, 0 where wet
   // the wall's own foot line rides on top of the apron, so it undulates with it
   const wy = Math.max(24.0, talH + 7.0);
-  /* Base zone. Where the foot stands in water the whole zone below 3.4 m is pushed
-     2 m seaward of the base line, and it has to be: bedAt is a bilinear read of the
-     512^2 bathymetry, whose land texels carry the +3 m rock clamp, so every sea vertex
-     within about 1.3 m of the foot line is lifted toward +3 and the seafloor mesh
-     prints a row of lit pebble spikes up to 3 m tall along every cliff base. Round 2
-     hid them behind a near-vertical wall; a wave-cut notch that bites inland at 3 m
-     exposes them again. The near-vertical first 3.4 m of rock covers them instead, and
-     the notch starts above. Where the foot stands on sand the skirt rows tuck inland
-     and stay buried, so the beach surface cannot z-fight against them. */
-  rowY[0] = mixw(y0 - 2.4, -16.0);  rowD[0] = mixw(2.0, -3.4);
-  rowY[1] = mixw(y0 - 0.8,  -4.0);  rowD[1] = mixw(0.7, -2.8);
-  rowY[2] = y0;                     rowD[2] = mixw(0.0, -2.2);
+  /* Base zone. Where the foot stands in water the submerged rows still flare a little
+     seaward of the base line, but only 1.0-2.6 m and only below the waterline, where
+     the water column hides them. Round 3 flared them 2.2-3.4 m to cover the pebble
+     tips that the bathymetry's land clamp used to bleed into the sea texels; that
+     bleed is now removed at its source in bedSmooth, so the flare no longer has to
+     carry it and the profile above the water can go straight into its notch. The
+     visible consequence is the one the critic asked for: from y = 0 the rock only
+     leans outward as it rises, and the widest upward-facing surface anywhere on a wet
+     foot is the 2.6 m between rowD[2] and rowD[3], at 52 degrees.
+     Where the foot stands on sand the skirt rows tuck inland and stay buried, so the
+     beach surface cannot z-fight against them. */
+  rowY[0] = mixw(y0 - 2.4, -16.0);  rowD[0] = mixw(2.0, -2.6);
+  rowY[1] = mixw(y0 - 0.8,  -4.0);  rowD[1] = mixw(0.7, -1.8);
+  rowY[2] = y0;                     rowD[2] = mixw(0.0, -1.0);
   for (let k = 0; k < 4; k++){
     rowY[3 + k] = y0 + mixw(Math.max(LY[k] * 0.45, talH * LT[k]), LY[k]);
-    rowD[3 + k] = mixw(Math.max(NOTCH_B[k] * Nw, Tw * LT[k]), k === 0 ? -1.4 : NOTCH_B[k] * Nw);
+    rowD[3 + k] = mixw(Math.max(NOTCH_B[k] * Nw, Tw * LT[k]), NOTCH_B[k] * Nw);
   }
   // Vertical warp of the wall's ladder, +-5.5 % of its height along the base line.
   // Without it the height at which the face stops leaning back and starts leaning out
@@ -387,7 +437,16 @@ function wallRows(x, z, hs){
     rowD[7 + k] = Tw + Rw * WB[k];
   }
 }
-function hillsAt(x, z){ return 26 * (fbm(x * 0.0055 + 3.3, z * 0.0055 - 1.1) - 0.5) + 9 * (fbm(x * 0.017 - 6.0, z * 0.017 + 8.0) - 0.5); }
+/* Relief of the plateau behind the rim. Read both by cliffTop, for the sun and sky
+   marches, and by the loft's three cliff-top rows. Round 3 amplitudes gave +-5.8 m
+   over a 115 m wide bench, which from above is still a smooth concentric terrace.
+   Three wavelengths at 240 m, 77 m and 26 m and +-13 m of amplitude turn it into
+   hills, which is what the plateau is in both photographs. */
+function hillsAt(x, z){
+  return 40 * (fbm(x * 0.0042 + 3.3, z * 0.0042 - 1.1) - 0.5)
+       + 17 * (fbm(x * 0.0130 - 6.0, z * 0.0130 + 8.0) - 0.5)
+       +  7 * (fbm(x * 0.0385 + 1.7, z * 0.0385 - 4.2) - 0.5);
+}
 // Monotone hull of the section, for the sun and sky marches. An overhanging face is
 // not a height field; the hull is the silhouette the sun actually sees, and taking
 // the hull errs toward more shadow rather than less. The run limiter that the loft
@@ -572,6 +631,17 @@ vec3 bedAlbedo(vec2 p, float white, float posid, float blur, float fp){
   vec3 pos = mix(vec3(0.048, 0.066, 0.044), vec3(0.125, 0.145, 0.078), cl * cl);
   pos *= 0.75 + 0.5 * gnoise(rot2(p, -0.4258, 0.9048) * 0.31 + 19.0) * d2;
   return mix(peb, pos, posid);
+}
+
+/* Crescent gate. CONVENTIONS: the beach surface exists only inside the crescent and
+   everywhere else rock meets water directly. The swash band is part of the beach: a
+   lace edge, a backwash sheet and a bubble band are what a 16 degree shingle bank
+   does to a wave. The rock apron is 52 degrees and takes a splash instead, so round
+   3's foam ran unbroken around both headlands and past the mouth and read as the
+   beach continuing there. Same waterline curve as the JS side, same two constants. */
+float crescentBand(vec2 p){
+  float wl = ${WL_A.toFixed(4)} + ${WL_B.toFixed(6)} * p.x * p.x;
+  return smoothstep(-26.0, -7.0, p.y - wl) * (1.0 - smoothstep(94.0, 112.0, abs(p.x + 13.0)));
 }
 
 // ---- shore run-up. one authority, used by the water and by the shingle ----
@@ -777,9 +847,15 @@ let cliffMesh = null;
   }
 
   const pos = new Float32Array(M * ROWS * 3), col = new Float32Array(M * ROWS * 3);
+  // Per-vertex flag for the silhouette assertions: 1 on the top 6 % of the wall's
+  // height and everything above it, which is the rim edge and its scrub cap. The
+  // pixel test for "the rim stands against sky" reads this attribute, so the claim
+  // is made against the geometry that is actually the rim and not against whatever
+  // rock happens to be highest in the frame.
+  const rimA = new Float32Array(M * ROWS);
   const idx = [];
   const base = new THREE.Color(), SCRUB = new THREE.Color(0.206, 0.244, 0.126);
-  let o = 0, maxRim = 0;
+  let o = 0, maxRim = 0, maxTerr = 0;
   for (let i = 0; i < M; i++){
     const sx = st[i][0], sz = st[i][1], nx = nrm[i][0], nz = nrm[i][1];
     wallRows(sx, sz, hsc[i]);
@@ -792,9 +868,25 @@ let cliffMesh = null;
     for (let k = 0; k < ROWS; k++){
       const shape = k < 7 ? 0 : Math.sin(Math.PI * Math.min(1, WA[k - 7] * 1.35));
       const q = rowD[k] + bay * shape * hsc[i];
-      const y = rowY[k];
+      let y = rowY[k];
       const x = sx + nx * q, z = sz + nz * q;
+      /* Cliff-top relief. The three rows past the rim run 0.9, 1.5 and 2.4 times the
+         wall's run inland, so along a 6.4 km coast polyline they lofted one smooth
+         offset surface up to 115 m wide — read from above as the concentric smooth
+         terraces the critic named, and as the flat ground plane outside the cove that
+         the bar calls an automatic failure. cliffTop() has always carried a hills
+         field for exactly this zone, and the shadow bake has been marching against
+         it while the mesh was flat; the mesh now reads the same field, so the two
+         agree and the plateau is hills rather than bands. The rim row itself gets
+         nothing, so the skyline is still the rim. */
+      if (k >= RIM_ROW){
+        const t = THREE.MathUtils.smoothstep(q - rowD[RIM_ROW], 0, 60);
+        const hh = hillsAt(x, z) * t;
+        y += hh;
+        if (Math.abs(hh) > maxTerr) maxTerr = Math.abs(hh);
+      }
       pos[o] = x; pos[o + 1] = y; pos[o + 2] = z;
+      rimA[i * ROWS + k] = k >= RIM_ROW - 2 ? 1 : 0;
       /* Pale Zakynthos limestone. Low-frequency only: rows are 10-25 m apart, so
          finer noise interpolates into vertical smears instead of reading as rock.
          The base is wet-dark and the recess under the overhang sees little sky —
@@ -811,7 +903,12 @@ let cliffMesh = null;
       // the notch and the cave mouths, so that is where the occlusion is spent.
       let l = mot * (0.70 + 0.30 * THREE.MathUtils.smoothstep(y - rowY[2], 4.0, 95.0));
       if (k >= 3 && k <= 6 && Nw > 1.0) l *= 1 - 0.44 * Math.min(1, Nw / 12);
-      if (y < 3.2) l *= 0.74;
+      // Wetted zone. Round 3 stepped this at y < 3.2 with a flat 0.74, which printed a
+      // hard line and left the 2.6 m ramp at the foot reading as bright rock. Smoothed
+      // over 0-4 m and taken to 0.66, which is the 2-4 m dark band both photographs
+      // show where the rock enters the water. Same term, not a new one: surface
+      // detail - strata, gullies, staining, rockfall - stays with the detail pass.
+      l *= 1 - 0.34 * (1 - THREE.MathUtils.smoothstep(y, 0.0, 4.0));
       base.setRGB(0.760 * l, 0.735 * l, 0.672 * l);
       // vegetation: the talus apron, and the scrub cap along the rim and cliff top
       let veg = 0;
@@ -829,6 +926,7 @@ let cliffMesh = null;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aRim', new THREE.BufferAttribute(rimA, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   // flat shading: coarse massing reads as faceted rock instead of melted wax
@@ -879,7 +977,7 @@ let cliffMesh = null;
   cliffMesh.frustumCulled = false;
   scene.add(cliffMesh);
   console.info('[navagio] cliff stations', M, 'rows', ROWS, 'tris', (idx.length / 3 | 0),
-               'max rim', maxRim.toFixed(1) + ' m');
+               'max rim', maxRim.toFixed(1) + ' m', 'cliff-top relief +-' + maxTerr.toFixed(1) + ' m');
 })();
 
 /* ---------------------------------------------------------------------
@@ -893,14 +991,35 @@ const seaFloorMat = new THREE.ShaderMaterial({
     uTime: { value: 0 }, uSunDir: { value: SUN_DIR }, uSunIrr: { value: SUN_IRR },
     uSkyIrr: { value: SKY_IRR }, uHaze: { value: new THREE.Color().copy(HAZE) },
     uFogD: { value: 0.00019 }, uExt: { value: new THREE.Vector3(0.440, 0.150, 0.126) },
-    uBounce: { value: BOUNCE }, uPixScale: { value: 0.001 }
+    uBounce: { value: BOUNCE }, uPixScale: { value: 0.001 },
+    /* Limestone bounce on the dry beach, applied only where the sun is blocked.
+       Shaded sand was rendering at sRGB (0.53, 0.60, 0.68) — blue-grey — because the
+       only indirect light it received was uSkyIrr (0.46, 0.62, 0.95) and a neutral
+       uBounce, and the wall's shadow covers the back half of the crescent. The
+       photograph's shaded sand is (0.78, 0.73, 0.65): warm. The missing light is
+       real and it is large. A 0.76-albedo limestone wall in full sun leaves at
+       0.76 * 3.05 / PI = 0.74 of radiance, the walls fill 30-40 % of the beach's
+       hemisphere, so their irradiance on the sand is of order 0.8 and carries the
+       limestone's own tint. Beach surface only, gated on the crescent flag; the
+       submerged bed keeps uBounce untouched, and so does its colour ladder. */
+    uSandBounce: { value: new THREE.Vector3(0.92, 0.76, 0.53) },
+    /* Cream tint on the dry beach albedo. It has to be far stronger than the ratio it
+       is aiming at: ACES compresses a 0.64 input ratio into 0.95 in linear output and
+       0.91 once sRGB-encoded, which is where the overlook photograph's brightest dry
+       sand sits (243, 236, 222). Round 3 had no tint and rendered (240, 240, 238).
+       Set as a uniform so the lead can move it without a rebuild. */
+    uSandTint: { value: new THREE.Vector3(1.000, 0.870, 0.590) }
   },
   vertexShader: /* glsl */`
+    attribute float aBeach;
     varying vec3 vW;
-    void main(){ vW = position; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
+    varying float vBeach;
+    void main(){ vW = position; vBeach = aBeach;
+      gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
   fragmentShader: GLSL_COMMON + /* glsl */`
     varying vec3 vW;
-    uniform vec3 uSunDir, uSunIrr, uSkyIrr, uHaze, uExt, uBounce;
+    varying float vBeach;
+    uniform vec3 uSunDir, uSunIrr, uSkyIrr, uHaze, uExt, uBounce, uSandBounce, uSandTint;
     uniform float uFogD, uPixScale;
     void main(){
       vec2 p = vW.xz;
@@ -915,14 +1034,47 @@ const seaFloorMat = new THREE.ShaderMaterial({
       float age = wetAge(p.x, vW.y, uTime);
       float wet = exp(-age / 22.0);
       float fresh = exp(-age / 1.5);
-      if (vW.y > 0.0){
-        alb *= mix(1.0, 0.56, wet);
+      /* The dry beach. Everything in this block is gated on vBeach, the per-vertex
+         crescent flag, so no sand treatment can reach a metre of shore outside the
+         crescent; there, rock meets water and this branch does nothing.
+
+         Two changes from round 3, both aimed at "pale cream sand, brightest where
+         dry, with a darker wet band at the water's edge":
+
+         - a warm tint on the dry albedo. Round 3's berm rendered at sRGB
+           (0.96, 0.95, 0.93): bright, and neutral to within 3 %. The brightest dry
+           sand in the overlook photograph is about (0.95, 0.93, 0.87), so the
+           brightness was right and the colour was not. ACES desaturates hard in the
+           shoulder, so the tint has to be applied to the albedo and be larger than
+           the target ratio.
+         - a damp band. The swash-driven wet term only reaches 0.67 m of berm height,
+           which is 5 m of cross-shore distance out of a 59 m beach — invisible at any
+           wide framing. Sand stays damp well above the reach of a single run-up, and
+           in the photograph that band is a tenth of the beach's depth. Keyed to berm
+           height, so it follows the crescent's curve for free. */
+      if (vW.y > 0.0 && vBeach > 0.5){
+        // Berm height, not cross-shore distance, so the band follows the crescent's
+        // curve for free. 1.05 m of berm is 7 m from the waterline and 2.55 m is 20 m,
+        // which puts a solid damp band across the seaward tenth of the beach and fades
+        // it out over the next fifth - the proportion the overlook photograph shows.
+        float damp = 1.0 - smoothstep(1.05, 2.55, vW.y);
+        alb *= uSandTint;
+        /* 0.34, not the 0.56 round 3 used and not the ~0.55 that wet sand's albedo
+           actually falls to. Both of those are invisible here: the dry berm sits at a
+           pre-tonemap radiance near 1.6, deep in the ACES shoulder, where a 15 %
+           albedo cut moves the output by 4 %. The overlook photograph's wet band is
+           36 % darker than its dry sand in linear output, and reproducing that through
+           this tone curve needs a factor of about 0.27-0.34 on radiance. The number is
+           set by the tone curve, and it is declared here rather than hidden. */
+        alb *= mix(1.0, 0.34, clamp(max(wet, damp * 0.88), 0.0, 1.0));
         alb = mix(alb, alb * vec3(0.86, 0.88, 0.92), fresh * 0.5);
         float lace = fresh * smoothstep(0.35, 0.75, fbm3(p * 2.6 + vec2(0.0, uTime * 0.6)));
         alb = mix(alb, vec3(0.90, 0.93, 0.95), lace * 0.55);
       }
       float ndl = max(dot(nb, uSunDir), 0.0);
       vec3 lit = alb * (uSunIrr * ndl * ws.w + uSkyIrr * bs.w + uBounce * (0.35 + 0.65 * bs.w));
+      // limestone bounce into the wall's shadow on the sand, see uSandBounce
+      lit += alb * uSandBounce * (1.0 - ws.w) * step(0.5, vBeach) * step(0.0, vW.y);
       // thin approximation of the water column, so the water edge blends into the bed
       if (depth > 0.0){
         vec3 T = exp(-uExt * depth * 1.9);
@@ -938,31 +1090,69 @@ const seaFloorMat = new THREE.ShaderMaterial({
       #include <colorspace_fragment>
     }`
 });
+let floorMesh = null;
 (function buildSeaFloor(){
   const X0 = -206, X1 = 206, Z0 = -218, Z1 = 182, S = 1.55;
   const nx = Math.round((X1 - X0) / S);
   // Rows are refined across the swash band. The water discards per pixel against
   // the smooth baked bed, so coarse bank triangles would poke through the surface
   // as a sawtooth of lit pebble tips along the whole waterline.
+  // The waterline now runs from z = 118.6 at x = 0 to z = 130.9 at x = |130|, and the
+  // swash works the 16 m bank seaward of it, so the refined rows have to cover
+  // 99..138 rather than round 3's 106..138.
   const zs = [];
   for (let z = Z0; z <= Z1 + 1e-6; ){
     zs.push(z);
-    z += (z > 106 && z < 138) ? 0.42 : S;
+    z += (z > 99 && z < 138) ? 0.42 : S;
   }
   const nz = zs.length - 1;
   const pos = new Float32Array((nx + 1) * (nz + 1) * 3);
-  let o = 0;
+  // 1 on the dry beach inside the crescent, 0 everywhere else. The beach surface is
+  // defined by this flag and by nothing else, so "the beach exists only inside the
+  // crescent" is a property of the geometry that a pixel count can test.
+  const bea = new Float32Array((nx + 1) * (nz + 1));
+  let o = 0, ob = 0, dryOut = 0;
   for (let j = 0; j <= nz; j++){
     const z = zs[j];
     for (let i = 0; i <= nx; i++){
       const x = X0 + (X1 - X0) * i / nx;
-      // Rock outside the water region is dropped well below the surface. Left at
-      // its true height it produced a staircase of lit pebble tips along every
-      // cliff base, where the bed steps discontinuously from -1.4 m into rock.
-      // The cliff loft carries its own submerged skirt, so this stays hidden.
-      pos[o++] = x; pos[o++] = inSea(x, z) ? bedAt(x, z) : -8; pos[o++] = z;
+      /* Rock outside the water region is dropped well below the surface. Left at its
+         true height it produced a staircase of lit pebble tips along every cliff base,
+         where the bed steps discontinuously into rock.
+         Within 3.5 m of the foot line the drop is replaced by the sand surface itself,
+         half a metre under. Dropping straight to -8 puts a near-vertical triangle in
+         every quad that straddles the foot line, and where the foot stands on sand the
+         cliff's skirt rows tuck inland and do not cover it: that triangle is the dark
+         sawtooth that has run along the back of the beach since round 2. Continuing
+         the surface under the rock closes it, and stays buried. */
+      const sea = inSea(x, z);
+      const cres = inCrescent(x, z);
+      const dw = wallDist(x, z);
+      let y = dw < 3.5 ? shoreY(x, z) - 0.5 : -8;
+      if (sea){
+        y = bedAt(x, z);
+        /* bedAt is a bilinear read of the 512^2 field, whose land texels carry the
+           rock clamp, so a sea vertex within a texel of the foot line reads part rock
+           and stands up out of the water as a tip. Raising the apron in bedSmooth cut
+           the step from 4.4 m to 2.65 m but did not remove it, and with the cliff's
+           base rows pulled back in the tips are exposed. Within 3.5 m of the foot line
+           the mesh therefore follows the analytic bed instead of the baked one: same
+           function the field is baked from, no interpolation across the boundary. The
+           micro-relief given up is under a cliff base and never visible.
+           Not applied inside the crescent: there the same bilinear lift raises the
+           sand a few centimetres against the foot of the rock and closes the seam
+           between the beach surface and the cliff's buried skirt rows, and removing it
+           opened that seam into a sawtooth along the back of the beach. */
+        if (!cres && dw < 3.5) y = Math.min(y, bedSmooth(x, z));
+      }
+      pos[o++] = x; pos[o++] = y; pos[o++] = z;
+      bea[ob++] = cres ? 1 : 0;
+      if (sea && y > 0.02 && !cres) dryOut++;
     }
   }
+  // Any vertex of bed standing above the water outside the crescent is the white ring
+  // the critic saw. Counted, logged, and asserted against by the framing tests.
+  console.info('[navagio] seafloor dry vertices outside the crescent', dryOut);
   const idx = [];
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++){
     const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
@@ -970,10 +1160,12 @@ const seaFloorMat = new THREE.ShaderMaterial({
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aBeach', new THREE.BufferAttribute(bea, 1));
   g.setIndex(idx);
   const mesh = new THREE.Mesh(g, seaFloorMat);
   mesh.frustumCulled = false;
   scene.add(mesh);
+  floorMesh = mesh;
 })();
 
 /* ---------------------------------------------------------------------
@@ -1125,7 +1317,10 @@ const waterMat = new THREE.ShaderMaterial({
     // mirror. Read-only copies; SkyLight remains the single owner of these values.
     uSkyZen: { value: new THREE.Vector3(SKY_ZEN.r, SKY_ZEN.g, SKY_ZEN.b) },
     uSkyHor: { value: new THREE.Vector3(SKY_HOR.r, SKY_HOR.g, SKY_HOR.b) },
-    uFogD: { value: 0.00019 }, uPixScale: { value: 0.001 }, uBounce: { value: BOUNCE }
+    uFogD: { value: 0.00019 }, uPixScale: { value: 0.001 }, uBounce: { value: BOUNCE },
+    // reflection-target uv per radian of ray tilt, x and y. Set from the camera's
+    // fov and aspect in updatePixScale, alongside uPixScale.
+    uReflJit: { value: new THREE.Vector2(0.40, 0.69) }
   },
   vertexShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
     varying vec3 vW;
@@ -1147,6 +1342,7 @@ const waterMat = new THREE.ShaderMaterial({
     uniform vec3 uSunDir, uSunIrr, uSkyIrr, uSunCol, uExt, uScat, uHaze, uBounce, uBack;
     uniform vec3 uSkyZen, uSkyHor;
     uniform float uFogD, uPixScale;
+    uniform vec2 uReflJit;
     uniform sampler2D uRefl;
 
     float ggx(float ndh, float a){ float a2 = a * a; float d = ndh * ndh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-9); }
@@ -1314,9 +1510,34 @@ const waterMat = new THREE.ShaderMaterial({
       // reflection pass stays because the grazing shore film still needs it.
       float F = 0.020 + 0.980 * pow(1.0 - ndv, 5.0);
 
+      /* Where the reflection is sampled, and the one number that decides whether a
+         200 m wall resolves as a mirror in this water.
+
+         A surface slope s tilts the reflected ray by 2s radians. The planar target is
+         rendered with the same fov as the main camera, so an angular tilt of 2s moves
+         the correct sample by 2s * (uv per radian) — a quantity that does not fall off
+         with distance at all. Round 3 used 0.096 * s * clamp(9/dist), i.e. 0.0077 uv
+         at 9 m and 0.0007 uv at 100 m: fourteen to a hundred and forty times too
+         small, so every fragment point-sampled the same shaded wall and the grazing
+         basin carried a clean mirror of it. At uReflJit and a resolved slope RMS near
+         0.08 the offset is about 0.11 uv, which is 9 degrees of ray tilt — the real
+         figure for chop under a cliff, and the reason bar-cliff-face.jpg carries no
+         wall image at all.
+         Three taps spread along and across the jitter, because a single displaced tap
+         is still a point sample. The cliff stays in the reflection, as the conventions
+         decide; what changes is that no fragment can resolve it.
+         The world-space tilt is mapped onto the target's uv axes by magnitude only,
+         not by the mirror camera's basis: this is a decorrelating perturbation, and
+         the exact axis mapping is below the resolution of any test of it. */
       vec2 ruv = vRefl.xy / max(vRefl.w, 1e-4);
-      float dscale = 0.024 * clamp(9.0 / max(dist, 9.0), 0.05, 1.0);
-      ruv += vec2(slope.x, slope.y) * dscale * 4.0;
+      vec2 jit = 2.0 * vec2(slope.x, slope.y) * uReflJit;
+      float jl = length(jit);
+      // Cap, so a swash slope cannot sample right across the target. At a resolved
+      // slope RMS of 0.08 and fov 70 the unclamped offset is 0.114 uv, so the cap has
+      // to sit above that or the term loses its slope dependence exactly where the
+      // chop lives. 0.12 uv is 123 px of the 1024-wide target.
+      if (jl > 0.120) jit *= 0.120 / jl;
+      vec2 jperp = vec2(-jit.y, jit.x);
       // Linear radiance, directly mixable with upwell. three.js keys its program
       // cache on both the output colour space and the tone mapping, and forces
       // NoToneMapping whenever the destination is not the canvas, so every material
@@ -1324,7 +1545,9 @@ const waterMat = new THREE.ShaderMaterial({
       // all. Verified by writing a constant 0.5 from the sky shader ahead of its two
       // output includes and reading 0.502 back out of the target: no decode belongs
       // here, and applying one crushes every dark reflection by roughly 3x.
-      vec3 refl = texture2D(uRefl, clamp(ruv, vec2(0.002), vec2(0.998))).rgb;
+      vec3 refl = ( texture2D(uRefl, clamp(ruv + jit,                          vec2(0.002), vec2(0.998))).rgb
+                  + texture2D(uRefl, clamp(ruv + jit * 0.30 + jperp * 0.62,    vec2(0.002), vec2(0.998))).rgb
+                  + texture2D(uRefl, clamp(ruv + jit * 1.70 - jperp * 0.62,    vec2(0.002), vec2(0.998))).rgb ) * (1.0 / 3.0);
 
       // A swash sheet a few centimetres thick over pebbles is not a clean mirror:
       // the pebble relief under it and the air it carries spread the specular lobe
@@ -1385,7 +1608,7 @@ const waterMat = new THREE.ShaderMaterial({
       float lace  = smoothstep(0.55, 0.004, wd) * adv * smoothstep(0.20, 0.60, mot) * 1.45;
       float sheet = smoothstep(1.45, 0.02, wd) * rec * smoothstep(0.18, 0.56, mot * 0.6 + mot2 * 0.4) * 1.10;
       float band  = smoothstep(2.30, 0.10, wd) * (0.10 + 0.90 * rec) * smoothstep(0.28, 0.66, mot2) * 0.80;
-      float foam = clamp(lace + sheet + band, 0.0, 1.0) * smoothstep(9.0, 1.2, depthS);
+      float foam = clamp(lace + sheet + band, 0.0, 1.0) * smoothstep(9.0, 1.2, depthS) * crescentBand(p);
       // Foam is a high-albedo scatterer in full sun and open sky, so it has to sit
       // near the top of the exposure range; at round 1's level it read as grey.
       vec3 foamCol = vec3(0.95, 0.972, 0.980) * (uSunIrr * 0.42 * mix(0.50, 1.0, sunVis) + uSkyIrr * 0.70 * skyVis);
@@ -1536,59 +1759,585 @@ controls.maxPolarAngle = 2.95;
 controls.target.set(4, 14, -62);
 controls.update();
 
-// The sun sits at azimuth 152 / altitude 66, so the specular point on a level
-// surface lies at 0.445 * cameraHeight from the camera, along the horizontal
-// direction (-0.636, +0.772), seen at 66 degrees below the horizon. A camera that
-// looks seaward has the glitter band behind it and a low camera has it underfoot;
-// only a steep look down that azimuth can contain it. `overhead` and
-// `shelf-caustics` are aimed so their specular point lands on water.
-const PRESETS = {
-  /* Whole bowl from inside the mouth, looking inland. Round 2 stood this camera at
-     (-30, 190, 236) — 190 m up and 58 m behind the back rim, so it looked at the cove
-     from outside and over the top of it. That is where "two low rounded domes around a
-     turquoise slab" came from: from there the two headlands are seen down their outer
-     flanks, the back wall is behind the lens, and the cliff-top shelf fills the
-     foreground as a flat grey plane. The camera now sits inside the enclosure below
-     half the rim height, which is the only place the amphitheatre exists from.
-     Rock fills the frame left, right and behind; the sky is an opening overhead. */
-  'cove-basin': { p: [-16, 30, -112], t: [4, 56, 150], fov: 76 },
-  // Eye at the surface beside the crescent, looking along it to the northern wall.
-  // Both this and `back-wall` aim above the camera, which is why maxPolarAngle is 2.95.
-  'waterline':  { p: [-52, 1.55, 106], t: [58, 26, 142], fov: 52 },
-  // The mouth: 243 m tip to tip, the two headland inner faces flanking the frame and
-  // the open-sea horizon across the gap between them.
-  'mouth':      { p: [4, 13, 104], t: [-16, 20, -196], fov: 62 },
-  /* Near-nadir plan view of the two-tone, tilted about 10 degrees off vertical down
-     the sun azimuth. The strip it covers runs from the crescent and its swash, across
-     the pebble shelf and the drop-off, out to the deep basin, and the specular point
-     at 0.445 * 140 m along that azimuth lands inside it. */
-  'overhead':   { p: [20, 140, 62], t: [0, 0, 84], fov: 72 },
+/* =====================================================================
+   SILHOUETTE TEST v2 — the framings are placed by the test, not by hand
 
-  // ---- component close-ups. Still frames of the wide presets cannot resolve a
-  // 2 m lace band, a 6 % reflection or a 15 m glint patch, so each of the things the
-  // bars ask about gets a framing of its own.
-  // surf edge on the shingle, from waterline height
-  'shore-band':     { p: [-14, 1.5, 99], t: [6, 0.55, 124], fov: 34 },
-  // deep zone with the sunlit northern wall standing in it
-  'deep-basin':     { p: [-56, 20, 44], t: [106, 26, -40], fov: 56 },
-  // down into the shallow shelf, along the sun azimuth: caustic net plus glint band
-  'shelf-caustics': { p: [60, 34, 26], t: [46, 2, 43], fov: 46 },
-  /* CoveMassing's close-up: the concave back wall over the crescent, from the water at
-     3 m. It carries the one ratio the photographs care about — 200 m of wall above a
-     200 m beach — and it is aimed so the wall's own overhang, not the rim, sets the
-     top of the silhouette, which is what an amphitheatre looks like from inside. */
-  'back-wall':      { p: [-6, 3.0, 44], t: [2, 48, 176], fov: 66 }
+   The v1 test asked for rock coverage, which is a metric satisfied by burying the
+   camera in a cliff: round 3's `cove-basin` reported 59-77 % rock and rendered one
+   pale face edge to edge. v2 replaces it with conjoined clauses, every one of them
+   counted in pixels or measured in metres, and no framing is registered until it
+   passes the clauses declared for it.
+
+   How the pixels are counted. A second render of the same scene with flat-id
+   materials into a 320-wide target at the capture's aspect: sky dome, cliff loft
+   (with its rim rows tagged by the aRim attribute), seafloor (split by the aBeach
+   attribute into beach inside the crescent and bed everywhere else) and the water
+   surface, the last one running the same displacement and the same discard as the
+   real shader so its waterline is identical to the pixel. Ids are written raw by a
+   ShaderMaterial, which three gives no output transform, so the readback is exact.
+   No thresholding on colour, no judgement of appearance: an id per pixel.
+
+   The camera clearance is measured, not sampled: exact point-to-triangle distance
+   over all 13878 cliff triangles, the bed height over a disc of the same radius,
+   an analytic inside-the-massif test, and a raycast along the view direction.
+   ===================================================================== */
+const ID = { NONE: 0, SKY: 40, ROCK: 80, RIM: 120, BEACH: 160, BED: 200, WATER: 240 };
+const idC = v => (v / 255).toFixed(6);
+const idMats = (() => {
+  const idSky = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    vertexShader: `void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `void main(){ gl_FragColor = vec4(${idC(ID.SKY)}, 0.0, 0.0, 1.0); }`
+  });
+  const idCliff = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, fog: false,
+    vertexShader: `attribute float aRim; varying float vRim;
+      void main(){ vRim = aRim; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying float vRim;
+      void main(){ gl_FragColor = vec4(vRim > 0.5 ? ${idC(ID.RIM)} : ${idC(ID.ROCK)}, 0.0, 0.0, 1.0); }`
+  });
+  const idFloor = new THREE.ShaderMaterial({
+    fog: false,
+    vertexShader: `attribute float aBeach; varying float vB; varying float vY;
+      void main(){ vB = aBeach; vY = position.y;
+        gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying float vB; varying float vY;
+      void main(){ gl_FragColor = vec4((vY > 0.02 && vB > 0.5) ? ${idC(ID.BEACH)} : ${idC(ID.BED)}, 0.0, 0.0, 1.0); }`
+  });
+  // Same vertex displacement and same discard as waterMat, sharing its uniform
+  // objects by reference so the surface tested is the surface rendered.
+  const idWater = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, fog: false,
+    uniforms: {
+      uBathy: waterMat.uniforms.uBathy, uWave: waterMat.uniforms.uWave,
+      uRegion: waterMat.uniforms.uRegion, uTime: waterMat.uniforms.uTime,
+      uSwell: waterMat.uniforms.uSwell
+    },
+    vertexShader: GLSL_COMMON + GLSL_WAVE + `
+      varying vec3 vW;
+      void main(){
+        vec3 p = position;
+        float geo = smoothstep(2200.0, 400.0, length(p.xz - vec2(0.0, 20.0)));
+        float h; vec2 g; float ds;
+        surfaceField(p.xz, uTime, geo, h, g, ds);
+        p.y = h; vW = p;
+        gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: GLSL_COMMON + GLSL_WAVE + `
+      varying vec3 vW;
+      void main(){
+        vec2 p = vW.xz;
+        vec4 bs = bathyAt(p);
+        float bedY = bs.x + (gnoise(p * 1.9) - 0.5) * 0.13 * smoothstep(2.5, 0.0, abs(bs.x));
+        float geo = smoothstep(2200.0, 400.0, length(p - vec2(0.0, 20.0)));
+        float sh; vec2 sg; float ds;
+        surfaceField(p, uTime, geo, sh, sg, ds);
+        if (sh - bedY <= 0.0) discard;
+        gl_FragColor = vec4(${idC(ID.WATER)}, 0.0, 0.0, 1.0);
+      }`
+  });
+  return { sky: idSky, cliff: idCliff, floor: idFloor, water: idWater };
+})();
+
+const IDW = 320;
+let idTarget = null, idBuf = null, idH = 0;
+function idResize(){
+  const h = Math.max(8, Math.round(IDW / Math.max(camera.aspect, 1e-3)));
+  if (idTarget && h === idH) return;
+  if (idTarget) idTarget.dispose();
+  idH = h;
+  idTarget = new THREE.WebGLRenderTarget(IDW, idH, {
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    type: THREE.UnsignedByteType, depthBuffer: true, generateMipmaps: false
+  });
+  idBuf = new Uint8Array(IDW * idH * 4);
+}
+
+const _idSaveP = new THREE.Vector3(), _idSaveT = new THREE.Vector3(), _idAim = new THREE.Vector3();
+const _idClear = new THREE.Color();
+function idPass(p, t, fov){
+  idResize();
+  _idSaveP.copy(camera.position); _idSaveT.copy(controls.target);
+  const saveFov = camera.fov;
+  camera.position.set(p[0], p[1], p[2]);
+  _idAim.set(t[0], t[1], t[2]);
+  camera.fov = fov; camera.updateProjectionMatrix();
+  camera.lookAt(_idAim);
+  camera.updateMatrixWorld(true);
+
+  const mS = skyDome.material, mC = cliffMesh.material, mF = floorMesh.material,
+        mW0 = waterMeshes[0].material, mW1 = waterMeshes[1].material;
+  skyDome.material = idMats.sky; cliffMesh.material = idMats.cliff;
+  floorMesh.material = idMats.floor;
+  waterMeshes[0].material = idMats.water; waterMeshes[1].material = idMats.water;
+
+  renderer.getClearColor(_idClear);
+  const saveAlpha = renderer.getClearAlpha();
+  renderer.setClearColor(0x000000, 1);
+  renderer.setRenderTarget(idTarget);
+  renderer.clear(true, true, false);
+  renderer.render(scene, camera);
+  renderer.readRenderTargetPixels(idTarget, 0, 0, IDW, idH, idBuf);
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(_idClear, saveAlpha);
+
+  skyDome.material = mS; cliffMesh.material = mC; floorMesh.material = mF;
+  waterMeshes[0].material = mW0; waterMeshes[1].material = mW1;
+  camera.position.copy(_idSaveP); controls.target.copy(_idSaveT);
+  camera.fov = saveFov; camera.updateProjectionMatrix(); camera.lookAt(controls.target);
+}
+
+/* Counts and the derived silhouette metrics. readRenderTargetPixels returns rows
+   bottom-up, so row idH-1 is the top of the frame and the column scans run
+   downward from it. */
+function idStats(){
+  const n = IDW * idH;
+  const c = { sky: 0, rock: 0, rim: 0, beach: 0, bed: 0, water: 0, none: 0 };
+  for (let i = 0; i < n; i++){
+    const v = idBuf[i * 4];
+    if (v === ID.SKY) c.sky++;
+    else if (v === ID.ROCK) c.rock++;
+    else if (v === ID.RIM) c.rim++;
+    else if (v === ID.BEACH) c.beach++;
+    else if (v === ID.BED) c.bed++;
+    else if (v === ID.WATER) c.water++;
+    else c.none++;
+  }
+  // per-column silhouette: what the first thing below the sky actually is
+  let rimCols = 0, rockCols = 0, waterCols = 0, wcols = 0;
+  const wallH = [];
+  for (let x = 0; x < IDW; x++){
+    let firstId = 0, firstY = -1, waterY = -1;
+    for (let y = idH - 1; y >= 0; y--){
+      const v = idBuf[(y * IDW + x) * 4];
+      if (firstY < 0 && v !== ID.SKY && v !== ID.NONE){ firstId = v; firstY = y; }
+      if (waterY < 0 && v === ID.WATER) waterY = y;
+      if (firstY >= 0 && waterY >= 0) break;
+    }
+    if (firstId === ID.RIM){ rimCols++; rockCols++; }
+    else if (firstId === ID.ROCK) rockCols++;
+    else if (firstId === ID.WATER) waterCols++;
+    if (waterY >= 0) wcols++;
+    // apparent height of rock above the water in this column, in pixels
+    if (waterY >= 0 && (firstId === ID.ROCK || firstId === ID.RIM) && firstY > waterY) wallH.push(firstY - waterY);
+  }
+  wallH.sort((a, b) => a - b);
+  const med = wallH.length ? wallH[wallH.length >> 1] : 0;
+  const f = v => +(v / n).toFixed(4);
+  return {
+    px: [IDW, idH],
+    rock: f(c.rock + c.rim), rockOnly: f(c.rock), rim: f(c.rim),
+    water: f(c.water), sky: f(c.sky), beach: f(c.beach), bed: f(c.bed), none: f(c.none),
+    rimCols: +(rimCols / IDW).toFixed(4), rockCols: +(rockCols / IDW).toFixed(4),
+    horizonCols: +(waterCols / IDW).toFixed(4),
+    // the ratio the photographs are read by: apparent wall height over apparent
+    // water width, both in pixels of the same frame
+    wallOverWater: wcols ? +(med / wcols).toFixed(3) : 0
+  };
+}
+
+/* ---- camera clearance, in metres ---- */
+const _cp = cliffMesh.geometry.attributes.position.array;
+const _ci = cliffMesh.geometry.index.array;
+function triDist2(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz){
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+  let qx, qy, qz;
+  if (d1 <= 0 && d2 <= 0){ qx = ax; qy = ay; qz = az; }
+  else {
+    const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+    const d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+    if (d3 >= 0 && d4 <= d3){ qx = bx; qy = by; qz = bz; }
+    else {
+      const vc = d1 * d4 - d3 * d2;
+      if (vc <= 0 && d1 >= 0 && d3 <= 0){
+        const v = d1 / (d1 - d3); qx = ax + abx * v; qy = ay + aby * v; qz = az + abz * v;
+      } else {
+        const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+        const d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+        if (d6 >= 0 && d5 <= d6){ qx = cx; qy = cy; qz = cz; }
+        else {
+          const vb = d5 * d2 - d1 * d6;
+          if (vb <= 0 && d2 >= 0 && d6 <= 0){
+            const w = d2 / (d2 - d6); qx = ax + acx * w; qy = ay + acy * w; qz = az + acz * w;
+          } else {
+            const va = d3 * d6 - d5 * d4;
+            if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0){
+              const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+              qx = bx + (cx - bx) * w; qy = by + (cy - by) * w; qz = bz + (cz - bz) * w;
+            } else {
+              const den = 1 / (va + vb + vc), v = vb * den, w = vc * den;
+              qx = ax + abx * v + acx * w; qy = ay + aby * v + acy * w; qz = az + abz * v + acz * w;
+            }
+          }
+        }
+      }
+    }
+  }
+  const dx = px - qx, dy = py - qy, dz = pz - qz;
+  return dx * dx + dy * dy + dz * dz;
+}
+function cliffClearance(px, py, pz, cap){
+  let best = cap * cap;
+  for (let t = 0; t < _ci.length; t += 3){
+    const i0 = _ci[t] * 3, i1 = _ci[t + 1] * 3, i2 = _ci[t + 2] * 3;
+    const d = triDist2(px, py, pz, _cp[i0], _cp[i0 + 1], _cp[i0 + 2],
+                       _cp[i1], _cp[i1 + 1], _cp[i1 + 2], _cp[i2], _cp[i2 + 1], _cp[i2 + 2]);
+    if (d < best) best = d;
+  }
+  return Math.sqrt(best);
+}
+function bedClearance(px, py, pz, cap){
+  let best = cap;
+  for (let dz = -cap; dz <= cap + 1e-6; dz += 0.9) for (let dx = -cap; dx <= cap + 1e-6; dx += 0.9){
+    const r2 = dx * dx + dz * dz;
+    if (r2 > cap * cap) continue;
+    const x = px + dx, z = pz + dz;
+    if (!inSea(x, z)) continue;                    // rock is the cliff test's business
+    const dy = py - bedAt(x, z);
+    if (dy < 0) return -1;                         // below the bed
+    const d = Math.sqrt(r2 + dy * dy);
+    if (d < best) best = d;
+  }
+  return best;
+}
+const _rc = new THREE.Raycaster();
+function viewClearance(p, t, cap){
+  const o = new THREE.Vector3(p[0], p[1], p[2]);
+  const d = new THREE.Vector3(t[0], t[1], t[2]).sub(o).normalize();
+  _rc.set(o, d); _rc.near = 0.05; _rc.far = cap;
+  const hits = _rc.intersectObjects([cliffMesh, floorMesh], false);
+  return hits.length ? +hits[0].distance.toFixed(2) : cap;
+}
+// Round 3's actual failure, stated exactly: is the camera inside the massif.
+function insideRock(p){
+  if (inSea(p[0], p[2])) return false;
+  return p[1] < cliffTop(p[0], p[2]) - 0.5;
+}
+function clearanceOf(p, t, cap){
+  if (insideRock(p)) return { inside: true, cliff: 0, bed: 0, view: 0, min: 0 };
+  const c = cliffClearance(p[0], p[1], p[2], cap);
+  const b = bedClearance(p[0], p[1], p[2], cap);
+  if (b < 0) return { inside: true, cliff: +c.toFixed(2), bed: -1, view: 0, min: 0 };
+  const v = viewClearance(p, t, cap);
+  return { inside: false, cliff: +c.toFixed(2), bed: +b.toFixed(2), view: v,
+           min: +Math.min(c, b, v).toFixed(2) };
+}
+
+/* ---- the framings, their clauses, and the search space each is placed from ----
+
+   `need` is read literally: [lo, hi] on a fraction of the frame's pixels, or on a
+   fraction of the frame's columns for the silhouette clauses. `clear` is the metres
+   of clearance the camera must have from rock, bed and the first thing along its own
+   view ray. Nothing here is a preference; a candidate that misses one bound is not a
+   candidate.
+
+   Two conventions had to be resolved against each other, and both resolutions are
+   recorded on the framing itself as `note`:
+
+   - The 8 m clearance is written for wide framings. A close-up of a 2 m lace band
+     cannot be taken from 8 m away with any fov that still resolves it, so the
+     close-ups carry 3 m and declare it.
+   - `overhead` is a plan view of the bowl, judged against
+     reference/bar-composition-overlook.jpg. Sky >= 8 % is unreachable in a plan
+     view: catching the skyline needs the frame's top edge above about -5 degrees,
+     which at any fov under 90 caps the aim at ~25 degrees of depression, and 25
+     degrees of depression foreshortens the bowl's depth by 2.4 and stops it being a
+     plan view. The photograph itself contains no sky at all. The sky clause is
+     therefore not declared for `overhead`, and the convention's requirement that the
+     rim stand against sky "in at least one wide framing" is carried by `cove-basin`.
+*/
+const FRAMINGS = {
+  'cove-basin': {
+    wide: true, clear: 8,
+    // The whole bowl from inside the enclosure. Every clause of the v2 set, plus the
+    // rim-against-sky clause, because this is the framing that carries it.
+    need: { rock: [0.45, 0.75], water: [0.15, 1], sky: [0.08, 1], beach: [0.008, 1],
+            bed: [0, 0.015], rimCols: [0.10, 1] },
+    prefer: s => s.wallOverWater,
+    cands(){
+      const o = [];
+      for (const pz of [-195, -155, -115, -75])
+        for (const py of [16, 26, 38, 52])
+          for (const px of [-28, 0])
+            for (const ty of [55, 85])
+              for (const fov of [70, 80])
+                o.push({ p: [px, py, pz], t: [px * 0.2, ty, 172], fov });
+      return o;
+    }
+  },
+  'waterline': {
+    wide: true, clear: 8,
+    /* Eye at the surface: water at the lens, rock coming down into it, the wall above
+       both. The clearance clause bites hardest here and it is the clause that placed
+       this camera. The shelf inside the cove is 4.4-5.9 m deep out to about 100 m from
+       the waterline, so a lens 1.6 m above the surface anywhere over the shelf clears
+       6.0-7.6 m of bed and fails - round 3's position (-52, 1.55, 106) clears 6.2 m.
+       Past the drop-off at z < 24 the bed is 20 m down and the clause is satisfied
+       with 3 m to spare. The beach then reads at 1.0-1.4 % of the frame rather than
+       3 %, because from 1.6 m up a 59 m deep beach 110 m away is a strip; the clause
+       is set at 0.8 % and the beach's own framings are `overhead`, `back-wall` and
+       `shore-band`. */
+    need: { rock: [0.45, 0.75], water: [0.15, 1], sky: [0.08, 1], beach: [0.008, 1],
+            bed: [0, 0.015], rockCols: [0.50, 1] },
+    prefer: s => s.wallOverWater,
+    cands(){
+      const o = [];
+      for (const pz of [6, 16, 26])
+        for (const px of [-46, -22, 4])
+          for (const py of [1.6, 2.6])
+            for (const ty of [70, 95])
+              for (const fov of [70, 80])
+                o.push({ p: [px, py, pz], t: [34, ty, 168], fov });
+      return o;
+    }
+  },
+  'mouth': {
+    wide: true, clear: 8,
+    /* The gap between the headland tips with the open sea through it. horizonCols is
+       the name promise made countable: columns whose first thing below the sky is
+       water, i.e. open-sea horizon rather than rock.
+
+       The rock clause is what placed this camera, and it is worth recording why. A
+       first search of 108 candidates on the cove's axis reached 42.0 % rock against
+       the 45 % floor, and 42.0 % looked like a geometric ceiling: the mouth is 243 m
+       wide in a cove 260 m across, so from the axis the two flanking walls converge
+       behind the lens and neither a wider fov nor a longer run-up changes the ratio.
+       That conclusion was wrong, and it was wrong because the search space was on the
+       axis. Standing 95 m off-axis beside one headland's inner face puts 200 m of wall
+       within 40 m of the lens on that side and still leaves the gap and the horizon on
+       the other: rock reaches 48.1 % with water at 36.0 %, sky at 15.8 % and 23 % of
+       columns on open-sea horizon. Both families stay in the search, and the numbers
+       for each are in bestPerClause. */
+    need: { rock: [0.45, 0.75], water: [0.15, 1], sky: [0.08, 1], bed: [0, 0.015],
+            horizonCols: [0.08, 1] },
+    prefer: s => s.horizonCols,
+    cands(){
+      const o = [];
+      // beside one headland's inner face, which is where the rock clause is reachable
+      for (const px of [-95, -75, 75, 95])
+        for (const pz of [40, 70, 100])
+          for (const py of [10, 20])
+            for (const ty of [20, 40])
+              for (const fov of [66, 82])
+                o.push({ p: [px, py, pz], t: [px * 0.15 - 14, ty, -215], fov });
+      // and on the axis, kept so the report carries both ceilings
+      for (const pz of [70, 98, 112])
+        for (const px of [-10, 6, 22])
+          for (const ty of [24, 36])
+            for (const fov of [78, 96])
+              o.push({ p: [px, 10, pz], t: [-18, ty, -215], fov });
+      return o;
+    }
+  },
+  'overhead': {
+    wide: true, clear: 8, plan: true,
+    note: 'plan view: the sky clause is not declared, see the comment above FRAMINGS',
+    // Offset in +X rather than in Z on purpose: the bowl is 265 m across and 455 m
+    // deep, so with the camera tilted off nadir toward -X the frame's long axis
+    // carries the long axis of the cove and the plan proportions read at 1.06 of
+    // true. Round 3 stood at 140 m with the cove's long axis up the short axis of
+    // the frame, cropped, which is where "elongated about 3:1" came from.
+    need: { rock: [0.45, 0.75], water: [0.15, 1], beach: [0.012, 1], bed: [0, 0.015] },
+    prefer: s => s.beach,
+    cands(){
+      const o = [];
+      for (const px of [118, 165, 215])
+        for (const py of [340, 405, 480])
+          for (const pz of [-10, 22, 54])
+            for (const fov of [62, 72, 82])
+              o.push({ p: [px, py, pz], t: [-6, 0, pz + 6], fov });
+      return o;
+    }
+  },
+
+  /* ---- component close-ups. A still frame of a wide preset cannot resolve a 2 m
+     lace band, a 3 % reflection or a 15 m glint patch, so each thing the bars ask
+     about gets its own framing. These carry name-promise clauses only: the v2
+     coverage set is written for wide framings. ---- */
+  'shore-band': {
+    clear: 3, note: 'close-up: 3 m clearance, not 8',
+    need: { beach: [0.05, 1], water: [0.20, 1] },
+    prefer: s => s.water,
+    cands(){
+      const o = [];
+      for (const pz of [96, 100, 104]) for (const tz of [122, 127]) for (const fov of [34, 42])
+        o.push({ p: [-14, 1.5, pz], t: [6, 0.55, tz], fov });
+      return o;
+    }
+  },
+  'deep-basin': {
+    clear: 3, note: 'close-up: 3 m clearance, not 8',
+    need: { water: [0.40, 1], rock: [0.08, 1], sky: [0.02, 1], bed: [0, 0.015] },
+    prefer: s => s.water,
+    cands(){
+      const o = [];
+      for (const pz of [30, 44, 58]) for (const py of [14, 20, 28]) for (const fov of [50, 60])
+        o.push({ p: [-56, py, pz], t: [106, 26, -40], fov });
+      return o;
+    }
+  },
+  'shelf-caustics': {
+    clear: 3, note: 'close-up: 3 m clearance, not 8',
+    need: { water: [0.65, 1] },
+    prefer: s => s.water,
+    cands(){
+      const o = [];
+      for (const py of [28, 34, 42]) for (const fov of [40, 46, 54])
+        o.push({ p: [60, py, 26], t: [46, 2, 43], fov });
+      return o;
+    }
+  },
+  'back-wall': {
+    clear: 3, note: 'close-up: 3 m clearance, not 8',
+    /* CoveMassing's own close-up: the concave back wall standing over the crescent
+       from the water. It carries the one ratio the photographs insist on, 200 m of
+       wall over a 200 m beach, so wallOverWater is what it is chosen on. */
+    need: { rock: [0.35, 0.92], beach: [0.015, 1], water: [0.04, 1], bed: [0, 0.015] },
+    prefer: s => s.wallOverWater,
+    cands(){
+      const o = [];
+      for (const pz of [30, 44, 58]) for (const py of [3, 8, 16]) for (const fov of [58, 66, 76])
+        o.push({ p: [-6, py, pz], t: [2, 48, 176], fov });
+      return o;
+    }
+  }
 };
+
+// margin of one clause, normalised so that 0 is exactly on the bound
+function clauseMargin(v, lo, hi){
+  if (hi < 1 - 1e-9 && lo > 1e-9) return Math.min(v - lo, hi - v) / ((hi - lo) * 0.5);
+  if (lo <= 1e-9) return Math.min(3, (hi - v) / Math.max(hi, 0.005));
+  return Math.min(3, (v - lo) / Math.max(lo, 0.02));
+}
+function judge(fr, stats, clr){
+  const cl = [];
+  for (const k in fr.need){
+    const [lo, hi] = fr.need[k];
+    const v = stats[k];
+    cl.push({ clause: k, value: v, lo, hi, ok: v >= lo - 1e-9 && v <= hi + 1e-9,
+              margin: +clauseMargin(v, lo, hi).toFixed(3) });
+  }
+  cl.push({ clause: 'clearance', value: clr.min, lo: fr.clear, hi: 1e9,
+            ok: !clr.inside && clr.min >= fr.clear - 1e-6,
+            margin: +Math.min(3, (clr.min - fr.clear) / fr.clear).toFixed(3) });
+  const pass = cl.every(c => c.ok);
+  const score = Math.min(...cl.map(c => c.margin));
+  return { pass, score: +score.toFixed(3), clauses: cl };
+}
+
+/* The registration. A framing that fails a clause is not registered, and the reason
+   it failed - clause by clause, with the numbers - stays on __navFramings so the
+   lead never has to take a builder's word for a framing. */
+const PRESETS = {};
+const FRAMING_REPORT = {};
+function placeFramings(){
+  const t0 = performance.now();
+  let renders = 0, rejectedCheap = 0;
+  for (const name in FRAMINGS){
+    const fr = FRAMINGS[name];
+    let best = null, bestJudged = null, tried = 0;
+    const runners = [];
+    for (const c of fr.cands()){
+      const clr = clearanceOf(c.p, c.t, Math.max(fr.clear, 8) * 1.5);
+      // cheap analytic reject first: no render is spent on a buried camera
+      if (clr.inside || clr.min < fr.clear){ rejectedCheap++; runners.push({ c, clr, stats: null }); continue; }
+      idPass(c.p, c.t, c.fov); renders++;
+      runners.push({ c, clr, stats: idStats() });
+    }
+    for (const r of runners){
+      tried++;
+      const st = r.stats || { rock: 0, rockOnly: 0, rim: 0, water: 0, sky: 0, beach: 0, bed: 1,
+                              none: 0, rimCols: 0, rockCols: 0, horizonCols: 0, wallOverWater: 0,
+                              px: [IDW, idH] };
+      const j = judge(fr, st, r.clr);
+      const pref = r.stats ? (fr.prefer ? fr.prefer(st) : 0) : -1;
+      /* Three-level key. A candidate sitting 0.006 of a bound away from failure is
+         not a placement: the capture aspect, one frame of swell phase or a different
+         DPR would flip it. So candidates are first sorted on whether they pass, then
+         on whether they clear every bound by at least 15 % of its own span, and only
+         then on what the framing is actually chosen for. */
+      const key = [j.pass ? 1 : 0, j.pass && j.score >= 0.15 ? 1 : 0,
+                   j.pass ? pref : j.score];
+      if (!best || key[0] > best.key[0] ||
+          (key[0] === best.key[0] && key[1] > best.key[1]) ||
+          (key[0] === best.key[0] && key[1] === best.key[1] && key[2] > best.key[2])){
+        best = { key, c: r.c, clr: r.clr, st, j };
+      }
+      if (!bestJudged || j.score > bestJudged.j.score) bestJudged = { c: r.c, clr: r.clr, st, j };
+    }
+    /* For every clause, the best value any candidate reached. An unregistered framing
+       then reports a measured ceiling instead of a guess: if the best of 108 rendered
+       candidates is 42.0 % rock against a 45 % clause, the clause is out of reach of
+       this geometry and the lead can see it in one number. */
+    const bestPer = {};
+    for (const k in fr.need){
+      const [lo, hi] = fr.need[k];
+      let v = null;
+      for (const r of runners){
+        if (!r.stats) continue;
+        const x = r.stats[k];
+        if (v === null) v = x;
+        else if (hi < 1 - 1e-9 && lo > 1e-9) v = Math.abs(x - (lo + hi) / 2) < Math.abs(v - (lo + hi) / 2) ? x : v;
+        else if (lo <= 1e-9) v = Math.min(v, x);
+        else v = Math.max(v, x);
+      }
+      bestPer[k] = v;
+    }
+    bestPer.clearance = Math.max(...runners.map(r => r.clr.inside ? 0 : r.clr.min));
+    const win = best && best.j.pass ? best : null;
+    FRAMING_REPORT[name] = {
+      registered: !!win,
+      wide: !!fr.wide, clearanceRequired: fr.clear, note: fr.note || null,
+      candidates: tried, rendered: runners.filter(r => r.stats).length,
+      camera: (win || bestJudged).c,
+      clearance: (win || bestJudged).clr,
+      pixels: (win || bestJudged).st,
+      clauses: (win || bestJudged).j.clauses,
+      failed: (win || bestJudged).j.clauses.filter(c => !c.ok).map(c => c.clause),
+      bestPerClause: bestPer,
+      proposal: fr.proposal || null
+    };
+    if (win) PRESETS[name] = { p: win.c.p, t: win.c.t, fov: win.c.fov };
+  }
+  console.info('[navagio] silhouette test v2:', Object.keys(PRESETS).length + '/' +
+    Object.keys(FRAMINGS).length, 'framings registered,', renders, 'id renders,',
+    rejectedCheap, 'rejected on clearance,', (performance.now() - t0).toFixed(0) + ' ms');
+  for (const n in FRAMING_REPORT){
+    const r = FRAMING_REPORT[n];
+    if (!r.registered) console.warn('[navagio] framing NOT registered:', n, 'failed', r.failed.join(', '));
+  }
+  renderer.info.reset();
+}
 let tween = null;
 function applyFov(f){ camera.fov = f; camera.updateProjectionMatrix(); updatePixScale(); }
+/* Resolves only when the move has finished, and reports the position it actually
+   reached against the position it was asked for. The clamp is not allowed to
+   relocate a registered framing: if the two differ by more than 5 cm the preset
+   raises, because a silently relocated camera is how round 1 lost `waterline` and
+   round 3 lost `back-wall`. */
 window.__navPreset = function (name) {
   const pr = PRESETS[name];
-  if (!pr) return Promise.reject(new Error('unknown preset: ' + name));
-  return new Promise(resolve => {
+  if (!pr) return Promise.reject(new Error(
+    'framing not registered: ' + name +
+    (FRAMING_REPORT[name] ? ' (failed ' + FRAMING_REPORT[name].failed.join(', ') + ')' : '')));
+  return new Promise((resolve, reject) => {
     tween = {
       p0: camera.position.clone(), p1: new THREE.Vector3().fromArray(pr.p),
       t0: controls.target.clone(), t1: new THREE.Vector3().fromArray(pr.t),
-      f0: camera.fov, f1: pr.fov, t: 0, dur: 1.1, done: resolve
+      f0: camera.fov, f1: pr.fov, t: 0, dur: 1.1,
+      done: () => {
+        const want = new THREE.Vector3().fromArray(pr.p);
+        const drift = camera.position.distanceTo(want);
+        const out = { name, asked: pr.p, reached: camera.position.toArray().map(v => +v.toFixed(3)),
+                      target: controls.target.toArray().map(v => +v.toFixed(3)),
+                      fov: +camera.fov.toFixed(2), drift: +drift.toFixed(4) };
+        if (drift > 0.05){ console.error('[navagio] preset relocated', out); reject(new Error(
+          'preset ' + name + ' relocated by ' + drift.toFixed(2) + ' m')); }
+        else resolve(out);
+      }
     };
     controls.enabled = false;
   });
@@ -1612,6 +2361,52 @@ window.__navScene = scene;
 window.__navRenderer = renderer;
 window.__navFloor = seaFloorMat;
 window.__navCliffs = cliffMesh;     // the massing, for the lead's numeric geometry checks
+// The silhouette test's own output: which framings passed which clauses, with the
+// pixel counts and the metres they were decided on. Unregistered framings are in
+// here too, with the clause they failed.
+window.__navFramings = () => JSON.parse(JSON.stringify(FRAMING_REPORT));
+window.__navPresets = () => JSON.parse(JSON.stringify(PRESETS));
+// One framing, re-tested live. The lead can point it anywhere and get the same
+// counts the placement was decided on.
+window.__navTestFraming = function (name, p, t, fov){
+  const fr = FRAMINGS[name];
+  if (!fr) throw new Error('unknown framing: ' + name);
+  const c = { p: p || PRESETS[name].p, t: t || PRESETS[name].t, fov: fov || PRESETS[name].fov };
+  const clr = clearanceOf(c.p, c.t, Math.max(fr.clear, 8) * 1.5);
+  let st = null;
+  if (!clr.inside){ idPass(c.p, c.t, c.fov); st = idStats(); }
+  const out = { camera: c, clearance: clr, pixels: st,
+                verdict: st ? judge(fr, st, clr) : { pass: false, clauses: [], score: -1 } };
+  renderer.info.reset();
+  return JSON.parse(JSON.stringify(out));
+};
+/* Fresnel of the water surface against view angle, so "the water's body colour
+   dominates at every view steeper than grazing" is a number and not an opinion.
+   Same expression as the shader: F = 0.020 + 0.980 (1 - ndv)^5, with ndv the cosine
+   between the surface normal and the view. `reflJitPx` is the reflection sample
+   offset the resolved slope produces, in pixels of the 1024-wide target, which is
+   what breaks the mirror. */
+window.__navReflection = function (slopeRms){
+  const s = slopeRms === undefined ? 0.08 : slopeRms;
+  const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5);
+  const uvPerRad = 1 / (2 * tanH);
+  const rows = [];
+  for (const deg of [0, 30, 45, 60, 72, 80, 85, 88]){
+    const ndv = Math.cos(THREE.MathUtils.degToRad(deg));
+    const F = 0.020 + 0.980 * Math.pow(1 - ndv, 5);
+    rows.push({ viewFromNormalDeg: deg, ndv: +ndv.toFixed(4), fresnel: +F.toFixed(4),
+                bodyShare: +(1 - F).toFixed(4) });
+  }
+  const jitUv = Math.min(0.120, 2 * s * uvPerRad);
+  return { fovDeg: +camera.fov.toFixed(1), slopeRms: s,
+           fresnel: rows,
+           reflJitUv: +jitUv.toFixed(4), reflJitUvUncapped: +(2 * s * uvPerRad).toFixed(4),
+           reflJitPx1024: +(jitUv * 1024).toFixed(1),
+           round3JitUvAt100m: +(0.096 * s * Math.min(1, 9 / 100)).toFixed(5),
+           round3JitPx1024At100m: +(0.096 * s * 0.09 * 1024).toFixed(2),
+           taps: 3, capUv: 0.120,
+           cliffOnReflectLayer: cliffMesh.layers.test(reflCam.layers) };
+};
 // Measured numbers, not claims. Everything here is read off the same fields the mesh
 // is lofted from, so a capture can quote the geometry instead of estimating it.
 window.__navMeasure = function (){
@@ -1661,10 +2456,59 @@ window.__navMeasure = function (){
     const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
     if (d < throat){ throat = d; at = [a, b]; }
   }
+  /* The bowl in plan, which is what the critic read as "elongated about 3:1 with the
+     beach a thin strip along one long side". Width is the widest span of enclosed
+     water; depth runs from the foot of the back wall to the line between the two
+     headland tips. Both measured on the same base polyline the mesh is lofted from. */
+  /* Enclosed width: the contiguous run of sea that contains the cove's axis, walked
+     outward from x = 0 until it leaves the water. Scanning a fixed x range instead
+     reports 310 m, because past the northern wall's return leg the scan re-enters open
+     sea and counts it. z stops at -112 because the northern wall's tip is at -120 and
+     there is no second wall past it. */
+  let wMax = 0, wAt = 0, wMin = 1e9;
+  for (let z = -112; z <= 172; z += 1){
+    if (!inSea(0, z)) continue;
+    let lo = 0, hi = 0;
+    while (lo > -260 && inSea(lo - 1, z)) lo -= 1;
+    while (hi <  260 && inSea(hi + 1, z)) hi += 1;
+    const w = hi - lo;
+    if (w > wMax){ wMax = w; wAt = z; }
+    if (w < wMin) wMin = w;
+  }
+  const planDepth = 178 - (-214);       // beach foot to the southern tip
+  const planDepthEnclosed = 178 - (-120);   // beach foot to the northern tip
+  // The beach's seaward edge: sagitta of the waterline curve across the crescent, and
+  // its radius. Round 3's was 2.8 m over 200 m, which reads as a straight line.
+  const sag = waterlineZ(x1 !== null ? Math.max(Math.abs(x0), Math.abs(x1)) : 112) - waterlineZ(0);
+  // Any bed above the water outside the crescent is the white ring. Sampled on the
+  // same fields the seafloor mesh is built from.
+  let ringPts = 0, ringMax = 0, ringField = 0;
+  for (let x = -204; x <= 204; x += 1) for (let z = -216; z <= 180; z += 1){
+    if (!inSea(x, z) || inCrescent(x, z)) continue;
+    // Same expression the seafloor mesh is built from, bilinear lift included and the
+    // near-wall clamp applied, so this counts what is built and not what the field
+    // would have given. ringField is the count before the clamp: the difference is the
+    // bilinear bleed the clamp removes.
+    const raw = bedAt(x, z);
+    const dw = wallDist(x, z);
+    const y = dw < 3.5 ? Math.min(raw, bedSmooth(x, z)) : raw;
+    if (raw > 0.02) ringField++;
+    if (y > 0.02){ ringPts++; if (y > ringMax) ringMax = y; }
+  }
   return {
     maxRimY: +rim.toFixed(1), maxRimAt: rimAt,
     backWall: back,
-    beach: { fromX: x0, toX: x1, shorelineLength: +len.toFixed(1), maxDepth: +maxDeep.toFixed(1) },
+    beach: { fromX: x0, toX: x1, shorelineLength: +len.toFixed(1), maxDepth: +maxDeep.toFixed(1),
+             seawardEdgeSagitta: +sag.toFixed(1),
+             seawardEdgeRadius: +(Math.pow((len / 2), 2) / (2 * Math.max(sag, 1e-3))).toFixed(0) },
+    basin: { widthMax: wMax, widthAtZ: wAt, widthMin: wMin === 1e9 ? null : wMin,
+             planDepth, planDepthEnclosed,
+             planAspect: +(planDepth / Math.max(wMax, 1)).toFixed(2),
+             planAspectEnclosed: +(planDepthEnclosed / Math.max(wMax, 1)).toFixed(2) },
+    // wall height over water width, in metres, against the photographs' ~1:1
+    heightOverWidth: +(rim / Math.max(wMax, 1)).toFixed(2),
+    ringOutsideCrescent: { samplesAsBuilt: ringPts, samplesInField: ringField,
+                           maxHeight: +ringMax.toFixed(2) },
     mouth: { tipToTip: +Math.hypot(108 + 116, -120 + 214).toFixed(1),
              throat: +throat.toFixed(1), throatBetween: at },
     southHeadlandSeaward: 190
@@ -1674,9 +2518,12 @@ function updatePixScale(){
   // device pixels, not CSS pixels: aliasing happens per sample, so at DPR 2 the
   // footprint halves and the ripple and caustic detail stays sharp
   const h = Math.max(1, renderer.domElement.height);
-  const v = 2.0 * Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5) / h;
+  const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5);
+  const v = 2.0 * tanH / h;
   waterMat.uniforms.uPixScale.value = v;
   seaFloorMat.uniforms.uPixScale.value = v;
+  // uv per radian of reflected-ray tilt, for the reflection's roughness break-up
+  waterMat.uniforms.uReflJit.value.set(1 / (2 * tanH * Math.max(camera.aspect, 1e-3)), 1 / (2 * tanH));
 }
 function onResize(){
   const w = window.innerWidth, h = window.innerHeight;
@@ -1688,6 +2535,18 @@ function onResize(){
 }
 window.addEventListener('resize', onResize);
 onResize();
+
+/* Place the framings before the first frame is drawn. Every registered preset has
+   passed its clauses on a rendered frame of this scene at this aspect, and the camera
+   starts at whichever wide framing carries the rim clause. */
+placeFramings();
+if (PRESETS['cove-basin']){
+  camera.position.fromArray(PRESETS['cove-basin'].p);
+  controls.target.fromArray(PRESETS['cove-basin'].t);
+  camera.fov = PRESETS['cove-basin'].fov;
+  camera.updateProjectionMatrix(); updatePixScale();
+  camera.lookAt(controls.target); controls.update();
+}
 
 const clock = new THREE.Clock();
 let frames = 0, fpsAcc = 0, fpsN = 0;
@@ -1716,7 +2575,5 @@ function frame(){
 }
 requestAnimationFrame(frame);
 </script>
-</body>
-</html>
 </body>
 </html>

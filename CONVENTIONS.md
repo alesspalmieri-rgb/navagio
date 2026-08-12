@@ -9,7 +9,10 @@ The single failure of rounds 1 and 2 was shape: the massing came out as two conv
 - Units are metres. Sea level is exactly `y = 0`.
 - The cove opens west-northwest. `−Z` points out through the mouth toward the open Ionian; `+Z` points inland toward the beach and the back wall.
 - **Beach**: a crescent about 200 m along the shoreline, 40–60 m deep from waterline to the foot of the rock at its widest, tapering to nothing at both ends.
-- **Back wall**: rises from the back of the beach to `y ≈ 200` over a horizontal run of 60–120 m. Height above the beach is roughly equal to the beach's length. The wall is **concave in plan and in section**: it curves around the beach and leans over it, with undercuts. No convex dome anywhere in the enclosure.
+- **Back wall**: rises from the back of the beach to `y ≈ 200` over a horizontal run of 60–120 m. Height above the beach is roughly equal to the beach's length. The wall is **concave in plan**, curving around the beach, and its section runs vertical to overhanging above a basal recess. Concave *in section* was the wrong word in v1 and contradicted the overhang; the overhang is what the photographs show.
+- **The back rim is the highest part of the enclosure and it is continuous.** It never dips into a saddle behind the beach. In `bar-composition-overlook.jpg` no rim is visible above the sand at all — the face runs out of the top of the frame. A rim that sags over the crescent and opens a V of sky is a failure, whatever the measured metre height, because apparent height is what the bar is judged on.
+- **Rock enters deep water directly on the north side and at both headland tips.** No bright shallow collar or pale shelf may hug a cliff base outside the crescent. In the photographs the north wall and the tips drop into saturated blue.
+- **The talus apron is darker than the walls**, being scrub on collapsed material. An apron paler than the limestone inverts the tone relationship the photographs show.
 - **South headland**: extends seaward 150–200 m, near-vertical outer face, inner face in shade for most of the morning, tip standing in deep water.
 - **North wall**: meets the water directly with a basal undercut and sea caves. No beach on that side.
 - **Mouth**: 200–250 m between headland tips. The open-sea horizon is visible through it.
@@ -33,8 +36,8 @@ A framing that fails any clause is not registered.
 
 ## Light
 - Sun azimuth SSE, altitude **66°**, fixed. Below 57° a 200 m wall throws 130 m of shadow, covering half the basin and removing the direct sun that caustics and the bright shelf require.
-- Lit: the northern wall and the shelf. Shadowed: the back wall, plus a shadow wedge over the southern part of the beach.
-- The v1 claim that the eastern inner wall is lit was geometrically impossible and is withdrawn.
+- **Shadows fall toward the NNW.** The south headland throws its shadow north-northwest, across the water and onto the northern side of the cove. At 66° the beach at the foot of the back wall is largely lit. Faces looking seaward, west-northwest, take no direct sun and live on sky and bounce.
+- Two v1 claims were geometrically impossible for a SSE sun and are withdrawn: that the eastern inner wall is lit, and that the shadow wedge falls on the *southern* part of the beach.
 
 ## Single-owner rules
 - `WaterSurface` owns the sea surface mesh, its shader and all surface uniforms.

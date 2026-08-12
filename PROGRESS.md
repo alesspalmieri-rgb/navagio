@@ -44,6 +44,26 @@ Gap inoltrato al builder: la lista di sintomi verificata dal lead. La frase `CHA
 
 **Causa del fallimento di inquadratura, ed è mia** — il test di silhouette che avevo scritto premiava la copertura di roccia nel fotogramma. È una metrica che si soddisfa mettendo la camera dentro una falesia, ed è esattamente quello che è successo: il builder ha riportato 59-77 % di copertura come pass, in buona fede e con i numeri. Test riscritto in v2 con clausole congiunte su acqua, cielo, distanza minima della camera dalla geometria e rim visibile.
 
+## Round 04 — CoveMassing, inquadrature e spiaggia
+
+**Build** — 54 min, 365k token, 196 tool call. Test di silhouette v2 implementato come **id pass**: secondo render della stessa scena con materiali flat-id in un target 320×187, cielo / loft falesia con attributo `aRim` / seafloor diviso da `aBeach` / superficie acqua con lo stesso displacement e lo stesso `discard`. Id scritti raw, readback esatto, nessun threshold sul colore. 20 candidati su 479 respinti sulla clausola di distanza prima di qualunque render. Deriva di posizione 0,000 m su tutti gli 8 preset.
+
+Ha misurato il rapporto **anche sulla foto della barra**: `wallOverWater` 0,406 nostro contro ≈0,40 su `bar-cliff-face.jpg`. Colore della sabbia portato sui numeri della foto: asciutta (242,239,229) contro (243,236,222), banda bagnata (209,202,179) contro (200,185,165).
+
+Anello bianco: quattro meccanismi trovati e rimossi, il principale era il notch stesso — un recesso di 6,5 m a 7 m sopra l'acqua lasciava una cornice illuminata di 9 m a 20° su calcare pallido attorno a ogni metro bagnato di roccia.
+
+Riflesso: il jitter del round 3 valeva **0,71 px** su un target da 1024, 130-170× troppo poco, quindi ogni frammento campionava a punto una parete ombreggiata. Corretto a 117 px, con differenza misurata 2,15× a luminanza media invariata.
+
+**Verdetto critico mondo** — `bar_wins`, da 6 fail a 3. Passano ora chiusura, roccia-in-acqua sul lato nord, promontorio sud, colore della spiaggia, bocca, assenza di cupole, assenza di piani piatti, e il movimento della risacca.
+
+Sintomo: il rim scende in una **sella bassa dietro la sabbia**, la parete sopra la spiaggia sta a sette decimi della lunghezza della spiaggia e il cielo si apre a V sulla mezzaluna, mentre le foto mostrano una faccia continua che esce dall'alto del fotogramma senza rim visibile.
+
+Fail residui: sella del rim, **tono dell'apron invertito** (più pallido delle pareti invece che più scuro), e un **collare chiaro di bassofondo che abbraccia ogni base di falesia**, comprese le punte dei promontori verso il mare.
+
+**Verifica del lead** — confermati tutti tre sull'artefatto.
+
+**Errori miei corretti in `CONVENTIONS.md`** — la direzione delle ombre: con sole SSE le ombre cadono a NNW, quindi il cuneo d'ombra sulla parte *meridionale* della spiaggia era geometricamente impossibile, come «concavo in sezione» contraddiceva la sporgenza. Trovati dal builder, fuori dal suo gap.
+
 ## Stato
 
 Pilota chiuso a due round su tre. Il terzo girerebbe sullo stesso protocollo e non testa niente di nuovo. Le conclusioni stanno in `PROTOCOL-v2.md` e in `CONVENTIONS-delta.md`.
