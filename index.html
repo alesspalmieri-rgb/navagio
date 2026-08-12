@@ -412,14 +412,18 @@ function rimHeight(x, z){
      noise has amplitude, and the profile stops having a minimum. */
   r += 30 * THREE.MathUtils.smoothstep(z, 40, 150)
           * (1 - 0.52 * THREE.MathUtils.smoothstep(Math.abs(x + 14), 26, 118));
-  // Only the two headland tips fall away, and they fall away steeply: at a 105 m wide
-  // taper the southern tip rounded over into exactly the convex nose the bar counts as
-  // an automatic failure. A 68 m Gaussian drops the rim at about 45 deg over the last
-  // stations, which reads as a ridge ending in a cliff.
+  /* Only the two headland tips fall away. Round 5 spread the southern fall over a 58 m
+     Gaussian at exponent 2.2, which starts taking height 100 m back from the tip: 27 m of
+     the arm's 188 m carried full height and the remaining 160 m sagged continuously, so from
+     the mouth the arm read as one convex lump — the "short rounded stub" the critic named,
+     and the same convex-nose failure the bar lists, arrived at from the other direction.
+     A 27 m Gaussian at exponent 3 holds the crest inside 2 m of full height out to 40 m from
+     the tip and then drops 46 m over the last 30 m, which is 57 degrees: a ridge that ends in
+     a cliff. The arm's apparent length is then its built length instead of a third of it. */
   const tipS = Math.hypot(x + 116, (z + 214) * 0.90);
   const tipN = Math.hypot(x - 108, (z + 120) * 0.90);
-  r -= 54 * Math.exp(-Math.pow(tipS / 58, 2.2));
-  r -= 46 * Math.exp(-Math.pow(tipN / 52, 2.2));
+  r -= 50 * Math.exp(-Math.pow(tipS / 27, 3.0));
+  r -= 44 * Math.exp(-Math.pow(tipN / 26, 3.0));
   // the coast either side settles onto a lower plateau
   const far = THREE.MathUtils.clamp((Math.hypot(x, (z - 40) * 0.8) - 250) / 430, 0, 1);
   return r * (1 - far) + (160 + 14 * sm(x * 0.0032 + 1.7)) * far;
@@ -442,7 +446,7 @@ function runAt(x, z){
 }
 // Vegetated apron of collapsed material. It exists only where the foot of the rock
 // stands on dry sand, which by construction is the back of the crescent and nowhere
-// else, and it is flatter than the wall above it: 34 deg, the angle of repose.
+// else, and it is flatter than the wall above it: 25 deg, see TAL_COT.
 function talusAt(x, z){
   // Two gates. shoreY kills the apron wherever the foot stands in water, which is
   // exact. The z gate is what makes it grow gradually: keyed to shoreY alone the apron
@@ -452,10 +456,10 @@ function talusAt(x, z){
   // apron still stood at full height where the crescent closes on the waterline, and
   // the loft's quads there twisted into a fan of pale shards at both corners of the
   // beach. The apron now closes 10-20 m before the sand does.
-  /* 52 m of run, not 26. This is where the 60-120 m CONVENTIONS pins between the back of the
-     beach and the rim now comes from: the apron at 34 degrees plus the wall's own 20 m basal
+  /* 56 m of run, not 26. This is where the 60-120 m CONVENTIONS pins between the back of the
+     beach and the rim now comes from: the apron at 25 degrees plus the wall's own 20.4 m basal
      recess, and the wall above it stays near-vertical instead of being turned into a ramp to
-     make the number. The apron reaches 35 m of height at its widest, and in
+     make the number. The apron reaches 26.1 m of height at its widest, and in
      bar-composition-overlook.jpg the vegetated band at the back of the sand is a band of
      that order, not a fillet. */
   /* Fourth revision of the wet gate, and it is the amplitude that forced it. shoreY reaches
@@ -464,7 +468,7 @@ function talusAt(x, z){
      run, a staircase of lit green wedges at 52 m. Keyed on the beach's own cross-shore
      depth instead, the gate opens over 27 m of beach depth, which is four to five stations,
      and the same two remaining gates then close it before the sand does. */
-  return 52 * THREE.MathUtils.smoothstep(z, 120, 172)
+  return 56 * THREE.MathUtils.smoothstep(z, 120, 172)
             * THREE.MathUtils.smoothstep(z - waterlineZ(x), 3, 30)
             // 58-114 rather than 84-104: over 20 m of |x| the apron's top edge climbed 5.5 m
             // per station and its silhouette against the wall read as a staircase. Over 56 m
@@ -482,9 +486,23 @@ function talusAt(x, z){
    deepest at the lowest row above the water, so the profile only ever leans out
    as it rises and no upward-facing band wider than 2.6 m exists. Caves keep a
    deep bite, because a cave mouth is a hole and its floor is in the dark. */
+/* Round 5 cut the general bite to 1.6 m, and 1.6 m on a 200 m wall is not an undercut:
+   the round-5 critic read the north side as "meets water, no undercut/caves" where round 4
+   had read "undercut hinted". The bite is back to 5.5 m and the reason it can be is the
+   ladder below: NOTCH_B now runs over rows 0..6, the submerged rows included, and is
+   monotonically non-increasing from the waterline upward. So the deepest point of the
+   recess is *at* the waterline, its floor is the bed under water, and every face above
+   the water either is vertical or leans out. No upward-facing surface above water exists
+   at all, which is a stricter result than the 2.6 m at 53 degrees round 5 settled for.
+   The constraint is not negotiable on this wall and it is worth stating why: the wall's
+   outward normal is +X and the sun's horizontal bearing is (-0.64, +0.77), so the sun
+   sits over the cove and behind the wall. A ray from any point at the base toward the sun
+   travels away from the rock, so no overhang can ever shade an upward-facing surface here
+   and sunVisAt cannot help. Only geometry can, and the geometry is "put the floor under
+   the water". */
 function notchAt(x, z){
   const wet = 1 - THREE.MathUtils.smoothstep(shoreY(x, z), 0.15, 1.4);
-  return wet * 1.6;
+  return wet * 5.5;
 }
 /* Cave depth, separated from the general notch. Round 4 fixed the *general* bite — 1.6 m,
    deepest at the lowest row above the water — and left the cave bite at 9 m on the same
@@ -497,12 +515,23 @@ function notchAt(x, z){
    A cave mouth is a hole. The bite is now carried by the rows *at and below* the waterline
    as well, so the recess is bounded by faces at 50-71 degrees and the only upward-facing
    surface above water is the same 2.6 m at 53 degrees that every wet foot has. */
+/* Round 5's cave was 9 m deep with 24, 20 and 22 m Gaussians, so each mouth was a 48-56 m
+   wide scallop 9 m deep whose deepest point sat 3.4 m *above* the water: a gentle pull-back
+   of the whole wall, sampled at 6-8 m per station, and it read as no cave at all. A cave
+   mouth is a hole, so it has to be narrow against the wall it is cut into and deep against
+   its own width. 15 m deep on 13, 10 and 11 m Gaussians is a 26-30 m wide mouth cut 15 m
+   in, and the ladder below holds full depth from below the waterline to the waterline, so
+   the floor is submerged and the roof is the overhang. The loft is refined around the three
+   mouths in buildCliffs, otherwise a 26 m mouth is three stations wide. */
 function caveAt(x, z){
   const wet = 1 - THREE.MathUtils.smoothstep(shoreY(x, z), 0.15, 1.4);
-  const cave = Math.exp(-Math.pow((z - 44) / 24, 2)) + Math.exp(-Math.pow((z + 14) / 20, 2))
-             + Math.exp(-Math.pow((z + 80) / 22, 2));
-  return wet * 9.0 * Math.min(1, cave) * THREE.MathUtils.smoothstep(x, 72, 106);
+  const cave = Math.exp(-Math.pow((z - 44) / 13, 2)) + Math.exp(-Math.pow((z + 14) / 10, 2))
+             + Math.exp(-Math.pow((z + 80) / 11, 2));
+  return wet * 15.0 * Math.min(1, cave) * THREE.MathUtils.smoothstep(x, 72, 106);
 }
+// The three cave centres in world x/z, for the loft's station refinement and for the
+// measurement probe. Read off the base polyline at the three z the Gaussians above sit on.
+const CAVE_AT = [[121.4, 44], [129.0, -14], [121.7, -80]];
 
 // Base-zone row heights, absolute above the foot. A wave-cut notch is 3-8 m tall and
 // a scree apron 15-25 m whatever stands behind them, so this zone does not scale with
@@ -516,20 +545,45 @@ const LT = [0.17, 0.37, 0.67, 1.00];         // the same ladder as fractions of 
 // sunlit ledge. A wave-cut notch erodes hardest in the wave-action zone, so the
 // maximum belongs at the bottom, and then no row is ever further out than the row
 // below it.
-const NOTCH_B = [1.00, 0.66, 0.22, 0.03];
-/* The cave's own ladder, over rows 0..6 — the submerged rows included, which is the point.
-   Full depth is held from the waterline to 7 m above it and then leans back out, so the
-   recess is a hole with an overhanging roof and no lit floor. The two submerged entries put
-   the cave's floor under the water, where it belongs and where the water column hides it. */
-const CAVE_B = [0.30, 0.70, 1.00, 1.00, 0.95, 0.62, 0.20];
-const TAL_COT = 1.483;                       // cot(34 deg): apron run per metre of rise
+/* Now over rows 0..6, the two submerged rows included, and non-increasing from row 2 (the
+   waterline) upward. The profile at a wet foot, with a 5.5 m bite: y = -16 at 2.9 m in,
+   y = -4 at 3.7, y = 0 at 4.5, y = 3.4 at 3.96, y = 7 at 2.20, y = 12.5 at 0.77, y = 20 at
+   0.11, y = 24 at 0. Face inclinations above the water are 81, 64, 75 and 85 degrees and
+   every one of them leans out; the widest upward-facing surface above water is zero metres,
+   against 2.6 m at 53 degrees in round 5 and 9-11 m at 17-20 degrees in rounds 3 and 4. */
+const NOTCH_B = [1.00, 1.00, 1.00, 0.72, 0.40, 0.14, 0.02];
+/* The cave's own ladder on the same seven rows. Full depth from below the waterline to the
+   waterline, then out: at 15 m the recess is 19.5 m in at y = 0, 15.7 at 3.4, 8.8 at 7,
+   3.0 at 12.5 and 0.4 at 20, so the mouth is a hole whose floor is submerged and whose
+   roof overhangs it by 19.5 m over 24 m of rise. */
+const CAVE_B = [1.00, 1.00, 1.00, 0.78, 0.44, 0.15, 0.02];
+/* cot(25 deg), not cot(34 deg). Bar characteristic 6 asks for an apron "flatter and darker
+   than the walls" and the round-5 critic read it as too steep. 34 degrees is the dry angle
+   of repose of loose scree, which is what a fresh talus cone stands at; the band at the back
+   of the sand in bar-composition-overlook.jpg is an old colonised fan that has spread and
+   flattened, and it reads at roughly a quarter of the way from horizontal. At 25 degrees the
+   same 56 m of run stands 26.1 m tall instead of 37.8, so the apron is a broad flat shelf
+   against a 205 m wall rather than a ramp. The footprint CONVENTIONS pins at 60-120 m from
+   the back of the beach is unchanged: it is the apron's run plus the wall's basal recess,
+   56 + 20.4 = 76.4 m, and the angle does not enter it. */
+const TAL_COT = 2.145;                       // cot(25 deg): apron run per metre of rise
 // The wall proper: height fraction of (rim - WALL_Y), inward offset fraction of the
 // run. The last two rows are the cliff-top shelf and its fall away inland.
 // Nineteen rows to the rim, not ten: at ten the flat-shaded bands were 18 m tall and
 // the wall read as a stack of plates. Halving the spacing halves the inclination step
 // between neighbouring bands, which is what the plate reading was made of.
+/* Twenty-three entries, not twenty-one, and the two new ones are both on the plateau behind
+   the rim. Round 5 crossed the whole cliff-top bench in two quads at 1.600 and 2.800 of the
+   run — 48 m and 84 m inland, so one quad 36 m long — and sampled hillsAt, whose shortest
+   wavelength is 26 m, at 36 m intervals. The result is the defect the critic reads as "flat
+   blank plateau planes ... in overhead and off the right flank in mouth": two enormous
+   smooth folded sheets, because linear interpolation across 36 m of undersampled noise is a
+   plane. Four quads at 0.72, 1.30, 2.00 and 2.80 cover the same footprint at 20-27 m per
+   quad, which resolves the field the shadow march has been reading all along. RIM_ROW is
+   unchanged at 7 + 18, so the rim edge and every clause that counts it are untouched. */
 const WA = [0.000, 0.040, 0.080, 0.135, 0.190, 0.255, 0.325, 0.395, 0.470, 0.540,
-            0.610, 0.675, 0.740, 0.798, 0.855, 0.898, 0.940, 0.980, 1.000, 0.995, 0.905];
+            0.610, 0.675, 0.740, 0.798, 0.855, 0.898, 0.940, 0.980, 1.000, 0.997, 0.975,
+            0.940, 0.905];
 /* The wall's inward offset, as a fraction of the run. CONVENTIONS pins the section as
    "vertical to overhanging above a basal recess".
 
@@ -546,8 +600,9 @@ const WA = [0.000, 0.040, 0.080, 0.135, 0.190, 0.255, 0.325, 0.395, 0.470, 0.540
    86 degrees. On the flanks, at a 26 m run, the same ladder is a near-vertical face with a
    15.6 m recess and a 4.7 m rim offset. */
 const WB = [0.000, 0.230, 0.430, 0.540, 0.600, 0.585, 0.560, 0.525, 0.480, 0.430,
-            0.380, 0.335, 0.295, 0.262, 0.235, 0.214, 0.198, 0.187, 0.180, 1.600, 2.800];
-const ROWS = 7 + WA.length;                  // 28
+            0.380, 0.335, 0.295, 0.262, 0.235, 0.214, 0.198, 0.187, 0.180, 0.720, 1.300,
+            2.000, 2.800];
+const ROWS = 7 + WA.length;                  // 30
 const RIM_ROW = 7 + 18;                      // the rim edge
 const rowY = new Float64Array(ROWS), rowD = new Float64Array(ROWS);
 
@@ -561,27 +616,26 @@ function wallRows(x, z, hs){
   // at each end of the beach crescent printed a staircase of sawteeth.
   const wet = 1 - THREE.MathUtils.smoothstep(y0, 0.15, 1.20);
   const mixw = (dry, wt) => dry + (wt - dry) * wet;
-  const talH = Tw / TAL_COT;                 // apron height at 34 deg, 0 where wet
+  const talH = Tw / TAL_COT;                 // apron height at 25 deg, 0 where wet
   // the wall's own foot line rides on top of the apron, so it undulates with it
   const wy = Math.max(24.0, talH + 7.0);
-  /* Base zone. Where the foot stands in water the submerged rows still flare a little
-     seaward of the base line, but only 1.0-2.6 m and only below the waterline, where
-     the water column hides them. Round 3 flared them 2.2-3.4 m to cover the pebble
-     tips that the bathymetry's land clamp used to bleed into the sea texels; that
-     bleed is now removed at its source in bedSmooth, so the flare no longer has to
-     carry it and the profile above the water can go straight into its notch. The
-     visible consequence is the one the critic asked for: from y = 0 the rock only
-     leans outward as it rises, and the widest upward-facing surface anywhere on a wet
-     foot is the 2.6 m between rowD[2] and rowD[3], at 52 degrees.
+  /* Base zone. The -2.6, -1.8 and -1.0 are the residue of round 3's seaward flare, which
+     covered the pebble tips the bathymetry's land clamp used to bleed into the sea texels;
+     that bleed is removed at its source in bedSmooth, so the three numbers now only offset
+     the notch and the cave and the whole base zone stands *inland* of the base line on a wet
+     foot. That is what an undercut is, and it is why the seafloor's strip inland of the foot
+     line had to become the notch's floor rather than a 0.5 m shelf: see buildSeaFloor.
+     From y = 0 the rock only leans outward as it rises and no upward-facing surface above
+     water exists.
      Where the foot stands on sand the skirt rows tuck inland and stay buried, so the
      beach surface cannot z-fight against them. */
-  rowY[0] = mixw(y0 - 2.4, -16.0);  rowD[0] = mixw(2.0, -2.6 + CAVE_B[0] * Cw);
-  rowY[1] = mixw(y0 - 0.8,  -4.0);  rowD[1] = mixw(0.7, -1.8 + CAVE_B[1] * Cw);
-  rowY[2] = y0;                     rowD[2] = mixw(0.0, -1.0 + CAVE_B[2] * Cw);
+  rowY[0] = mixw(y0 - 2.4, -16.0);  rowD[0] = mixw(2.0, -2.6 + NOTCH_B[0] * Nw + CAVE_B[0] * Cw);
+  rowY[1] = mixw(y0 - 0.8,  -4.0);  rowD[1] = mixw(0.7, -1.8 + NOTCH_B[1] * Nw + CAVE_B[1] * Cw);
+  rowY[2] = y0;                     rowD[2] = mixw(0.0, -1.0 + NOTCH_B[2] * Nw + CAVE_B[2] * Cw);
   for (let k = 0; k < 4; k++){
     rowY[3 + k] = y0 + mixw(Math.max(LY[k] * 0.45, talH * LT[k]), LY[k]);
-    rowD[3 + k] = mixw(Math.max(NOTCH_B[k] * Nw, Tw * LT[k]),
-                       NOTCH_B[k] * Nw + CAVE_B[3 + k] * Cw);
+    rowD[3 + k] = mixw(Math.max(NOTCH_B[3 + k] * Nw, Tw * LT[k]),
+                       NOTCH_B[3 + k] * Nw + CAVE_B[3 + k] * Cw);
   }
   // Vertical warp of the wall's ladder, +-5.5 % of its height along the base line.
   // Without it the height at which the face stops leaning back and starts leaning out
@@ -599,10 +653,14 @@ function wallRows(x, z, hs){
    over a 115 m wide bench, which from above is still a smooth concentric terrace.
    Three wavelengths at 240 m, 77 m and 26 m and +-13 m of amplitude turn it into
    hills, which is what the plateau is in both photographs. */
+/* Mid and short amplitudes raised from 17 and 7 to 26 and 13. With two plateau quads the
+   extra relief would only have made two smoother sheets; with four it is what turns them
+   into hills, and +-39 m over a 60-95 m bench is the relief both photographs show behind
+   the rim. cliffTop reads the same field, so the shadow march and the mesh stay in step. */
 function hillsAt(x, z){
   return 40 * (fbm(x * 0.0042 + 3.3, z * 0.0042 - 1.1) - 0.5)
-       + 17 * (fbm(x * 0.0130 - 6.0, z * 0.0130 + 8.0) - 0.5)
-       +  7 * (fbm(x * 0.0385 + 1.7, z * 0.0385 - 4.2) - 0.5);
+       + 26 * (fbm(x * 0.0130 - 6.0, z * 0.0130 + 8.0) - 0.5)
+       + 13 * (fbm(x * 0.0385 + 1.7, z * 0.0385 - 4.2) - 0.5);
 }
 // Monotone hull of the section, for the sun and sky marches. An overhanging face is
 // not a height field; the hull is the silhouette the sun actually sees, and taking
@@ -865,7 +923,16 @@ float crescentBand(vec2 p){
 }
 
 // ---- shore run-up. one authority, used by the water and by the shingle ----
-float shorePhase(float x, float t){ return t * 0.8378 + 0.0071 * x + 0.85 * sin(0.0208 * x + 0.7); }
+/* Alongshore phase gradient tripled, from 0.0071 to 0.0224 rad/m. This is the capture clause
+   made reachable rather than a taste change: CONVENTIONS says a phenomenon that occupies under
+   5 % of its own cycle will be sampled as absent, and at 0.0071 the whole 210 m crescent
+   spanned 1.5 rad of phase, so the beach breaks and drains almost in unison and a frame drawn
+   at the wrong instant carries no lace anywhere. At 0.0224 the crescent spans 4.7 rad plus the
+   1.7 rad the sine term adds, so at every instant part of the beach is running up while
+   another part is draining: two or three lace segments and two or three backwash sheets exist
+   in every frame, forming and breaking at different places. Same swash, sampled at a phase
+   that varies along the shore, which is also what an obliquely arriving swell does. */
+float shorePhase(float x, float t){ return t * 0.8378 + 0.0224 * x + 0.85 * sin(0.0208 * x + 0.7); }
 float runupShape(float th){ float s = sin(th + 0.55 * sin(th)); return pow(0.5 + 0.5 * s, 2.3); }
 float runupShapeD(float th){
   float w = th + 0.55 * sin(th);
@@ -1003,7 +1070,14 @@ const RIM_PTS = [];
        staircase. 3.2 m there halves the twist per quad for about 900 extra triangles. */
     const cz = (a[1] + b[1]) * 0.5, cx = (a[0] + b[0]) * 0.5;
     const corner = Math.min(Math.hypot(cx + 108, cz - 132), Math.hypot(cx - 74, cz - 143));
-    const fine = 1 - 0.62 * Math.exp(-Math.pow(corner / 62, 2));
+    /* And refined again at the three cave mouths. The station step on the northern wall is
+       6.5-8.2 m and a mouth is 26-30 m across, so at the coarse step a mouth is three or
+       four stations wide and its 15 m bite interpolates into a scallop. Halved there, the
+       mouth carries seven to nine stations and its jambs stand up as jambs. */
+    let cave = 1e9;
+    for (const c of CAVE_AT) cave = Math.min(cave, Math.hypot(cx - c[0], cz - c[1]));
+    const fine = (1 - 0.62 * Math.exp(-Math.pow(corner / 62, 2)))
+               * (1 - 0.52 * Math.exp(-Math.pow(cave / 30, 2)));
     const step = Math.max(5.5 * fine, 0.055 * mid * fine);
     const n = Math.max(1, Math.ceil(len / step));
     for (let k = 0; k < n; k++) st.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
@@ -1100,6 +1174,10 @@ const RIM_PTS = [];
   // (205, 200, 190), a linear luminance ratio of 0.25, and the albedo below is set to
   // that ratio rather than to a taste.
   const SCRUB = new THREE.Color(0.206, 0.244, 0.126);
+  /* The rim cap's own albedo, set by inverting the tone curve for a sunlit up-facing surface
+     rather than by choosing a colour: see the veg block below. SCRUB is kept as the value
+     the cap used to carry, so the two can be compared. */
+  const CAP = new THREE.Color(0.134, 0.181, 0.022);
   // Blue is cut harder than the ratio alone needs. A shaded surface in this cove is lit by
   // uSkyIrr (0.46, 0.62, 0.95) and a hemisphere light, so with MAQUIS at blue 0.062 the
   // measured apron came out sRGB (87, 99, 97) — grey-teal, where the photograph's apron is
@@ -1110,12 +1188,21 @@ const RIM_PTS = [];
   // (0.098, 0.130, 0.062) the measured frame gave an apron/wall luminance of 0.597 against
   // the photograph's 0.50, so the albedo is scaled to land the *rendered* ratio on the
   // photograph rather than the albedo ratio on an estimate.
-  const MAQUIS = new THREE.Color(0.068, 0.092, 0.012);
+  /* Scaled 0.90 from round 5's (0.068, 0.092, 0.012) and the scale is paying for the apron's
+     new angle, not a preference. Flattening the apron from 34 to 25 degrees raises its
+     normal's y from 0.829 to 0.906, which buys it 4 % more hemisphere light and costs it some
+     of the downward-weighted bounce, and the measured apron/wall luminance went from 0.515 to
+     0.547 on `back-wall`. The photograph's ratio is 0.50 and it is the thing being matched,
+     so the albedo absorbs the change. */
+  const MAQUIS = new THREE.Color(0.061, 0.083, 0.011);
   let o = 0, maxRim = 0, maxTerr = 0, sunMin = 1, sunApron = 0, sunApronN = 0;
   for (let i = 0; i < M; i++){
     const sx = st[i][0], sz = st[i][1], nx = nrm[i][0], nz = nrm[i][1];
     wallRows(sx, sz, hsc[i]);
     const Tw = talusAt(sx, sz) * hsc[i], Cw = caveAt(sx, sz) * hsc[i];
+    // same blend wallRows uses, so the recess occlusion below only ever fires where the
+    // foot of the rock stands in water and the base zone is actually a notch
+    const wetFoot = 1 - THREE.MathUtils.smoothstep(shoreY(sx, sz), 0.15, 1.20);
     // Low-frequency modulation of the wall's set-back along the base line: bays and
     // buttresses at 40-90 m, which is what makes a 200 m wall read as concave in plan
     // from inside instead of as one swept surface.
@@ -1167,9 +1254,13 @@ const RIM_PTS = [];
       // right down to a wet band 2-4 m tall. What is genuinely dark is the inside of
       // the notch and the cave mouths, so that is where the occlusion is spent.
       let l = mot * (0.70 + 0.30 * THREE.MathUtils.smoothstep(y - rowY[2], 4.0, 95.0));
-      // the inside of a cave mouth is a hole and sees almost no sky, so that is where the
-      // occlusion is spent; the 1.6 m general notch is too shallow to darken anything
-      if (k <= 6 && Cw > 1.0) l *= 1 - 0.52 * Math.min(1, Cw / 9);
+      /* Sky occlusion inside the basal recess, driven by the row's own set-back rather than
+         by the cave flag. A point set back under an overhanging roof sees a slot of sky and
+         the deeper it is the narrower the slot, so the general 4.5 m undercut darkens too
+         and the 19.5 m cave mouth goes to 0.42 of its unoccluded value. Gated on the wet
+         foot: on a dry foot rowD carries the talus apron's 56 m of run instead, and the
+         apron's tone is set by MAQUIS against a measured ratio that this term must not move. */
+      if (k <= 6) l *= 1 - 0.58 * wetFoot * THREE.MathUtils.smoothstep(rowD[k], 0.5, 17.0);
       // Wetted zone. Round 3 stepped this at y < 3.2 with a flat 0.74, which printed a
       // hard line and left the 2.6 m ramp at the foot reading as bright rock. Smoothed
       // over 0-4 m and taken to 0.66, which is the 2-4 m dark band both photographs
@@ -1188,7 +1279,27 @@ const RIM_PTS = [];
       if (k >= 3 && k <= 6 && Tw > 5.0){
         veg = 0.86 + 0.11 * fbm(x * 0.055 + 3.0, z * 0.055 + 9.0);
         vcol = MAQUIS;
-      } else if (k >= RIM_ROW) veg = 0.26 + 0.44 * fbm(x * 0.031 + 7.0, z * 0.031 - 4.0);
+      } else if (k >= RIM_ROW - 2){
+        /* The scrub cap, and the reason round 5 rendered a bare white rim line while this
+           branch already existed. Coverage was 0.26-0.70 of SCRUB, whose albedo is
+           (0.206, 0.244, 0.126); a cliff-top faces up, takes N.L = 0.91 of an unoccluded
+           66 degree sun and lands on a pre-exposure radiance near 1.2, which is deep in the
+           ACES shoulder. Measured through the tone curve that cap renders at sRGB (189, 189,
+           181) — white. The albedo has to be set by inverting the curve, not by picking a
+           colour that looks like scrub: at (0.134, 0.181, 0.065) and 0.94 coverage the same
+           surface lands near (110, 125, 80), which is the olive the rim carries in
+           bar-cliff-face.jpg, and the floor of 0.46 keeps the palest patch off white.
+           Coarse and broken on purpose - two octaves through a threshold, so the cap reads
+           as patches of maquis on pale rock at massing resolution. Detailed vegetation is
+           out of scope; a tone is not.
+           Rows RIM_ROW-2 upward, which is exactly the span aRim already declares as "the
+           rim edge and its scrub cap", so the cap now fringes the skyline instead of
+           starting behind it. */
+        const c = 0.62 * fbm(x * 0.0135 + 7.0, z * 0.0135 - 4.0)
+                + 0.38 * fbm(x * 0.0440 - 2.0, z * 0.0440 + 5.0);
+        veg = 0.46 + 0.48 * THREE.MathUtils.smoothstep(c, 0.32, 0.70);
+        vcol = CAP;
+      }
       if (veg > 0) base.lerp(vcol, Math.min(veg, 0.97));
       col[o] = base.r; col[o + 1] = base.g; col[o + 2] = base.b;
       o += 3;
@@ -1360,7 +1471,16 @@ const seaFloorMat = new THREE.ShaderMaterial({
         // curve for free. 1.05 m of berm is 7 m from the waterline and 2.55 m is 20 m,
         // which puts a solid damp band across the seaward tenth of the beach and fades
         // it out over the next fifth - the proportion the overlook photograph shows.
-        float damp = 1.0 - smoothstep(1.05, 2.55, vW.y);
+        /* The band's landward edge is the last high swash line, so it is a crisp wandering
+           line and not a contour. Round 5 faded it over 1.05-2.55 m of berm, which is 7.3 m
+           to 19.4 m of cross-shore distance: measured on the round-5 capture that is a 40 px
+           ramp across a 78 px beach, from (237,234,222) to (209,202,179), and a smooth 12 m
+           ramp reads as shading whatever its end values are. The edge now sits at 2.05-2.30 m
+           of berm, 12.9 to 14.6 m out, with +-1.4 m of wander on it: a band over the seaward
+           quarter of the beach ending in a scalloped line 1.7 m wide, which is the proportion
+           and the character bar-composition-overlook.jpg shows. */
+        float wander = 0.44 * (fbm3(p * 0.16 + 31.0) - 0.5);
+        float damp = 1.0 - smoothstep(2.05, 2.30, vW.y + wander);
         alb *= uSandTint;
         /* 0.34, not the 0.56 round 3 used and not the ~0.55 that wet sand's albedo
            actually falls to. Both of those are invisible here: the dry berm sits at a
@@ -1369,7 +1489,15 @@ const seaFloorMat = new THREE.ShaderMaterial({
            36 % darker than its dry sand in linear output, and reproducing that through
            this tone curve needs a factor of about 0.27-0.34 on radiance. The number is
            set by the tone curve, and it is declared here rather than hidden. */
-        alb *= mix(1.0, 0.34, clamp(max(wet, damp * 0.88), 0.0, 1.0));
+        /* Per channel now, not a scalar. The photograph's wet sand is browner as well as
+           darker: on bar-composition-overlook.jpg the step across the swash line is
+           (253,242,230) to (213,207,199) and the figure round 4 read further along the same
+           beach is (200,185,165). Round 5's uniform 0.34 at 0.88 coverage rendered
+           (209,202,179) — the right luminance and not enough of the warm skew, so the band
+           had almost no separation from the pale sky-lit swash sheet in front of it. The
+           three numbers are set by inverting this tone curve at (200,185,165) and coverage
+           now reaches 1.0 rather than 0.88. */
+        alb *= mix(vec3(1.0), vec3(0.375, 0.330, 0.340), clamp(max(wet, damp), 0.0, 1.0));
         alb = mix(alb, alb * vec3(0.86, 0.88, 0.92), fresh * 0.5);
         float lace = fresh * smoothstep(0.35, 0.75, fbm3(p * 2.6 + vec2(0.0, uTime * 0.6)));
         alb = mix(alb, vec3(0.90, 0.93, 0.95), lace * 0.55);
@@ -1443,7 +1571,18 @@ let floorMesh = null;
       const sea = inSea(x, z);
       const cres = inCrescent(x, z);
       const dw = wallDist(x, z);
-      let y = dw < 3.5 ? shoreY(x, z) - 0.5 : -8;
+      /* Two different things share this strip inland of the foot line, and round 5 gave
+         them one value. Inside the crescent it is sand continuing under the rock at the
+         sand's own height, which is what closes the seam against the cliff's buried skirt
+         rows. Outside it, it is the floor of the wave-cut notch: the rock above it now
+         stands 4.5 m inland at the waterline and up to 19.5 m at a cave mouth, so this
+         floor is exposed instead of buried, and a notch floor 0.5 m under the surface is a
+         pale shallow band hugging every cliff base — the collar, by the letter of the
+         convention. It drops at 7 m per metre instead, so it is past COLLAR_DEEP within
+         0.8 m of the foot line and the water column renders the rest of it near-black,
+         which is what the inside of an undercut looks like. */
+      let y = cres ? (dw < 3.5 ? shoreY(x, z) - 0.5 : -8)
+                   : Math.max(-8, -0.6 - 7.0 * dw);
       if (sea){
         y = bedAt(x, z);
         /* bedAt is a bilinear read of the 512^2 field, whose land texels carry the
@@ -1639,7 +1778,10 @@ const waterMat = new THREE.ShaderMaterial({
     uFogD: { value: 0.00019 }, uPixScale: { value: 0.001 }, uBounce: { value: BOUNCE },
     // reflection-target uv per radian of ray tilt, x and y. Set from the camera's
     // fov and aspect in updatePixScale, alongside uPixScale.
-    uReflJit: { value: new THREE.Vector2(0.40, 0.69) }
+    uReflJit: { value: new THREE.Vector2(0.40, 0.69) },
+    // 0 in every rendered frame. __navFoam raises it for one off-screen pass so the swash
+    // band's coverage is a counted number rather than a builder's impression of a frame.
+    uDebug: { value: 0 }
   },
   vertexShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
     varying vec3 vW;
@@ -1660,7 +1802,7 @@ const waterMat = new THREE.ShaderMaterial({
     varying vec4 vRefl;
     uniform vec3 uSunDir, uSunIrr, uSkyIrr, uSunCol, uExt, uScat, uHaze, uBounce, uBack;
     uniform vec3 uSkyZen, uSkyHor;
-    uniform float uFogD, uPixScale;
+    uniform float uFogD, uPixScale, uDebug;
     uniform vec2 uReflJit;
     uniform sampler2D uRefl;
 
@@ -1828,6 +1970,15 @@ const waterMat = new THREE.ShaderMaterial({
       // from any downward view, which is the number the photographs support; the
       // reflection pass stays because the grazing shore film still needs it.
       float F = 0.020 + 0.980 * pow(1.0 - ndv, 5.0);
+      /* Damped where the water is only centimetres deep over a bright shingle bank. Two
+         reasons, both physical: the upwelling radiance out of 5 cm of water over 0.7-albedo
+         shingle is very large, and the swash sheet is bubbled, sand-laden and pitted, so a
+         grazing view does not get a clean sky mirror out of it. Round 5's shore frames put a
+         pale blue sheen strip at the water's edge, measured at (176-200, 192-212, 196-215)
+         against damp sand at (209,202,179) — brighter in blue than the sand behind it, which
+         is what the critic read as a wet band paler than the dry sand. That strip is the sky
+         at F = 0.98, and at 0.34 of Fresnel the bank underneath it decides its colour. */
+      F *= mix(0.34, 1.0, smoothstep(0.03, 1.10, wd));
 
       /* Where the reflection is sampled, and the one number that decides whether a
          200 m wall resolves as a mirror in this water.
@@ -1924,10 +2075,22 @@ const waterMat = new THREE.ShaderMaterial({
       vec2 fp2 = p * 0.42 + vec2(uTime * 0.11, -uTime * 0.16);
       float mot  = 0.6 * gnoise(fp1) + 0.4 * gnoise(rot2(fp1, 0.31, 0.95) * 2.13);
       float mot2 = 0.6 * gnoise(fp2) + 0.4 * gnoise(rot2(fp2, -0.66, 0.75) * 2.07);
-      float lace  = smoothstep(0.55, 0.004, wd) * adv * smoothstep(0.20, 0.60, mot) * 1.45;
-      float sheet = smoothstep(1.45, 0.02, wd) * rec * smoothstep(0.18, 0.56, mot * 0.6 + mot2 * 0.4) * 1.10;
-      float band  = smoothstep(2.30, 0.10, wd) * (0.10 + 0.90 * rec) * smoothstep(0.28, 0.66, mot2) * 0.80;
+      /* Three widenings, all of them for the same reason as the phase gradient above: the
+         measured peak coverage of this band has been small and brief in every round, and a
+         critic sampling three frames three seconds apart scores that as absent. The lace's
+         depth gate goes from 0.55 m to 0.95 m of water, which is 1.9 m of cross-shore
+         distance to about 3.3 m on a bank that reaches 0.55 m at 1.9 m out; the bubble band's
+         floor goes from 0.10 to 0.34, so the band survives the advancing half of the cycle
+         instead of only the draining half; and both noise gates open about 0.06 earlier. */
+      float lace  = smoothstep(0.95, 0.004, wd) * adv * smoothstep(0.14, 0.52, mot) * 1.45;
+      float sheet = smoothstep(1.45, 0.02, wd) * rec * smoothstep(0.14, 0.52, mot * 0.6 + mot2 * 0.4) * 1.10;
+      float band  = smoothstep(2.30, 0.10, wd) * (0.34 + 0.66 * rec) * smoothstep(0.22, 0.60, mot2) * 0.80;
       float foam = clamp(lace + sheet + band, 0.0, 1.0) * smoothstep(9.0, 1.2, depthS) * crescentBand(p);
+      /* Foam coverage, written raw so it can be counted instead of judged. __navFoam sets
+         uDebug and reads this back: R is the foam fraction at this fragment, G the water
+         thickness and B the crescent gate. Returned before the output chunks on purpose —
+         these are numbers, not radiance, and must not go through the tone curve. */
+      if (uDebug > 0.5){ gl_FragColor = vec4(foam, clamp(wd, 0.0, 1.0), crescentBand(p), 1.0); return; }
       // Foam is a high-albedo scatterer in full sun and open sky, so it has to sit
       // near the top of the exposure range; at round 1's level it read as grey.
       vec3 foamCol = vec3(0.95, 0.972, 0.980) * (uSunIrr * 0.42 * mix(0.50, 1.0, sunVis) + uSkyIrr * 0.70 * skyVis);
@@ -2128,6 +2291,18 @@ const idMats = (() => {
     fragmentShader: `varying float vB; varying float vY;
       void main(){ gl_FragColor = vec4((vY > 0.02 && vB > 0.5) ? ${idC(ID.BEACH)} : ${idC(ID.BED)}, 0.0, 0.0, 1.0); }`
   });
+  /* Berm height per pixel, so the beach's tone can be binned by the quantity the wet band is
+     keyed on instead of by screen row. R carries y/12 m, G the crescent flag, B marks the
+     floor at all — which is also how a pixel that is *not* beach gets told apart from one
+     that is, rather than assumed. Everything else in the frame is drawn black. */
+  const idBerm = new THREE.ShaderMaterial({
+    fog: false,
+    vertexShader: `attribute float aBeach; varying float vB; varying float vY;
+      void main(){ vB = aBeach; vY = position.y;
+        gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying float vB; varying float vY;
+      void main(){ gl_FragColor = vec4(clamp(vY / 12.0, 0.0, 1.0), vB, 1.0, 1.0); }`
+  });
   /* Collar mask for the bed. CONVENTIONS: rock enters deep water directly on the north
      side and at both tips, and no pale shelf may hug a cliff base outside the crescent.
      Rendered with the water surface hidden, so every pixel of bed that lies under the
@@ -2206,7 +2381,7 @@ const idMats = (() => {
     fragmentShader: `void main(){ gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); }`
   });
   return { sky: idSky, cliff: idCliff, floor: idFloor, water: idWater,
-           collar: idCollar, cls: idClass, black: idBlack };
+           collar: idCollar, cls: idClass, black: idBlack, berm: idBerm };
 })();
 
 const IDW = 320;
@@ -2262,12 +2437,28 @@ function idPass(p, t, fov, mode){
     skyDome.material = idMats.black; cliffMesh.material = idMats.cls;
     floorMesh.material = idMats.black;
     waterMeshes[0].visible = waterMeshes[1].visible = false;
+  } else if (mode === 'berm'){
+    skyDome.material = idMats.black; cliffMesh.material = idMats.black;
+    floorMesh.material = idMats.berm;
+    waterMeshes[0].visible = waterMeshes[1].visible = false;
   } else if (mode !== 'real'){
     skyDome.material = idMats.sky; cliffMesh.material = idMats.cliff;
     floorMesh.material = idMats.floor;
     waterMeshes[0].material = idMats.water; waterMeshes[1].material = idMats.water;
   }
 
+  /* The tone pass renders into a 320-wide target while uPixScale is set from the canvas, so
+     the pebble and ripple noise would be filtered for a frame 4.5 times taller than the one
+     being read back and single texels alias to white. Measured: the dry berm binned at
+     (254, 253, 246) with 691 pixels clipped, against (241, 238, 229) and none clipped on a
+     1440-wide capture of the same camera. Every mean taken off this target has to be a mean
+     of a correctly filtered image or it is not a measurement. */
+  const savePix = seaFloorMat.uniforms.uPixScale.value;
+  if (mode === 'real'){
+    const v = 2.0 * Math.tan(THREE.MathUtils.degToRad(fov) * 0.5) / idH;
+    seaFloorMat.uniforms.uPixScale.value = v;
+    waterMat.uniforms.uPixScale.value = v;
+  }
   renderer.getClearColor(_idClear);
   const saveAlpha = renderer.getClearAlpha();
   if (mode !== 'real') renderer.setClearColor(0x000000, 1);
@@ -2278,6 +2469,8 @@ function idPass(p, t, fov, mode){
                                   0, 0, IDW, idH, mode === 'real' ? toneBuf : idBuf);
   renderer.setRenderTarget(null);
   renderer.setClearColor(_idClear, saveAlpha);
+  seaFloorMat.uniforms.uPixScale.value = savePix;
+  waterMat.uniforms.uPixScale.value = savePix;
 
   skyDome.material = mS; cliffMesh.material = mC; floorMesh.material = mF;
   waterMeshes[0].material = mW0; waterMeshes[1].material = mW1;
@@ -2937,6 +3130,209 @@ window.__navCollar = function (name){
   const out = collarStats();
   renderer.info.reset();
   return out;
+};
+/* The collar as a width in metres rather than as a pixel count: at every 4 m of the base
+   polyline outside the crescent, march seaward from the foot line and report how far the bed
+   stays shallower than COLLAR_DEEP. This is the figure round 5 took from 239.5 m to 2.0 m,
+   and it is measured on the same expression the seafloor mesh is built from, near-wall clamp
+   included, so it counts what is built. */
+window.__navBand = function (deep){
+  const D = deep === undefined ? -COLLAR_DEEP : -Math.abs(deep);
+  let worst = 0, worstAt = null, sum = 0, n = 0;
+  for (let i = 0; i < WALL_PTS.length - 1; i++){
+    const a = WALL_PTS[i], b = WALL_PTS[i + 1];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const dx = (b[0] - a[0]) / L, dz = (b[1] - a[1]) / L;
+    for (let s = 0; s < L; s += 4){
+      const x0 = a[0] + dx * s, z0 = a[1] + dz * s;
+      if (Math.abs(x0) > 204 || z0 < -216 || z0 > 180) continue;
+      if (shoreY(x0, z0) > 0.10) continue;            // the crescent has sand, not a rock shore
+      let nx = -dz, nz = dx;
+      if (!inSea(x0 + nx * 2, z0 + nz * 2)){ nx = -nx; nz = -nz; }
+      if (!inSea(x0 + nx * 2, z0 + nz * 2)) continue;
+      let w = 0;
+      for (let t = 0.25; t <= 80; t += 0.25){
+        const x = x0 + nx * t, z = z0 + nz * t;
+        if (!inSea(x, z) || inCrescent(x, z)) break;
+        // Same authority the collar mask uses: shelfPresence, not aBeach. The crescent's own
+        // pale shelf reaches past the x-gate of inCrescent toward both corners, and counting
+        // it here reported an 80 m band at x = -121 that is the shelf and not a collar.
+        if (shelfPresence(x, z) > 0.5) break;
+        const dw = wallDist(x, z);
+        const y = dw < 3.5 ? Math.min(bedAt(x, z), bedSmooth(x, z)) : bedAt(x, z);
+        if (y < D) break;
+        w = t;
+      }
+      sum += w; n++;
+      if (w > worst){ worst = w; worstAt = [+x0.toFixed(1), +z0.toFixed(1)]; }
+    }
+  }
+  return { deepM: D, maxBandWidthM: +worst.toFixed(2), atXZ: worstAt,
+           meanBandWidthM: +(sum / Math.max(n, 1)).toFixed(2), stations: n };
+};
+/* The base-zone section at a station, as built: every row's height and inward offset, the
+   inclination of every face between them, and the widest upward-facing surface that stands
+   above the water. That last number is the constraint round 5 was defending when it removed
+   the caves, so it is reported at the cave mouths as well as on plain wall. */
+window.__navBase = function (pts){
+  const list = pts || [[121.4, 44], [129, -14], [121.7, -80], [126, 28], [129, -2],
+                       [-97, -147], [-112, -88], [-133, 20]];
+  return list.map(([x, z]) => {
+    wallRows(x, z, 1);
+    const rows = [], faces = [];
+    for (let k = 0; k < 9; k++) rows.push([+rowY[k].toFixed(2), +rowD[k].toFixed(2)]);
+    for (let k = 2; k < 8; k++){
+      const dy = rowY[k + 1] - rowY[k], dd = rowD[k + 1] - rowD[k];   // dd > 0: recedes inland
+      faces.push({ fromY: +rowY[k].toFixed(2), horizM: +dd.toFixed(2),
+                   incDeg: +(Math.atan2(dy, Math.abs(dd)) * 180 / Math.PI).toFixed(1),
+                   up: dd > 0.02 && rowY[k] >= -0.05 });
+    }
+    /* Two figures, because the base zone and the wall's own first step are different things
+       and round 5's note conflated them. `baseZone` covers rows 2..7, which is the notch and
+       the cave: that is the surface the sun reaches directly at the foot of a backlit wall and
+       the number the caves were removed to protect. `wallStep` is the row 7 to row 8 step,
+       6 m at about 47 degrees and 24-30 m above the water, which WB has carried since round 5
+       and which is not part of this gap. */
+    let upBase = 0, upWall = 0;
+    for (const f of faces){
+      if (!f.up) continue;
+      if (f.fromY < 22) upBase = Math.max(upBase, f.horizM);
+      else upWall = Math.max(upWall, f.horizM);
+    }
+    return { at: [x, z], notchM: +notchAt(x, z).toFixed(2), caveM: +caveAt(x, z).toFixed(2),
+             recessAtWaterlineM: +rowD[2].toFixed(2),
+             baseZoneUpFacingM: +upBase.toFixed(2), wallStepUpFacingM: +upWall.toFixed(2),
+             rows, faces };
+  });
+};
+/* The southern arm: its rim height against distance from the tip, and how much direct sun each
+   of its two faces takes. `direct` is max(N.L, 0) * aSun on the built triangles, which is
+   exactly the factor the material multiplies the sun by, so "the inner face is in shade" is a
+   number. Faces are split by the sign of the normal's x, which is what separates the face
+   turned into the cove from the one turned out to sea on this headland. */
+window.__navHeadland = function (){
+  const arm = RIM_PTS.filter(r => r.sx < -88 && r.sz < -18)
+    .map(r => ({ fromTipM: +Math.hypot(r.sx + 116, r.sz + 214).toFixed(1), rimY: r.y }))
+    .sort((a, b) => a.fromTipM - b.fromTipM);
+  const g = cliffMesh.geometry, P = g.attributes.position.array,
+        S = g.attributes.aSun.array, I = g.index.array;
+  const acc = { inner: { n: 0, ndl: 0, sun: 0, dir: 0, lit: 0 },
+                outer: { n: 0, ndl: 0, sun: 0, dir: 0, lit: 0 },
+                northWall: { n: 0, ndl: 0, sun: 0, dir: 0, lit: 0 } };
+  const ax = new THREE.Vector3(), bx = new THREE.Vector3(), cx2 = new THREE.Vector3(),
+        u = new THREE.Vector3(), v = new THREE.Vector3(), nn = new THREE.Vector3();
+  for (let t = 0; t < I.length; t += 3){
+    const i0 = I[t] * 3, i1 = I[t + 1] * 3, i2 = I[t + 2] * 3;
+    ax.fromArray(P, i0); bx.fromArray(P, i1); cx2.fromArray(P, i2);
+    const my = (ax.y + bx.y + cx2.y) / 3, mx = (ax.x + bx.x + cx2.x) / 3,
+          mz = (ax.z + bx.z + cx2.z) / 3;
+    if (my < 8) continue;
+    u.subVectors(bx, ax); v.subVectors(cx2, ax); nn.crossVectors(u, v);
+    if (nn.lengthSq() < 1e-9) continue;
+    nn.normalize();
+    // outward is whichever winding points away from the rock; use the sign that faces the sea
+    if (nn.dot(new THREE.Vector3(mx, 0, mz - 40).normalize()) > 0) nn.negate();
+    let key = null;
+    if (mx < -86 && mz < -18 && mz > -230) key = nn.x > 0 ? 'inner' : 'outer';
+    else if (mx > 94 && mz < 112 && mz > -132) key = 'northWall';
+    if (!key) continue;
+    const a = acc[key];
+    const ndl = Math.max(nn.dot(SUN_DIR), 0);
+    const sv = (S[I[t]] + S[I[t + 1]] + S[I[t + 2]]) / 3;
+    a.n++; a.ndl += ndl; a.sun += sv; a.dir += ndl * sv; if (ndl * sv > 0.15) a.lit++;
+  }
+  const f = a => a.n ? { tris: a.n, meanNdotL: +(a.ndl / a.n).toFixed(3),
+                         meanSunVis: +(a.sun / a.n).toFixed(3),
+                         meanDirect: +(a.dir / a.n).toFixed(3),
+                         fracLit: +(a.lit / a.n).toFixed(3) } : null;
+  const seaward = 178 - (-214);
+  return { armSeawardM: 188, planDepthFromCoastM: seaward,
+           tipRimY: arm.length ? arm[0].rimY : null,
+           rimAlongArm: arm.filter((_, i) => i % 2 === 0).map(r => [r.fromTipM, r.rimY]),
+           innerFace: f(acc.inner), outerFace: f(acc.outer), northWall: f(acc.northWall) };
+};
+/* Swash-band coverage, counted. Renders the framing with the water shader's debug output at a
+   set of times, so "the foam is present in this frame" is a fraction of the frame's crescent
+   water rather than an impression of a still. */
+window.__navFoam = function (name, times){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const ts = times || [0, 1.7, 3.4, 5.1, 6.8, 8.5, 10.2, 11.9];
+  const save = waterMat.uniforms.uTime.value;
+  const out = [];
+  for (const t of ts){
+    waterMat.uniforms.uTime.value = t;
+    /* Two passes at the same instant. The id pass says which pixels are water surface; the
+       debug pass says how much foam each of them carries. Gating on the debug pass's own
+       crescent channel alone counted the whole frame, because the rock and the sky are drawn
+       into that pass too. */
+    waterMat.uniforms.uDebug.value = 0;
+    idPass(pr.p, pr.t, pr.fov);
+    const ids = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 1;
+    idPass(pr.p, pr.t, pr.fov, 'real');
+    let cres = 0, foam = 0, strong = 0, peak = 0, sum = 0;
+    for (let i = 0; i < IDW * idH; i++){
+      if (ids[i * 4] !== ID.WATER) continue;
+      if (toneBuf[i * 4 + 2] < 26) continue;     // outside the crescent's swash gate
+      cres++;
+      const r = toneBuf[i * 4];
+      if (r > 26) foam++;
+      if (r > 128) strong++;
+      sum += r; if (r > peak) peak = r;
+    }
+    out.push({ t, crescentPx: cres, foamPx: foam, strongPx: strong,
+               coverage: cres ? +(foam / cres).toFixed(4) : 0,
+               strongCoverage: cres ? +(strong / cres).toFixed(4) : 0,
+               meanFoam: cres ? +(sum / cres / 255).toFixed(4) : 0, peakFoam: +(peak / 255).toFixed(3) });
+  }
+  waterMat.uniforms.uDebug.value = 0;
+  waterMat.uniforms.uTime.value = save;
+  renderer.info.reset();
+  const cov = out.map(o => o.coverage);
+  return { framing: name, frames: out,
+           minCoverage: Math.min(...cov), maxCoverage: Math.max(...cov),
+           framesWithFoam: cov.filter(c => c > 0.01).length + '/' + cov.length };
+};
+/* The beach's wet band as rendered, per screen row of the framing: mean sRGB of the pixels the
+   id pass calls BEACH, and of the pixels it calls WATER. Round 5's damp band was correct in
+   albedo and the question the gap asks - which of the two readings is true at this camera -
+   is answered by these two columns and nothing else. */
+window.__navBeachRows = function (name){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  idPass(pr.p, pr.t, pr.fov, 'real');
+  const tone = Uint8Array.from(toneBuf);
+  idPass(pr.p, pr.t, pr.fov, 'berm');
+  const berm = Uint8Array.from(idBuf);
+  idPass(pr.p, pr.t, pr.fov);
+  // 0.25 m bins of berm height, and the cross-shore distance each bin sits at, from the same
+  // profile shoreY is: y = 2.35 (s/15)^1.12 up to 15 m and 0.045 m per metre beyond it.
+  const sOf = y => y <= 2.35 ? 15 * Math.pow(y / 2.35, 1 / 1.12) : 15 + (y - 2.35) / 0.045;
+  const bins = new Map();
+  let clipped = 0, beachPx = 0, foreign = 0;
+  for (let i = 0; i < IDW * idH; i++){
+    if (idBuf[i * 4] !== ID.BEACH) continue;
+    beachPx++;
+    if (berm[i * 4 + 2] < 128 || berm[i * 4 + 1] < 128){ foreign++; continue; }
+    const y = berm[i * 4] / 255 * 12;
+    const k = Math.round(y * 4) / 4;
+    let a = bins.get(k);
+    if (!a){ a = { n: 0, r: 0, g: 0, b: 0, clip: 0 }; bins.set(k, a); }
+    a.n++; a.r += tone[i * 4]; a.g += tone[i * 4 + 1]; a.b += tone[i * 4 + 2];
+    if (tone[i * 4] >= 254 && tone[i * 4 + 1] >= 254 && tone[i * 4 + 2] >= 254){ a.clip++; clipped++; }
+  }
+  const rows = [...bins.entries()].filter(e => e[1].n >= 8).sort((a, b) => a[0] - b[0]).map(([y, a]) => ({
+    bermY: y, crossShoreM: +sOf(Math.max(y, 0.01)).toFixed(1), px: a.n, clipPx: a.clip,
+    srgb: [Math.round(a.r / a.n), Math.round(a.g / a.n), Math.round(a.b / a.n)],
+    lum: +((0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b) / a.n).toFixed(1) }));
+  renderer.info.reset();
+  const dry = rows.filter(r => r.bermY >= 2.75), damp = rows.filter(r => r.bermY > 0.3 && r.bermY <= 1.75);
+  const mean = a => a.length ? +(a.reduce((s, r) => s + r.lum * r.px, 0) / a.reduce((s, r) => s + r.px, 0)).toFixed(1) : null;
+  const mrgb = a => { if (!a.length) return null; const t = [0, 0, 0]; let n = 0;
+    for (const r of a){ n += r.px; for (let c = 0; c < 3; c++) t[c] += r.srgb[c] * r.px; }
+    return t.map(v => Math.round(v / n)); };
+  return { framing: name, beachPx, foreignPx: foreign, clippedPx: clipped,
+           dryLum: mean(dry), drySrgb: mrgb(dry), dampLum: mean(damp), dampSrgb: mrgb(damp),
+           dampOverDryLum: mean(dry) ? +(mean(damp) / mean(dry)).toFixed(3) : null, bins: rows };
 };
 window.__navTone = function (name){
   const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };

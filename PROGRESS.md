@@ -82,6 +82,18 @@ Tono dell'apron: il materiale roccia **non aveva alcun termine di visibilità de
 
 **Quarto errore mio, dimostrato** — la clausola `cielo ≥ 8 %` e «nessun rim visibile sopra la sabbia» sono congiuntamente insoddisfacibili su qualunque inquadratura che contenga la mezzaluna, provato su 4860 candidati. Il rim della mezzaluna è l'elemento più distante da ogni camera legale, quindi ha sempre l'elevazione apparente più bassa. Clausola spostata sulle inquadrature senza spiaggia. Eliminato anche `CONVENTIONS-delta.md`, che conteneva ancora «rim posteriore più basso del rim laterale» — l'inverso dell'invariante attuale, e probabile origine del taglio di 64 m del round 2.
 
+## Round 06 — correzione della barra a metà round
+
+Alessandro, guardando la foto campione, ha contestato la vegetazione. Verificato ingrandendo due regioni con PIL invece di rileggere il fotogramma intero:
+
+- la parete sopra la spiaggia è **calcare nudo**; la vegetazione sulle facce sono macchioline isolate in fessura, singoli cespugli a pochi percento di copertura;
+- **nessun rim vegetato è visibile** in quella fotografia;
+- quello che esiste è a terra dietro la sabbia: fascia di macchia verde scura al piede della parete, davanti una zona stippled di arbusti bassi su ghiaia pallida. Bassa, larga, poco inclinata, e genuinamente più scura del calcare.
+
+Quindi «cappello di arbusti lungo il rim» in `BAR-world.md` caratteristica 6 era una mia invenzione, il fail «rim entirely bare» del critico del round 5 scoreava contro quella invenzione, e io l'avevo inoltrata al builder del round 6 come istruzione 4. Corretti la barra e il gap; istruzione ritirata a metà round via messaggio all'agente.
+
+**Terza occorrenza dello stesso errore.** Round 1-2: linea navy netta, bassofondo lattiginoso, riflessi smeraldo, banda di glitter. Round 3-5: test di silhouette Goodhart-abile, geometria del sole, sezione contraddittoria, clausola cielo insoddisfacibile. Round 6: cappello di arbusti. Il pattern non è la barra scritta contro la barra fotografica — è che **una caratteristica asserita guardando il fotogramma intero è una congettura**. La foto è 1920×1280 e la cala ne occupa una frazione. Regola aggiunta alla barra: ritagliare e ingrandire la regione di cui parla una caratteristica prima di scriverla e prima di scoreare contro di essa.
+
 ## Stato
 
 Pilota chiuso a due round su tre. Il terzo girerebbe sullo stesso protocollo e non testa niente di nuovo. Le conclusioni stanno in `PROTOCOL-v2.md` e in `CONVENTIONS-delta.md`.
