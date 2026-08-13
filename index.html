@@ -2387,6 +2387,27 @@ const idMats = (() => {
     fragmentShader: `varying float vC;
       void main(){ gl_FragColor = vec4(vC / 8.0, 0.0, 0.0, 1.0); }`
   });
+  /* Direct-light mask for the cliff, so "rock in sun" and "rock in shade" are two sets of
+     pixels rather than two impressions. R is the marched sun visibility `aSun`, G is
+     max(N.L, 0) on the face the fragment belongs to and B marks the cliff at all. The
+     product R*G is exactly the factor the real material multiplies the sun by, so a pixel
+     with R*G near zero is lit by sky and bounce alone — the palette's "shaded undercut" —
+     and a pixel with R*G high is the palette's "sunlit face". The normal is rebuilt from
+     the world position's screen derivatives, which is the same flat face normal the real
+     material shades with. */
+  const idDirect = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, fog: false,
+    uniforms: { uSunDir: { value: SUN_DIR } },
+    vertexShader: `attribute float aSun; varying float vS; varying vec3 vP;
+      void main(){ vS = aSun; vP = (modelMatrix * vec4(position, 1.0)).xyz;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying float vS; varying vec3 vP; uniform vec3 uSunDir;
+      void main(){
+        vec3 n = normalize(cross(dFdx(vP), dFdy(vP)));
+        if (dot(n, cameraPosition - vP) < 0.0) n = -n;
+        gl_FragColor = vec4(clamp(vS, 0.0, 1.0), max(dot(n, uSunDir), 0.0), 1.0, 1.0);
+      }`
+  });
   // modelViewMatrix, not viewMatrix: the sky dome carries a position, the floor and the
   // water meshes carry an identity matrix, and this one material has to serve all three.
   const idBlack = new THREE.ShaderMaterial({
@@ -2395,7 +2416,7 @@ const idMats = (() => {
     fragmentShader: `void main(){ gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); }`
   });
   return { sky: idSky, cliff: idCliff, floor: idFloor, water: idWater,
-           collar: idCollar, cls: idClass, black: idBlack, berm: idBerm };
+           collar: idCollar, cls: idClass, black: idBlack, berm: idBerm, direct: idDirect };
 })();
 
 /* 320 for the clause pass, which counts ids and wants to be cheap. A tone measurement is a
@@ -2404,14 +2425,33 @@ const idMats = (() => {
    an unfiltered one. Measured on the dry berm: 254 with 704 pixels clipped at 320, against 241
    and none clipped at 1440. `withIdWidth` swaps the width for one measurement and restores it. */
 let IDW = 320;
+/* The aspect every id pass renders at, declared and fixed, and the fix for the second
+   known defect of round 6. `idResize` used to read `camera.aspect`, so the whole framing
+   search ran at whatever aspect the window happened to have when the module executed:
+   loaded at 1.056 and captured at 1.7122, `mouth` failed its rock clause and never
+   registered, and every clause fraction in the report belonged to a frame nobody ever
+   saw. A framing is now placed at one declared aspect at every window size, and the
+   value is the aspect the lead's capture uses (1440x841), so registration and capture
+   agree by construction rather than by luck. `idPass` sets the camera to it for the
+   duration of the pass and puts the window's own aspect back afterwards. */
+const ID_ASPECT = 1440 / 841;
+let idAspect = ID_ASPECT;
 let idTarget = null, idBuf = null, idH = 0, toneTarget = null, toneBuf = null;
 function withIdWidth(w, fn){
   const save = IDW;
   IDW = w; idH = 0; idResize();
   try { return fn(); } finally { IDW = save; idH = 0; idResize(); }
 }
+/* Explicit size, for the canvas-readback colour probe: the mask has to line up pixel for
+   pixel with the drawing buffer, and the drawing buffer's aspect is the window's, not
+   ID_ASPECT. Everything else keeps the fixed aspect. */
+function withIdSize(w, h, fn){
+  const sw = IDW, sa = idAspect;
+  IDW = w; idAspect = w / h; idH = 0; idResize();
+  try { return fn(); } finally { IDW = sw; idAspect = sa; idH = 0; idResize(); }
+}
 function idResize(){
-  const h = Math.max(8, Math.round(IDW / Math.max(camera.aspect, 1e-3)));
+  const h = Math.max(8, Math.round(IDW / Math.max(idAspect, 1e-3)));
   if (idTarget && h === idH) return;
   if (idTarget) idTarget.dispose();
   if (toneTarget) toneTarget.dispose();
@@ -2443,10 +2483,10 @@ const _idClear = new THREE.Color();
 function idPass(p, t, fov, mode){
   idResize();
   _idSaveP.copy(camera.position); _idSaveT.copy(controls.target);
-  const saveFov = camera.fov;
+  const saveFov = camera.fov, saveAsp = camera.aspect;
   camera.position.set(p[0], p[1], p[2]);
   _idAim.set(t[0], t[1], t[2]);
-  camera.fov = fov; camera.updateProjectionMatrix();
+  camera.fov = fov; camera.aspect = idAspect; camera.updateProjectionMatrix();
   camera.lookAt(_idAim);
   camera.updateMatrixWorld(true);
 
@@ -2465,6 +2505,15 @@ function idPass(p, t, fov, mode){
     skyDome.material = idMats.black; cliffMesh.material = idMats.black;
     floorMesh.material = idMats.berm;
     waterMeshes[0].visible = waterMeshes[1].visible = false;
+  } else if (mode === 'direct'){
+    skyDome.material = idMats.black; cliffMesh.material = idMats.direct;
+    floorMesh.material = idMats.black;
+    waterMeshes[0].visible = waterMeshes[1].visible = false;
+  } else if (mode === 'foam'){
+    // the swash band's own raw coverage, into the id target: uDebug returns before the
+    // output chunks, so what lands here is the coverage number and not a colour
+    skyDome.material = idMats.black; cliffMesh.material = idMats.black;
+    floorMesh.material = idMats.black;
   } else if (mode !== 'real'){
     skyDome.material = idMats.sky; cliffMesh.material = idMats.cliff;
     floorMesh.material = idMats.floor;
@@ -2500,7 +2549,8 @@ function idPass(p, t, fov, mode){
   waterMeshes[0].material = mW0; waterMeshes[1].material = mW1;
   waterMeshes[0].visible = vW0; waterMeshes[1].visible = vW1;
   camera.position.copy(_idSaveP); controls.target.copy(_idSaveT);
-  camera.fov = saveFov; camera.updateProjectionMatrix(); camera.lookAt(controls.target);
+  camera.fov = saveFov; camera.aspect = saveAsp;
+  camera.updateProjectionMatrix(); camera.lookAt(controls.target);
 }
 
 /* Counts and the derived silhouette metrics. readRenderTargetPixels returns rows
@@ -3409,6 +3459,186 @@ window.__navFlat = function (name, width){
              sdLum: +Math.sqrt(Math.max(0, ss / Math.max(n, 1) - mean * mean)).toFixed(2),
              meanGradPerPx: +(g / Math.max(gn, 1)).toFixed(4) };
   });
+};
+/* ---- the colour measurement, and the only one this round trusts ----
+   reference/BAR-PALETTE.md fixes the world's colour as ratios between regions of one
+   photograph, so what has to be measured is a set of ratios between regions of one
+   rendered frame. Every number here is read off the **canvas**: the frame is rendered
+   to the default framebuffer and pulled back with gl.readPixels inside the same task,
+   because round 6 measured the 320-wide tone target over-reporting the dry berm at
+   (254, 253, 246) with 691 pixels clipped where the canvas showed (241, 238, 229) with
+   none, and a clipped mean cannot carry a ratio.
+
+   The masks come from the id target at the canvas's own size, so a class and a colour
+   line up pixel for pixel:
+     - `ids`    which surface each pixel is (sky / rock / rim / beach / bed / water)
+     - `cls`    the cliff's surface class (1 apron, 2 wall, 3 rim)
+     - `dir`    the cliff's direct-light factor aSun * max(N.L, 0), which is what
+                separates the palette's "sunlit face" from its "shaded undercut"
+     - `brm`    berm height in metres, which is what the wet band is keyed on
+     - `fm`     the swash band's own raw coverage and water thickness
+   Luminance is 0.2126 R + 0.7152 G + 0.0722 B on the displayed sRGB bytes, which is
+   the formula the palette's own luminance column was computed with. */
+/* The canvas readback itself. The camera is put on the framing, the reflection and the
+   scene are drawn into the default framebuffer and the bytes are pulled straight back
+   inside the same task, so what is measured is the image the canvas would composite. */
+function canvasRead(pr, W, H){
+  const gl = renderer.getContext();
+  const sp = camera.position.clone(), st = controls.target.clone(),
+        sf = camera.fov, sa = camera.aspect;
+  camera.position.fromArray(pr.p); controls.target.fromArray(pr.t);
+  camera.fov = pr.fov; camera.aspect = W / H;
+  camera.updateProjectionMatrix(); updatePixScale();
+  camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+  renderer.setRenderTarget(null);
+  waterMeshes[0].visible = waterMeshes[1].visible = false;
+  renderReflection();
+  waterMeshes[0].visible = waterMeshes[1].visible = true;
+  renderer.render(scene, camera);
+  const px = new Uint8Array(W * H * 4);
+  gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  camera.position.copy(sp); controls.target.copy(st);
+  camera.fov = sf; camera.aspect = sa;
+  camera.updateProjectionMatrix(); updatePixScale(); camera.lookAt(controls.target);
+  return px;
+}
+window.__navColour = function (name, tSec){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveTime = waterMat.uniforms.uTime.value;
+  if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec; seaFloorMat.uniforms.uTime.value = tSec; }
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);            const ids = Uint8Array.from(idBuf);
+    idPass(pr.p, pr.t, pr.fov, 'class');   const cls = Uint8Array.from(idBuf);
+    idPass(pr.p, pr.t, pr.fov, 'direct');  const dir = Uint8Array.from(idBuf);
+    idPass(pr.p, pr.t, pr.fov, 'berm');    const brm = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 1;
+    idPass(pr.p, pr.t, pr.fov, 'foam');    const fm = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 0;
+    const px = canvasRead(pr, W, H);
+
+    const bins = {};
+    const add = (k, i) => {
+      let a = bins[k]; if (!a) a = bins[k] = { n: 0, r: 0, g: 0, b: 0, clip: 0 };
+      a.n++; a.r += px[i]; a.g += px[i + 1]; a.b += px[i + 2];
+      if (px[i] >= 254 && px[i + 1] >= 254 && px[i + 2] >= 254) a.clip++;
+    };
+    for (let k = 0, i = 0; k < W * H; k++, i += 4){
+      const id = ids[i];
+      if (id === ID.ROCK || id === ID.RIM){
+        const d = (dir[i] / 255) * (dir[i + 1] / 255);
+        const c = Math.round(cls[i] / 255 * 8);
+        add('rock', i);
+        if (d >= 0.20) add('rockSun', i);
+        else if (d <= 0.02) add('rockShade', i);
+        if (c === 1) add('apron', i);
+        else if (c === 2){ add('wall', i); if (d >= 0.20) add('wallSun', i); else if (d <= 0.02) add('wallShade', i); }
+        else if (c === 3) add('rim', i);
+      } else if (id === ID.BEACH){
+        if (brm[i + 2] < 128 || brm[i + 1] < 128) continue;
+        const y = brm[i] / 255 * 12;
+        add('sand', i);
+        if (y >= 2.75) add('sandDry', i);
+        else if (y > 0.30 && y <= 1.60) add('sandWet', i);
+      } else if (id === ID.WATER){
+        add('water', i);
+        const f = fm[i], wd = fm[i + 1], cr = fm[i + 2];
+        if (f > 128) add('foam', i);
+        else if (f < 8 && cr > 26 && wd > 30 && wd < 250) add('waterShore', i);
+        if (cr > 26 && wd >= 250) add('waterShelf', i);
+      } else if (id === ID.SKY) add('sky', i);
+      else if (id === ID.BED) add('bed', i);
+    }
+    const lum = a => (0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b) / a.n;
+    const res = {};
+    for (const k in bins){
+      const a = bins[k];
+      const R = a.r / a.n, G = a.g / a.n, B = a.b / a.n;
+      res[k] = { px: a.n, srgb: [Math.round(R), Math.round(G), Math.round(B)],
+                 lum: +lum(a).toFixed(1), BoverR: +(B / Math.max(R, 1e-6)).toFixed(3),
+                 GoverR: +(G / Math.max(R, 1e-6)).toFixed(3), clipPx: a.clip };
+    }
+    const rat = (a, b) => (res[a] && res[b] && res[b].lum > 0) ? +(res[a].lum / res[b].lum).toFixed(3) : null;
+    return {
+      framing: name, canvasPx: [W, H], time: +waterMat.uniforms.uTime.value.toFixed(2),
+      regions: res,
+      ratios: {
+        rockSunOverSandDry: rat('rockSun', 'sandDry'),
+        rockShadeOverSandDry: rat('rockShade', 'sandDry'),
+        wallSunOverSandDry: rat('wallSun', 'sandDry'),
+        wetOverDrySand: rat('sandWet', 'sandDry'),
+        foamOverWaterShore: rat('foam', 'waterShore'),
+        apronOverWall: rat('apron', 'wall')
+      },
+      /* The palette's own targets, carried next to the measurement so a slide is visible
+         without a second document. */
+      targets: { rockBoverR: '<= 0.80 lit and shaded', rockSunOverSandDry: 0.527,
+                 wetOverDrySand: 0.924, foamOverWaterShore: 1.11,
+                 foamBoverR: 1.53, waterBoverR: 2.179, sandDryBoverR: 0.887,
+                 sandWetBoverR: 0.926, apronOverWall: 0.50 }
+    };
+  });
+  waterMat.uniforms.uTime.value = saveTime;
+  seaFloorMat.uniforms.uTime.value = saveTime;
+  renderer.info.reset();
+  return out;
+};
+/* Straight edges in open water, counted. A graded boundary spreads its luminance step over
+   many rows or columns; a straight-sided edge puts a large step on one line and keeps it
+   there for hundreds of pixels. So the scan is: over pixels the id pass calls WATER, the
+   number per image row (and per column) whose gradient across the line exceeds `thr` in
+   luminance. A row carrying hundreds of them is a straight edge, and `__navPick` is then
+   called on the worst one to say what geometry made it. */
+window.__navEdges = function (name, thr){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const T = thr === undefined ? 22 : thr;
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);  const ids = Uint8Array.from(idBuf);
+    const px = canvasRead(pr, W, H);
+    const L = new Float32Array(W * H);
+    for (let k = 0, i = 0; k < W * H; k++, i += 4)
+      L[k] = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+    const rows = new Int32Array(H), cols = new Int32Array(W);
+    let waterPx = 0;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++){
+      const k = y * W + x;
+      if (ids[k * 4] !== ID.WATER) continue;
+      waterPx++;
+      if (ids[(k - W) * 4] === ID.WATER && ids[(k + W) * 4] === ID.WATER &&
+          Math.abs(L[k + W] - L[k - W]) > T) rows[y]++;
+      if (ids[(k - 1) * 4] === ID.WATER && ids[(k + 1) * 4] === ID.WATER &&
+          Math.abs(L[k + 1] - L[k - 1]) > T) cols[x]++;
+    }
+    const top = (a, n) => [...a].map((v, i) => [i, v]).sort((p, q) => q[1] - p[1]).slice(0, n)
+                                .filter(e => e[1] > 0);
+    const worstRows = top(rows, 6), worstCols = top(cols, 6);
+    // and what the geometry under the worst row actually is
+    const probes = [];
+    if (worstRows.length){
+      const y = worstRows[0][0];
+      for (let f = 0.2; f <= 0.85; f += 0.15){
+        const x = Math.round(W * f);
+        const sp = camera.position.clone(), st = controls.target.clone(),
+              sf = camera.fov, sa = camera.aspect;
+        camera.position.fromArray(pr.p); controls.target.fromArray(pr.t);
+        camera.fov = pr.fov; camera.aspect = W / H; camera.updateProjectionMatrix();
+        camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+        const hit = window.__navPick(x / W * 2 - 1, (y / H) * 2 - 1);
+        camera.position.copy(sp); controls.target.copy(st);
+        camera.fov = sf; camera.aspect = sa;
+        camera.updateProjectionMatrix(); camera.lookAt(controls.target);
+        probes.push({ atPx: [x, y], hit });
+      }
+    }
+    return { framing: name, canvasPx: [W, H], lumStepThreshold: T, waterPx,
+             worstRowsYcount: worstRows, worstColsXcount: worstCols,
+             worstRowFracOfWidth: worstRows.length ? +(worstRows[0][1] / W).toFixed(3) : 0,
+             worstColFracOfHeight: worstCols.length ? +(worstCols[0][1] / H).toFixed(3) : 0,
+             probesOnWorstRow: probes };
+  });
+  renderer.info.reset();
+  return out;
 };
 window.__navTone = function (name, width){
   const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
