@@ -162,6 +162,33 @@ Preservato: ogni numero strutturale identico contro `HEAD`, con due eccezioni in
 
 **Cattura del lead auditata**: differenza zero su 24 canali su `wreck-side`, media di fotogramma (134,2 · 129,4 · 112,4).
 
+## Round 10 — CliffSurface, parziale e già a bersaglio
+
+Il builder è morto su un 529 mentre pianificava di tagliare il costo di 7,5 ms su un budget di 16,7 ms. Lavoro su disco al commit `4e3b74d`, +570 righe, **tutto shader**: 9 draw call e 440.986 triangoli invariati.
+
+Misurato dal lead con audit di cattura a differenza zero, ritaglio della parete su `cove-basin`: **edge da 0,42 a 9,29** contro 11,22 della fotografia e soglia 4,8; sd 27,0 sotto il tetto di 30; media **127,7 contro 127,7** della foto. 60 fps su sei campioni con focus, 10/10 inquadrature, console pulita.
+
+**Il profilo multi-scala ha smentito la mia lettura a occhio.** Avrei detto mottling a frequenza singola; misurando l'energia di bordo a dimezzamenti successivi:
+
+| downsample | 1× | 2× | 4× | 8× | 16× |
+|---|---|---|---|---|---|
+| foto 2008 | 5,95 | 9,78 | 10,63 | 9,46 | 8,45 |
+| nostro | 9,31 | 11,74 | 13,14 | 12,17 | 9,21 |
+
+La forma corrisponde — picco a 4× su entrambi — quindi non manca struttura a grande scala: c'è il 10-30 % di contrasto in eccesso a tutte le scale. Correzione giusta: abbassare l'ampiezza di un quarto tenendo la forma.
+
+Resta polish: quel quarto di contrasto, le scanalature verticali che leggono come graffi invece che come solchi scolpiti, e il bordo superiore duro dell'apron.
+
+**Tre 529 consecutivi** (round 7, round 10, round 10b). Il primo tentativo del round 10b è morto prima di scrivere, albero pulito, nessuna perdita. Il transcript del round 10 non esisteva più, quindi non riprendibile come il round 7: lanciato un builder nuovo con lo stato già misurato in mano, che su questo progetto vale 20-30 minuti di fase di misura risparmiati.
+
+## Round 11 — due Wally all'ancora
+
+Richiesta dell'utente. Barra: `bar-wally-esense.jpg`, cioè *Esense*, un Wally vero da 143 piedi, quindi la barra governa linguaggio e proporzioni e le misure sono quelle dell'utente — 12,2 m e 18,3 m.
+
+Colore verificato ridisegnando i box: tre su otto presi dal fotogramma intero erano fuori posto. Scafo lucido **(37,45,45)**, luminanza **43,3**, B/R **1,216** — più scuro della ruggine del relitto e l'**unica superficie fredda** in un mondo dove ogni valore di roccia e sabbia è caldo a B/R ≤ 0,93.
+
+Riordino deliberato: la falesia è a bersaglio e il resto è polish, le barche sono una richiesta esplicita, il file è libero.
+
 ## Prossimo componente
 
 `CliffSurface`. Con la luce a posto, il difetto dominante è quello che il critico misurava dal round 7: la roccia non ha **modulazione a piccola scala** — energia di bordo locale 1,2-1,9 contro 12-29 delle fotografie. Sono gusci lisci con banding di quad. È l'unico componente eroe mai schedulato.
