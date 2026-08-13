@@ -4138,10 +4138,16 @@ const YK = { HULL: 0, DECK: 1, RIG: 2, TRIM: 3, UNDER: 4, GLASS: 5, RODE: 6, BOO
    include the water beside it or the teak above it. Seven iterations on the hull, six on
    the teak, seven on the boom, all on `yacht-large` at t = 0:
 
-     hull, glossy topside   six boxes, mean (37, 45, 45) against the bar's (37, 45, 45),
-                            individually 32-46 of luminance at B/R 1.174-1.250
-     teak deck, lit         three boxes, mean (198, 174, 155) against (198, 174, 155)
-     boom cover            six boxes, mean (133, 138, 145) against (133, 138, 145)
+     hull, glossy topside   six boxes, mean (37, 45, 45) against the bar's (37, 45, 45)
+     teak deck, lit         mean (198, 174, 155) against (198, 174, 155)
+     boom cover            mean (133, 138, 145) against (133, 138, 145)
+
+   Solved twice, and the second pass is worth recording: the first solve landed on the
+   framing the search had registered at the time, and when the framing's own preference
+   moved the camera from 54 m at fov 28 to 30 m at fov 50 the hull's mean fell to (34, 42,
+   42). A dark clearcoat's rendered level depends on the angle it is seen at, because the
+   Fresnel weight on the reflection does; so an albedo is only solved against a *stated*
+   framing, and this one is solved against `yacht-large` as it finally registers.
 
    Why the hull's albedo is barely cool while the target is B/R 1.216. The sun is warm at
    (1.000, 0.965, 0.905) and the one-bounce fill is warmer still at (0.534, 0.445, 0.252),
@@ -4157,14 +4163,14 @@ const YK = { HULL: 0, DECK: 1, RIG: 2, TRIM: 3, UNDER: 4, GLASS: 5, RODE: 6, BOO
    light line against a dark topside; the glass x1.50; the chain x1.70. The white cushions
    and the bimini canvas are untouched. */
 const YCOL = {
-  hull:     new THREE.Color(0.043524, 0.047102, 0.051804),
-  hullDk:   new THREE.Color(0.034393, 0.037733, 0.042268),
-  boot:     new THREE.Color(0.023131, 0.023421, 0.025515),
-  under:    new THREE.Color(0.027392, 0.027584, 0.030412),
-  teak:     new THREE.Color(0.290418, 0.187835, 0.134272),
-  teakDk:   new THREE.Color(0.215310, 0.135597, 0.093777),
-  mast:     new THREE.Color(0.042875, 0.046550, 0.051450),
-  boom:     new THREE.Color(0.121229, 0.133210, 0.153755),
+  hull:     new THREE.Color(0.048838, 0.053145, 0.058409),
+  hullDk:   new THREE.Color(0.038592, 0.042574, 0.047657),
+  boot:     new THREE.Color(0.025955, 0.026426, 0.028768),
+  under:    new THREE.Color(0.030737, 0.031123, 0.034290),
+  teak:     new THREE.Color(0.336536, 0.216517, 0.155218),
+  teakDk:   new THREE.Color(0.249501, 0.156303, 0.108406),
+  mast:     new THREE.Color(0.048110, 0.052522, 0.058010),
+  boom:     new THREE.Color(0.124817, 0.136434, 0.157953),
   rod:      new THREE.Color(0.180500, 0.184300, 0.193800),
   glass:    new THREE.Color(0.008400, 0.010800, 0.014400),
   white:    new THREE.Color(0.300000, 0.296000, 0.282000),
