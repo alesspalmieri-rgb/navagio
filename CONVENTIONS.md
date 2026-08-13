@@ -44,9 +44,17 @@ Load-bearing consequences:
 - Foam is a desaturated brightening, not white, and is less blue than the water under it.
 
 ## Light
-- Sun azimuth SSE, altitude **66°**, fixed. Below 57° a 200 m wall throws 130 m of shadow, covering half the basin and removing the direct sun that caustics and the bright shelf require.
-- **Shadows fall toward the NNW.** The south headland throws its shadow north-northwest, across the water and onto the northern side of the cove. At 66° the beach at the foot of the back wall is largely lit. Faces looking seaward, west-northwest, take no direct sun and live on sky and bounce.
-- Two v1 claims were geometrically impossible for a SSE sun and are withdrawn: that the eastern inner wall is lit, and that the shadow wedge falls on the *southern* part of the beach.
+### Afternoon, sun in the west — decided 2026-08-13, and it supersedes the brief
+
+`BRIEF.md` specifies late morning with the sun in the SSE. That is **geometrically incompatible with the reference photographs** and is overridden on time of day only; the brief's weather, mood and staging stand.
+
+The cove opens WNW, so the inner face of the back wall points seaward, WNW. A SSE sun can never light it: measured at azimuth 152° / altitude 66°, the back wall above the apron rendered at luminance **48.2** against dry sand at **221.0**, while in `bar-wreck-earlier.jpg` and `bar-wreck.jpg` that same wall is brilliant white. Every reference photograph is an **afternoon** photograph. The hero object was reading as a dark hull against a dark wall, and no component could fix that from inside its own scope.
+
+- Sun **azimuth WSW, altitude ≈ 45°**. Fix the exact vector by requirement, not by a compass guess: the back wall's inner face and the wreck's seaward side must both take direct sun at `N·L ≥ 0.5`. With `−Z` seaward and `−X` toward the south headland, a sun bearing of roughly `(−0.5, +0.71, −0.5)` from surface to sun delivers `N·L ≈ 0.57` on the back wall.
+- **Shadows fall inland and toward the north**, `+Z` and `+X`. The south headland throws its shadow across the northern part of the cove and inland. The beach stays lit.
+- Faces that now live on sky and bounce are the ones pointing inland, ESE — the outer sides of the back wall and the headlands' landward flanks.
+- Two v1 claims were geometrically impossible even for the old SSE sun and stay withdrawn: that the eastern inner wall is lit, and that the shadow wedge falls on the *southern* part of the beach.
+- Every colour ratio in `BAR-PALETTE.md` must be re-measured in this light. Sun visibility marching, bounce fills and the shadow bake were all tuned for SSE and are expected to need rebalancing, not deletion.
 
 ## Single-owner rules
 - `WaterSurface` owns the sea surface mesh, its shader and all surface uniforms.
