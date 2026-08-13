@@ -9,6 +9,8 @@ Sampling all three photographs and **verifying every sample box by drawing it ba
 - `bar-composition-overlook.jpg` — the water samples return `R = 0` and `R = 1`. A crushed red channel is grading, not water. **Void for colour.** Valid for form, layout, proportion, scale and the placement of vegetation.
 - `bar-cliff-face.jpg` — shadowed rock faces return `B/R = 1.26–1.34`, purple-blue, and the open water returns an electric `(34, 85, 166)`. **Void for colour.** Valid for form: basal undercuts, cave mouths, the algal band at the waterline, and scrub along the plateau rim of the coast outside the cove.
 - `bar-wreck.jpg` — all eight sample boxes verified on the image, all numbers physically plausible, warm and internally consistent. **This is the colour bar.**
+- `bar-wreck-earlier.jpg` (2008) — **second ungraded photograph, and it corroborates the first.** Sunlit rock `B/R` **0.754** against 0.758, water `B/R` 2.290 against 2.179, dry sand (221,219,210) against (221,213,196), rust (76,64,53) and (69,50,36) inside the same dark warm range. Two independent photographs agreeing on the rock's hue make that number founded rather than a single sample. Its rock/dry-sand luminance is 0.577 against the other's 0.527, so **treat 0.53–0.58 as the target range** rather than a single value.
+- `bar-cove-2007.jpg` — checked and rejected for colour: sunlit rock returns `B/R` **1.044** and shaded rock 1.179, cool, because the cove is seen at distance through aerial perspective. Valid for the cove's form and for the cliff's bedding.
 
 ## Measured values, `bar-wreck.jpg`, median of a verified box
 
