@@ -120,6 +120,28 @@ Sette round su massing e colore, e il **relitto non è mai partito**. Ogni round
 
 Il relitto è l'oggetto che rende il posto riconoscibile, ha la sua fotografia ed è **la stessa che regge la palette**, quindi costruirlo porta la questione del colore sull'unica superficie i cui numeri sono affidabili. Prossimo round: relitto.
 
+## Round 08 — il relitto, stato 2008
+
+**Build** — 70 min, 412k token, 246 tool call.
+
+Scala derivata, non stimata: la figura in piedi accanto alla poppa misura 49 px per 1,72 m di statura → **28,2 px/m**; ruota di prua a x 586, estremità di poppa a x 1512 → 926 px → 32,8 m. Assunta **LOA 34,0 m**, banda media dei ±3 m che l'assunzione di statura copre. Baglio 6,2 m dalla pianta della panoramica, L/B 5,5. Il relitto è il **17,3 %** della battigia della mezzaluna. Altezze sulla stessa scala: ponte alla cerniera 4,05 m, ponte di poppa 5,32 m, cima del fumaiolo 7,78 m, testa d'albero 17,9 m, fascia dei finestrini 4,15-5,00 m, passo delle ordinate 0,46 m.
+
+Costruito: fianchi continui fino all'insellatura, falchetta con candelieri, tuga del verricello a proravia, stiva aperta con **16 ordinate** contabili, lamiere squarciate, cassero con **7 vere aperture** tagliate nel fasciame, fumaiolo teal, albero inclinato 3° con il picco, battagliolucci, lettere e graffiti. Schiena rotta con prua più bassa, portata dalla curva d'insellatura stessa. 7.212 triangoli.
+
+**Il conflitto di misura del round 7 è risolto, e la mia diagnosi era sbagliata.** La trasformata canvas→PNG è l'**identità**: 96 rettangoli, deviazione massima 0,005 di un livello a 8 bit. Non c'era spazio da convertire, quindi la regola «misura sul PNG» che avevo dedotto poggiava su una premessa falsa.
+
+La causa vera: **il critico ha giudicato un render diverso da quello che il codice produce.** `runs/round-07-lead/back-wall.png` ha media (133,1 · 140,8 · 139,6); lo stesso commit rende quell'inquadratura a (83,0 · 83,1 · 71,6). Differenza media assoluta 62,7, caldo reso freddo.
+
+**Verificato dal lead con un audit diretto**: otto pixel letti dentro il loop di render e gli stessi otto letti dal PNG catturato — **differenza zero su 24 canali**, due volte, su `back-wall` e su `wreck-side`, con media di fotogramma (82,3 · 82,2 · 70,8) che corrisponde al codice. Il percorso di cattura è sano ora; quello del round 7 non lo era.
+
+**Conseguenza**: i verdetti di colore dei round in cui la cattura era compromessa sono **nulli**, e i round 6 e 7 hanno speso circa 900k token a inseguire un difetto che stava nella mia cattura, non nel mondo. I verdetti strutturali restano validi, perché la geometria non si muove con lo stato di render. Audit di cattura reso obbligatorio in `CONVENTIONS.md`.
+
+Un effetto reale sopravvive e il builder ci ha costruito contro: dentro un fotogramma corretto B/R sale con la luminanza perché ACES desatura salendo — 0,835 a luminanza 25-50, 0,976 a 150-200, 0,988 sopra 200 — e un campione «bianco» a occhio restituisce esattamente **(243,243,243)**, il plateau clippato, che è il numero della schiuma del critico alla cifra. Quindi **una media mascherata dentro banda non è un componente dentro banda**, e la soluzione è stata spostata su box a occhio.
+
+**Altri due risultati**: `back-wall` non asserisce più, **tiene** — un latch riafferma l'inquadratura dopo ogni `controls.update()` e `__navPreset` verifica tre fotogrammi dopo invece che nello stesso tick; 40 chiamate in sequenza, deriva 0,0000 m, e un calcio deliberato di 1,69 m intercettato e corretto in un fotogramma. E `side: DoubleSide` su un materiale **trasparente** costa **due** draw call, perché three rende prima le facce posteriori: `FrontSide` sull'ombra di contatto ha portato il relitto da 3 a 2.
+
+9 draw call, 440.986 triangoli, 60-61 fps con focus, console pulita, 10/10 inquadrature registrate.
+
 ## Stato
 
 Pilota chiuso a due round su tre. Il terzo girerebbe sullo stesso protocollo e non testa niente di nuovo. Le conclusioni stanno in `PROTOCOL-v2.md` e in `CONVENTIONS-delta.md`.
