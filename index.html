@@ -5225,6 +5225,160 @@ window.__navColour = function (name, tSec){
   renderer.info.reset();
   return out;
 };
+/* ---- the surface-texture measurement: spread, local edge energy, level ----
+   reference/BAR-CLIFF.md fixes the rock's small-scale modulation as three numbers over a
+   region of rock, and the one that carries the round is local edge energy. The definition
+   lives here so the statistic the builder reports and the statistic a critic reads off a
+   magnified crop are the same statistic:
+
+     L    = 0.2126 R + 0.7152 G + 0.0722 B on displayed sRGB bytes
+     edge = mean of ( |L(x+1,y) - L(x-1,y)| + |L(x,y+1) - L(x,y-1)| ) / 2
+
+   The central difference is NOT halved, and that is a calibration rather than a choice.
+   Run against the bar's own three crops this formula returns 22.21 / 10.82 / 127.67,
+   45.89 / 13.94 / 133.41 and 18.78 / 4.80 / 104.54 against the bar's published
+   22.4 / 11.22 / 127.7, 46.1 / 14.34 / 133.4 and 18.8 / 4.84 / 104.5 — every one of the
+   nine figures inside 4 %. A forward difference halved returns 5.96, 7.63 and 2.54 on the
+   same three crops, i.e. under half the bar's number, so it is the wrong reading of
+   `(|dL/dx| + |dL/dy|)/2` and would let a wall pass at half the required modulation.
+
+   Two masks, both from the id pass at the canvas's own size so a class and a luminance line
+   up pixel for pixel: `rock` is ID.ROCK|ID.RIM and `wall` is the cliff's surface class 2,
+   the wall proper, which is what the bar's crops are of. A pixel contributes a gradient only
+   when all four of its neighbours carry the same mask, so no silhouette against sky, water
+   or beach enters the count — an edge energy inflated by the rim's own outline would be a
+   number about the framing rather than about the surface.
+
+   `bands` is the round-10 trap made countable. Three rounds of this project were spent
+   removing upward-facing sunlit ledges on pale limestone, each of which rendered as a bright
+   band ringing the cove, and bedding is exactly the feature that reinvents them. So: the
+   mean luminance of the wall pixels in each image row, against a boxcar trend of +-30 rows,
+   and the largest positive excursion in levels. A bright ledge is a row-band that stands
+   above its own neighbourhood; noise and gullies are not, because they are vertical.
+
+   `rects` is the by-eye cross-check, [x, y, w, h, label] with the origin at the TOP LEFT the
+   way a crop is read off a PNG, measured over every pixel in the box with no mask at all —
+   which is what a critic's box does. Round 8's finding is why both are reported: a masked
+   mean inside a band is not a component inside a band. */
+window.__navTexture = function (name, rects){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);            const ids = Uint8Array.from(idBuf);
+    idPass(pr.p, pr.t, pr.fov, 'class');   const cls = Uint8Array.from(idBuf);
+    const px = canvasRead(pr, W, H);
+    const L = new Float32Array(W * H);
+    const mRock = new Uint8Array(W * H), mWall = new Uint8Array(W * H);
+    for (let k = 0, i = 0; k < W * H; k++, i += 4){
+      L[k] = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      const id = ids[i];
+      if (id === ID.ROCK || id === ID.RIM){
+        mRock[k] = 1;
+        if (Math.round(cls[i] / 255 * 8) === 2) mWall[k] = 1;
+      }
+    }
+    const stat = (m) => {
+      let n = 0, s = 0, s2 = 0;
+      for (let k = 0; k < W * H; k++) if (m[k]){ n++; s += L[k]; s2 += L[k] * L[k]; }
+      if (n < 64) return { px: n };
+      const mean = s / n;
+      let en = 0, es = 0;
+      for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++){
+        const k = y * W + x;
+        if (!m[k] || !m[k - 1] || !m[k + 1] || !m[k - W] || !m[k + W]) continue;
+        es += (Math.abs(L[k + 1] - L[k - 1]) + Math.abs(L[k + W] - L[k - W])) * 0.5;
+        en++;
+      }
+      return { px: n, sd: +Math.sqrt(Math.max(0, s2 / n - mean * mean)).toFixed(1),
+               edge: en ? +(es / en).toFixed(2) : null, mean: +mean.toFixed(1), edgePx: en };
+    };
+    // row-band excursions on the wall, in luminance levels
+    const rowMean = new Float32Array(H), rowN = new Int32Array(H);
+    for (let y = 0; y < H; y++){
+      let s = 0, n = 0;
+      for (let x = 0; x < W; x++){ const k = y * W + x; if (mWall[k]){ s += L[k]; n++; } }
+      rowN[y] = n; rowMean[y] = n ? s / n : 0;
+    }
+    let worst = { dev: 0, row: -1 }, worstDark = { dev: 0, row: -1 };
+    const MINPX = Math.max(120, Math.round(W * 0.08));
+    for (let y = 0; y < H; y++){
+      if (rowN[y] < MINPX) continue;
+      let s = 0, n = 0;
+      for (let j = Math.max(0, y - 30); j <= Math.min(H - 1, y + 30); j++)
+        if (rowN[j] >= MINPX){ s += rowMean[j]; n++; }
+      if (n < 20) continue;
+      const d = rowMean[y] - s / n;
+      if (d > worst.dev) worst = { dev: d, row: y };
+      if (-d > worstDark.dev) worstDark = { dev: -d, row: y };
+    }
+    /* And what the worst bright band actually is, in metres of height, because "a bright
+       band at 24 m all round the cove" and "a bright patch on one buttress" are different
+       defects and the luminance alone cannot tell them apart. */
+    let at = null;
+    if (worst.row >= 0){
+      const sp = camera.position.clone(), st = controls.target.clone(),
+            sf = camera.fov, sa = camera.aspect;
+      camera.position.fromArray(pr.p); controls.target.fromArray(pr.t);
+      camera.fov = pr.fov; camera.aspect = W / H; camera.updateProjectionMatrix();
+      camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+      at = [];
+      for (const f of [0.25, 0.5, 0.75]){
+        const x = Math.round(W * f);
+        // readPixels rows are bottom-up; NDC y is +1 at the top
+        const h = window.__navPick(x / W * 2 - 1, worst.row / H * 2 - 1);
+        at.push({ atPx: [x, worst.row], y: h && h.point ? +h.point[1].toFixed(1) : null,
+                  on: h ? h.object : null, row: h ? h.row : null,
+                  normalY: h ? h.normalY : null });
+      }
+      camera.position.copy(sp); controls.target.copy(st);
+      camera.fov = sf; camera.aspect = sa;
+      camera.updateProjectionMatrix(); camera.lookAt(controls.target);
+    }
+    const boxes = (rects || []).map(([bx, by, bw, bh, label]) => {
+      let n = 0, s = 0, s2 = 0;
+      const lb = [];
+      for (let y = by; y < by + bh; y++){
+        const row = new Float32Array(bw);
+        for (let x = bx; x < bx + bw; x++){
+          const iy = H - 1 - y;                        // top-left origin -> bottom-up buffer
+          row[x - bx] = (iy >= 0 && iy < H && x >= 0 && x < W) ? L[iy * W + x] : NaN;
+        }
+        lb.push(row);
+      }
+      for (const row of lb) for (const v of row) if (!isNaN(v)){ n++; s += v; s2 += v * v; }
+      if (n < 64) return { label, px: n };
+      let en = 0, es = 0;
+      for (let y = 1; y < lb.length - 1; y++) for (let x = 1; x < bw - 1; x++){
+        const a = lb[y][x + 1], b = lb[y][x - 1], c = lb[y + 1][x], d = lb[y - 1][x];
+        if (isNaN(a) || isNaN(b) || isNaN(c) || isNaN(d)) continue;
+        es += (Math.abs(a - b) + Math.abs(c - d)) * 0.5; en++;
+      }
+      const mean = s / n;
+      // and what the box is standing on, so a by-eye box is not a conjecture
+      const NAMES = {}; for (const q in ID) NAMES[ID[q]] = q.toLowerCase();
+      const cnt = {};
+      for (let y = by; y < by + bh; y += 2) for (let x = bx; x < bx + bw; x += 2){
+        const iy = H - 1 - y;
+        if (iy < 0 || iy >= H || x < 0 || x >= W) continue;
+        const nm = NAMES[ids[(iy * W + x) * 4]] || '?';
+        cnt[nm] = (cnt[nm] || 0) + 1;
+      }
+      let on = null, best = -1, tot = 0;
+      for (const q in cnt){ tot += cnt[q]; if (cnt[q] > best){ best = cnt[q]; on = q; } }
+      return { label, box: [bx, by, bw, bh], px: n,
+               sd: +Math.sqrt(Math.max(0, s2 / n - mean * mean)).toFixed(1),
+               edge: en ? +(es / en).toFixed(2) : null, mean: +mean.toFixed(1),
+               on: [on, +(best / Math.max(tot, 1)).toFixed(3)] };
+    });
+    return { framing: name, canvasPx: [W, H],
+             rock: stat(mRock), wall: stat(mWall),
+             bandBrightLevels: +worst.dev.toFixed(1), bandBrightRow: worst.row,
+             bandBrightAt: at, bandDarkLevels: +worstDark.dev.toFixed(1),
+             boxes };
+  });
+  renderer.info.reset();
+  return out;
+};
 /* One registered framing, read back off the canvas and returned as a PNG data URL at the
    canvas's own resolution. The same `canvasRead` the colour measurement uses, so what is
    returned is the image the numbers were taken from and not a second render of it. */
