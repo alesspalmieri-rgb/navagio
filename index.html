@@ -53,11 +53,34 @@ const REFL_CLIP = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e5);
 // compass basis chosen so that -Z is WNW (the cove opens WNW)
 const NORTH = new THREE.Vector3(0.92388, 0, -0.38268);
 const EAST  = new THREE.Vector3(0.38268, 0,  0.92388);
-// Late morning, high SSE sun. Altitude is at the top of "high": a 200 m wall
-// throws 200/tan(alt) metres of shadow, so 57 deg would put half the basin in
-// shade. 66 deg keeps the shadow wedge on the southern shingle and near water
-// while the shelf gets the direct sun the two-tone and the caustics need.
-const SUN_AZ = 152, SUN_ALT = 66;
+/* Afternoon, sun in the west. CONVENTIONS "Afternoon, sun in the west" supersedes
+   the brief's late-morning SSE: the cove opens WNW, so the inner face of the back
+   wall points seaward and a SSE sun can never reach it. Measured on the old vector
+   (az 152, alt 66) the back wall's inner face took N.L = -0.359 — no direct light at
+   any albedo — and the `back-wall` framing rendered 805,722 of its 844,352 wall
+   pixels in the shaded bin at luminance 59.4 against dry sand at 222.6.
+
+   The vector is fixed by the convention's requirement and not by the compass name,
+   because on this geometry the two disagree. Both named surfaces have to reach
+   N.L >= 0.5, and both are near-vertical, so at altitude 45 (cos 45 = 0.7071) the
+   sun's bearing has to sit within 45 deg of each surface's own bearing:
+
+     back wall inner face   area-weighted mean normal bearing 293 deg (WNW), 37,743 m2
+     wreck seaward plating  area-weighted mean normal bearing 304 deg (WNW-NW), 71.6 m2
+
+   The wreck's plating is the binding one, and it is turned that far north by the 7 deg
+   of yaw that swings the bow seaward plus the crescent's own curvature at x = -47. It
+   admits sun bearings from 259 deg round to 349 deg. The convention's own worked
+   example, "roughly (-0.5, +0.71, -0.5)", is azimuth 247.5 exactly — WSW — and
+   measured on the built geometry it delivers 0.512 on the back wall and **0.367** on
+   the wreck, so WSW fails the requirement it is offered in support of. 265 deg clears
+   both with margin: 0.582 and 0.522. Reported to the lead as a conflict in the
+   conventions rather than resolved silently.
+
+   Altitude is the convention's 45 and it is also the ceiling the wreck sets: at 46.5
+   its plating falls to 0.489. A 220 m wall throws 220/tan(45) = 220 m of shadow, all
+   of it toward +X and +Z, which is what section 5 of the report measures. */
+const SUN_AZ = 265, SUN_ALT = 45;
 const SUN_DIR = (function () {
   const a = THREE.MathUtils.degToRad(SUN_AZ), e = THREE.MathUtils.degToRad(SUN_ALT);
   const h = NORTH.clone().multiplyScalar(Math.cos(a)).addScaledVector(EAST, Math.sin(a));
@@ -778,18 +801,30 @@ for (let j = 0; j < NS; j++){
   for (let i = 0; i < NS; i++){
     const x = REG.x0 + (i + 0.5) * REG_W / NS;
     let over = 0;
-    for (let s = 1; s <= 34; s++){
-      const d = s * s * 0.42 + s * 1.6;                       // 2 m -> ~540 m, coarse to fine
-      if (d > 620) break;
+    /* 0.24/1.3 out to 358 m, not 0.42/1.6 out to 620. Both numbers are the sun's altitude
+       and nothing else. A blocker at horizontal distance d can only shade a point at y = 0
+       if its top exceeds d * tan(alt), so at 66 deg the whole 620 m range was answering a
+       question about 1,392 m of rock; at 45 deg the tallest thing in this world, a 220 m rim
+       under 40 m of hills, stops mattering past 260 m. The same 36 samples now land inside
+       the band that decides the answer: 11 m apart at 130 m of range and 15 m apart at 250 m,
+       against 20 m apart before. */
+    for (let s = 1; s <= 36; s++){
+      const d = s * s * 0.24 + s * 1.3;                       // 1.5 m -> 358 m, coarse to fine
+      if (d > 380) break;
       const t = cTopAt(x + sunStep.x * d, z + sunStep.y * d);
       if (t <= 0.5) continue;
       over = Math.max(over, (t - d * sunTan) / Math.max(d, 6));
     }
-    // 0.42, not 0.24. The crown over the crescent raised the rock the march hits behind the
-    // sand, which steepened the gradient of `over` across the shadow's edge until the edge
-    // resolved inside one cell of the grid above and printed that cell as a staircase on the
-    // sand and on the shelf. The wider penumbra spreads the same edge over several cells.
-    sSun[j * NS + i] = 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.42);   // soft penumbra
+    /* 0.10, not 0.42, and the change is a unit conversion rather than a taste. `over` is not
+       a length: for a step of height H the shadow edge sits at s0 = H / tan(alt) and
+       over(s) = H/s - tan(alt), so a penumbra of p in `over` is a ground-metre width of
+       s0 * p / (tan(alt) + p). At 66 deg, p = 0.42 was 15.5 m on a 220 m caster. Carried
+       across to tan(alt) = 1.0 unchanged it would be **65 m** — a shadow edge four times
+       softer, and now falling on the beach and the shelf where round 5's staircase fight was
+       fought on the apron. 0.10 is 20 m on the same caster: about a third softer than what
+       rounds 5 to 7 shipped, which errs toward no staircase, and the boundary is measured
+       for steps by __navShadow rather than assumed smooth. */
+    sSun[j * NS + i] = 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.10);   // soft penumbra
     let vis = 0;
     for (let a = 0; a < 8; a++){
       const an = a * Math.PI / 4 + 0.31, cx = Math.cos(an), cz = Math.sin(an);
@@ -812,36 +847,67 @@ for (let j = 0; j < NS; j++){
 
    Round 4's cliff material carried no sun-visibility term of any kind: three's
    directional light reaches every triangle whose normal faces it, so every upward-facing
-   surface inside the bowl took unoccluded direct sun. The largest upward-facing surface
-   in the cove is the talus apron — 34 degrees, standing at the foot of the back wall —
-   and at a 66 degree SSE sun its normal takes N.L = 0.582 while the wall above it, whose
-   normal looks WNW, takes 0. That is a factor of seven in direct light, and it is why the
-   apron rendered *paler* than the limestone whatever its albedo was; the inverted tone
-   relationship was a missing shadow, not a wrong colour.
+   surface inside the bowl took unoccluded direct sun. Round 5 added this march because the
+   talus apron then rendered *paler* than the limestone whatever its albedo was: under the
+   SSE sun the apron's normal took N.L 0.582 while the wall above it took 0, and the apron
+   was geometrically in that wall's shadow, so the inversion was a missing shadow rather
+   than a wrong colour.
 
-   The apron is geometrically in that wall's shadow: the sun ray leaving the foot of the
-   wall at z = 178 reaches the wall's own plane at z = 230 having climbed 151 m, and the
-   wall is 200 m tall, so nothing on the apron sees the sun. The same march also puts the
-   southern headland's inner face in shade, which is what CONVENTIONS asks of it.
-   Penumbra width and step schedule match the y = 0 bake so the rock and the sand agree
-   along the line where they meet. */
+   Under the afternoon sun the apron is not in that shadow, and it cannot be: the sun comes
+   from seaward and the apron stands on the seaward side of the wall. Its measured visibility
+   is 1.0 at N.L 0.90 against the wall's 0.58, so the inversion is back and this time it is
+   real light, not a missing occluder. It is answered where it belongs, in MAQUIS and GRAVEL.
+   What the march still does, and what CONVENTIONS still asks of it, is put the southern
+   headland's inner face in shade and throw the southern wall's shadow across the southern
+   end of the crescent. Penumbra width and step schedule match the y = 0 bake so the rock
+   and the sand agree along the line where they meet. */
 function sunVisAt(x, y, z){
   let over = 0;
-  for (let s = 1; s <= 30; s++){
-    const d = s * s * 0.50 + s * 1.7;
-    if (d > 600) break;
+  /* The self-shadow gate, and it is what let the sun move at all.
+
+     `cTop` is the monotone hull of the section: at a given run it returns the height of
+     the tallest row whose own run is no greater, which is the silhouette. The header above
+     says the hull "errs toward more shadow rather than less", and under a SSE sun that was
+     free, because the march left a beach point *inland* and the silhouette it met was the
+     rim, which is the right caster. Under a WSW sun the march leaves a point on the wall's
+     own face *seaward*, and the hull answers with the rim again — the rim's run is smaller
+     than the recess's run, that being what "overhanging" means, so the hull fills the
+     recess with 200 m of solid rock standing in front of the face. Measured: with the sun
+     at 265/45 and the hull untouched, the back wall's inner face came back at
+     `meanSunVis` **0.072** on 37,743 m2 while its N.L was 0.582. The whole wall was still
+     black, and no albedo, bounce or exposure could have found that.
+
+     The real section says the opposite. The rim stands 0.913 of the deepest set-back, so
+     the lip is about 6 m in front of the recess; a ray leaving the face at 45 degrees
+     gains a metre of height per metre of travel, so it clears a 6 m lip within 6 m and
+     the recess is open sky above that. What the height field cannot represent is the lip
+     itself, so the ~14 m band directly under it stays lit where it should be shaded —
+     a 14 m error on a 200 m face, against a 200 m error the other way.
+
+     The gate states it as a rule rather than as a special case: **a surface is never
+     shadowed by rock no taller than its own local silhouette.** For every point whose own
+     hull is 0 — all of the water, all of the sand, the whole y = 0 bake — the gate is a
+     no-op, so the shadow the wall throws across the cove is untouched. */
+  const tSelf = Math.max(cTopAt(x, z), y) + 0.5;
+  // 0.26/1.4 out to 348 m, for the same reason the y = 0 bake was rescheduled: at
+  // tan(alt) = 1.0 nothing past 260 m can shade anything, so the samples belong inside
+  // that band. 34 steps, 10.5 m apart at 100 m of range and 16 m apart at 250 m.
+  for (let s = 1; s <= 34; s++){
+    const d = s * s * 0.26 + s * 1.4;
+    if (d > 360) break;
     const t = cTopAt(x + sunStep.x * d, z + sunStep.y * d);
-    if (t <= 0.5) continue;
+    if (t <= tSelf) continue;
     const o = (t - y - d * sunTan) / Math.max(d, 6);
     if (o > over) over = o;
   }
-  /* Penumbra 0 to 0.55, not the 0.24 the y = 0 bake uses. The bake reads a 256^2 field and
-     gets bilinear smoothing for free; this is evaluated per loft vertex and interpolated
-     across quads 7-9 m wide, so at 0.24 the shadow boundary where the apron's northern end
-     leaves the back wall's shadow was quantised to the quads and printed as a staircase of
-     lit wedges. The wider penumbra spreads the same boundary over six or seven quads.
+  /* Penumbra 0 to 0.13, converted from the old 0.55 the same way the bake's 0.42 became
+     0.10: a width in `over` is a ground-metre width of (H - y) * p / (tan(alt) + p), so
+     0.55 was 19.3 m on a 220 m caster at 66 deg and would have been 78 m at 45 deg. 0.13 is
+     25.5 m — still wider than the bake's, which is the original reason this one is looser:
+     the bake reads a 256^2 field and gets bilinear smoothing for free, while this is
+     evaluated per loft vertex and interpolated across quads 7-9 m wide.
      `over` is negative wherever nothing blocks, so full sun is unaffected. */
-  return 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.55);
+  return 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.13);
 }
 function shadAt(arr, x, z){
   const u = (x - REG.x0) / REG_W * NS - 0.5, v = (z - REG.z0) / REG_H * NS - 0.5;
@@ -1325,7 +1391,27 @@ const RIM_PTS = [];
      "near-black green mass behind the sand" the round-6 critic named as a symptom. What
      survives the palette is CONVENTIONS' "the talus apron is darker than the walls", and that
      holds with room to spare. The measured ratio is reported rather than forced. */
-  const MAQUIS = new THREE.Color(0.052, 0.071, 0.009);
+  /* Scaled 0.42 for the afternoon sun, and this is the number round 7 declined to move.
+     Its reason was that scaling MAQUIS to hold apron/wall at 0.50 needed a 3.3 % albedo and
+     deepened the "near-black green mass behind the sand" the round-6 critic named. That
+     reason has expired, because the *light* on the apron is no longer the shaded light it
+     was solved in. Under the SSE sun the apron stood in the back wall's own shadow — the
+     ray leaving the wall's foot cleared 151 m over 52 m of run against a 200 m wall, so
+     `sunVisAt` gave it nothing. The sun now comes from seaward, the apron is on the seaward
+     side of the wall, and its measured sun visibility is 1.0 at N.L 0.90 against the wall's
+     0.58: a factor of 1.55 in direct light, in the apron's favour, on top of the 200 m face
+     it stands under. With the albedo left alone the apron rendered at luminance 113.9
+     against a wall at 108.6 — **paler than the limestone**, the exact inversion
+     CONVENTIONS calls a failure, arriving from the other direction than in round 4.
+     At 0.42 the apron measures 66-98 against a wall of 93-123, apron/wall 0.64-0.82 over
+     the six colour framings and apron/*lit* wall 0.54-0.80, so "the talus apron is darker
+     than the walls" holds everywhere with margin. It is not near-black: full sun on a 2 %
+     albedo renders a mid olive, and the measured B/R is 0.60-0.68 with G/R near 1.00. The
+     lit-wall denominator is the apples-to-apples one, because the apron is 80 % sunlit and
+     the wall 99 %, so a whole-wall mean carries the shaded southern flank. The old 0.50 from
+     bar-composition-overlook.jpg is reported against, not chased: that photograph is void
+     for colour, and this is a lit-on-lit ratio where 0.50 was a lit-on-shaded one. */
+  const MAQUIS = new THREE.Color(0.021840, 0.029820, 0.003780);
   /* The second material round 6 said the vegetation gradient needed: pale gravel, the
      substrate the stippled zone stands on. Round 6 measured that grading the coverage over
      limestone took the apron from olive to grey-teal at 0.40 coverage, because what shows
@@ -1337,7 +1423,11 @@ const RIM_PTS = [];
      level and therefore an albedo B/R of 0.376. Its luminance is 1.8 times the limestone's,
      which is what "pale" means here and is where the crop puts the gravel against the wall
      standing behind it. */
-  const GRAVEL = new THREE.Color(0.311, 0.268, 0.116);
+  /* Scaled 0.42 with MAQUIS, for the same reason and by the same factor: the gravel is what
+     shows between the tufts, so a substrate left at the old level would have held the apron
+     paler than the wall wherever the stipple opens. The pair is scaled together so the
+     stipple's own contrast, which is what makes the tufts countable, is untouched. */
+  const GRAVEL = new THREE.Color(0.13062, 0.11256, 0.04872);
   let o = 0, maxRim = 0, maxTerr = 0, sunMin = 1, sunApron = 0, sunApronN = 0;
   for (let i = 0; i < M; i++){
     const sx = st[i][0], sz = st[i][1], nx = nrm[i][0], nz = nrm[i][1];
@@ -1456,7 +1546,32 @@ const RIM_PTS = [];
          indirect fill already at its physical ceiling, so lit rock is 1.67 times shaded rock
          in display and no albedo changes that. Lit is placed on the palette's number and
          shaded lands at 0.19-0.30, which is reported rather than hidden. */
-      base.setRGB(0.207 * l, 0.183 * l, 0.143 * l);
+      /* Re-solved for the afternoon sun, and the level moved because the light did, not
+         because the target did. Under the SSE sun the wall's inner face took N.L = -0.359,
+         so the only lit rock in the frame was a 21,542-pixel sliver at grazing incidence
+         and 0.207 was what put *that* sliver on the palette's 0.527. The same albedo under
+         a 265/45 sun, with the inner face at N.L 0.582 and 680,095 lit pixels, rendered
+         `wallSun` at luminance 156.8 against dry sand at 224.3 — a ratio of **0.699** and
+         B/R 0.833, so it failed the level and the warmth clause at once.
+
+         Swept on the live buffer against the same `__navColour` bins, uniform scale first
+         and then the blue channel: 0.63 on red and green puts `wallSun / sandDry` at 0.570
+         on `back-wall` — the wall's own close-up, and the best-sampled pair in the set at
+         680,095 lit-wall against 10,499 dry-sand pixels — inside the 0.53-0.58 the two
+         ungraded photographs bracket. Across the six colour framings the ratio spans
+         0.537 to 0.671, and the spread is the dry-sand bin rather than the wall: `sandDry`
+         itself runs 185 to 229 depending on how much of the berm-height band a camera sees
+         above the gravel zone. 0.545 on blue takes lit rock from B/R 0.833 to **0.747**, the
+         palette's own 0.758 to a hundredth. The extra trim on blue is the round-8 ACES
+         finding running the other way: a lit face sits high enough on the curve that it
+         desaturates, so holding B/R <= 0.80 on a *lit* wall costs blue where holding
+         B/R >= 0.52 on a *shaded* hull used to earn it.
+
+         Shaded rock lands at 0.13-0.27 of the dry sand across the framings, reported rather
+         than forced: one albedo cannot put a face at N.L 0.58 and a face at N.L 0 on the
+         same number, and the palette's two equal rock rows are a wreck's undercut standing
+         a metre above sunlit sand, not a 200 m wall. */
+      base.setRGB(0.13041 * l, 0.11529 * l, 0.077935 * l);
       /* Vegetation, and it lives on the talus apron and on the back of the beach and nowhere
          else in this world. What changes from round 6 is where the coverage is decided.
 
@@ -1550,13 +1665,12 @@ const RIM_PTS = [];
      uCliffBounce — the one-bounce fill inside the bowl, the same BOUNCE vector
      SeaFloor and WaterSurface already carry and the only one of the three surfaces
      that was missing it. The amphitheatre puts a 200 m face on the +Z side of the
-     cove whose normal points seaward, so under a SSE sun it takes no direct light at
-     all; with only three's hemisphere light it renders at 0.29 of the sunlit northern
-     wall, against about 0.7 in reference/bar-composition-overlook.jpg. The missing
-     light is real: a 0.7-albedo shingle berm and a lit turquoise shelf in full sun
-     throw a large diffuse flux back up at the walls. Weighted by how much of each
-     face's hemisphere looks down at that berm, so the overhangs and the notch roofs
-     catch most of it and the cliff top catches none. */
+     cove whose normal points seaward; under the old SSE sun that face took no direct
+     light at all and this fill was the only light on it. It is no longer that: the
+     afternoon sun puts the face at N.L 0.582 and the fill is a fill again, carrying
+     the shaded undercuts, the notch roofs and the overhangs. Weighted by how much of
+     each face's hemisphere looks down at the lit berm, so the overhangs and the notch
+     roofs catch most of it and the cliff top catches none. */
   const CLIFF_GAIN = 1.40;
   /* A copy, not the shared vector: SeaFloor and WaterSurface hold BOUNCE by reference — and
      now a warm one, which is the second half of the fix for grey-blue rock.
@@ -1584,6 +1698,9 @@ const RIM_PTS = [];
     // linear albedo of a closed maquis tuft, the same vector the apron's substrate is graded
     // against, handed to the fragment shader so the stipple mixes toward it per pixel
     sh.uniforms.uMaquis = { value: new THREE.Vector3(MAQUIS.r, MAQUIS.g, MAQUIS.b) };
+    // held by reference below, the same way uCliffBounce is: the apron's tone is the one
+    // the afternoon sun moved furthest and it has to be tunable without a rebuild
+    m.userData.maquisUniform = sh.uniforms.uMaquis;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>',
         '#include <common>\nattribute float aSun;\nattribute float aVeg;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;')
@@ -1666,7 +1783,10 @@ const seaFloorMat = new THREE.ShaderMaterial({
     /* The tuft albedo, the same linear vector the cliff's apron mixes toward, so the stippled
        zone on the beach and the thicket on the apron are one material meeting at the apron's
        toe rather than two that happen to be green. */
-    uMaquis: { value: new THREE.Vector3(0.052, 0.071, 0.009) }
+    /* Scaled 0.42 with the cliff's MAQUIS, and the two have to move together or the
+       stippled zone on the beach and the thicket on the apron stop being one material where
+       they meet at the apron's toe. See the note on MAQUIS in section 6 for the derivation. */
+    uMaquis: { value: new THREE.Vector3(0.021840, 0.029820, 0.003780) }
   },
   vertexShader: /* glsl */`
     attribute float aBeach;
@@ -1772,7 +1892,15 @@ const seaFloorMat = new THREE.ShaderMaterial({
            toward the linear one. A 6 % lift measured 0.877 against dry sand's 0.911 — warmer
            than the dry sand, the wrong way round. 17 % is what holds the palette's ordering,
            wet cooler than dry, after the darkening. */
-        alb *= mix(vec3(1.0), vec3(0.531, 0.542, 0.619), clamp(max(wet, damp), 0.0, 1.0));
+        /* Scaled 0.93 for the afternoon sun. The band's own multiplier is not a luminance
+           ratio, it is a position on the ACES shoulder, and the shoulder moved: dropping the
+           sun from 66 to 45 degrees takes the sand's direct irradiance from 3.05 * 0.914 to
+           3.05 * 0.707, so the dry berm slid down the curve and the same multiplier bought
+           less separation. Measured across the framings the ratio sat at 0.919 to 1.034 with
+           a median of 0.944 against the palette's 0.924, and the local exponent this shader
+           was calibrated with, display = radiance^0.207, puts the correction at
+           (0.924/0.944)^4.83 = 0.90 on radiance. 0.93 is what measured on the frame. */
+        alb *= mix(vec3(1.0), vec3(0.493830, 0.504060, 0.575670), clamp(max(wet, damp), 0.0, 1.0));
         alb = mix(alb, alb * vec3(0.94, 0.955, 0.975), fresh * 0.5);
         /* The swash sheet over the sand is the same material as the foam and takes the
            palette's foam tone, not near-white: (149, 204, 228) normalised is (0.65, 0.89,
@@ -2621,9 +2749,13 @@ function renderReflection(){
    the sand under it - three's Standard BRDF, the declared 1.40 PI conversion
    against SUN_IRR, the same warm one-bounce fill, and per-vertex sun visibility
    marched with the cliff's own sunVisAt so the 200 m wall above actually shades
-   it. SUN_DIR has a +Z component, so the seaward side of the hull takes no direct
-   sun at all and lives on sky and bounce: that is the face BAR-PALETTE.md samples
-   its two rust values from, and it is where the rust target has to hold.
+   it. SUN_DIR now bears 265 deg, so the seaward side of the hull is the side that
+   takes the sun: measured at N.L 0.522 with sun visibility 1.0 over 71.6 m2 of
+   near-vertical exterior plating. That is the face BAR-PALETTE.md samples its two
+   rust values from in both photographs, and it is where the rust target has to
+   hold - now under direct light, which is what re-solved the albedos below. The
+   landward side is the one that lives on sky and bounce, and no registered framing
+   looks at it: every camera in this scene stands seaward of the hull.
 
    Draw calls: two. Everything solid is one merged BufferGeometry with one
    material - shell, deck, bulwark, coaming, poop with its window openings,
@@ -2653,53 +2785,66 @@ const WRECK = {
 const WK = { RUST: 0, PAINT: 1, INNER: 2, DECK: 3, FRAME: 4 };
 
 /* Linear albedos. Set by landing a rendered value, not by looking like a swatch.
-   BAR-PALETTE.md asks for displayed rust at luminance 53-66 of 255 with B/R
-   0.52-0.70, and the surface those numbers come from is the hull's seaward side,
-   which under SUN_DIR takes no direct light at all and lives on sky at B/R 2.07 plus
-   the warm one-bounce fill at B/R 0.47. Solved by measurement rather than by
-   arithmetic: the three channel gains were swept on the live buffer against
-   __navWreck's own readback of the `wreck-side` framing, and (3.2, 4.2, 6.4) on the
-   first guess landed the shaded rust at (73, 57, 44), luminance 59.8, B/R 0.606,
-   G/R 0.788 - inside the band on all three and within a few counts of the 2008
-   photograph's own two rust samples, (76, 64, 53) and (69, 50, 36). Those gains are
-   folded in below.
+   BAR-PALETTE.md asks for displayed rust at luminance 53-66 of 255 with B/R 0.52-0.70,
+   and round 8 solved that on the hull's seaward side while that side was in shade,
+   landing (73, 57, 44) at luminance 59.8 and B/R 0.606 on sky plus the warm one-bounce
+   fill. It also established the method that survives here: the solve runs on **by-eye
+   rectangles** on continuous plating and not on an id-masked mean, because ACES
+   desaturates as it brightens, so the mean sat at 57.9 / 0.564 while the rectangles a
+   critic's eye lands on read 70.6, 76.9 and 78.4. The two rectangles it kept out, the
+   hold seen through the breach and the bilge band, stay out here too.
 
-   The three tones that a per-channel gain would have wrecked are set independently,
-   because the gain is a rust solution and nothing else: at 6.4x on blue the bilge
-   came out with B above R, the teal came out as a saturated cyan and the lettering
-   came out blue-white. */
-/* The second half of the same measurement, and the part that round 7 is the reason for.
-   With the gains above, the id-masked mean of the shaded rust sat at 57.9 with B/R 0.564
-   - mid-band on both - and boxes drawn on the PNG by eye, the way a critic samples, read
-   70.6, 76.9 and 78.4. The mean passed because it averaged bright topsides against the
-   dark bilge and the dark hold interior. The by-eye boxes are what gets judged, so the
-   solve was moved onto them: five fixed rectangles on the aft topside, the aft hull side
-   and two on the bow, swept over (0.74, 0.75, 0.80), (0.76, 0.76, 0.81) and
-   (0.78, 0.77, 0.84). At (0.76, 0.76, 0.81) all four rectangles on continuous plating
-   land inside 53-66 and inside 0.52-0.70 simultaneously: 62.2/0.544, 63.5/0.526,
-   56.8/0.652, 55.6/0.654. The blue gain is 0.81 against 0.76 because at a flat 0.76 the
-   aft side fell to B/R 0.50, just under the floor.
+   ---- re-solved for the afternoon sun, and this is the round's fourth task ----------
+   Round 8 solved these numbers on the premise printed in the header above: "SUN_DIR has a
+   +Z component, so the seaward side of the hull takes no direct sun at all and lives on sky
+   and bounce". That premise is now false, and it was the load-bearing half of the solve. The
+   sun bears 265 deg; the hull's seaward plating faces 304 deg and is measured at N.L 0.522
+   with sun visibility **1.0** over 71.6 m2. The direct term it now takes is
+   albedo * 6.8 * 1.40 / PI * 0.522 = albedo * 1.582 against the albedo * 0.661 of sky plus
+   bounce it had, so the same albedo renders 3.4 times the radiance. Measured: the six by-eye
+   rectangles below went from 116-143 of luminance to nothing the band could contain.
 
-   The two rectangles that stay out are the hold seen through the breach at luminance 18
-   and the bilge band at 36. Both are meant to be dark and both are dark in
-   bar-wreck-earlier.jpg, where the band under the hull is the darkest thing in the frame.
-   Neither is the plating the palette samples, and reporting them as failures rather than
-   excluding them from the measurement is the point. */
+   BAR-PALETTE's rust rows come from a **lit** face in both photographs, so the palette's
+   "rust is dark" has to be carried by a low albedo and by nothing else. Every entry is
+   therefore scaled by one factor rather than re-derived, which keeps every internal
+   relationship round 8 solved — the bilge darkest, the teal not a saturated cyan, the
+   lettering not blue-white — and moves only the level, which is the only thing the light
+   changed. Swept against the boxes: 0.25 on red, 0.2425 on green, 0.2200 on blue.
+
+   The blue trim is round 8's own argument running backwards. It raised blue to 0.81 against
+   0.76 because a *shaded* face fell to B/R 0.50, under the palette's floor. A *lit* face
+   sits high enough on the ACES curve to desaturate instead, so at a flat 0.25 the boxes came
+   back at B/R 0.688-0.789 with two of them over the 0.70 ceiling; 0.22 on blue lands them at
+   0.633-0.677. The paint and deck tones take the scalar 0.25 only, for the same reason round
+   8 kept a per-channel gain off them: the trim is a rust solution and nothing else.
+
+   Solved on by-eye boxes, not on a mean, and the boxes are now in the file: `__navBoxes`
+   reports each rectangle's own id and surface class, which is how two of round 8's five
+   rectangles turned out to have been sitting on surviving paint. All six rust rectangles
+   land inside 53-66 and inside 0.52-0.70 at once — 57.23, 58.82, 58.99, 60.13, 62.18,
+   64.06 at B/R 0.633 to 0.684 — and the id-masked lit-rust mean lands with them at
+   53.5 / 0.653. Every one of those six was read twice, once by `readPixels` inside the
+   render loop and once off the written PNG, agreeing to 0.0005 of one 8-bit level.
+   The two rectangles kept out are the bilge band at 4.57 and the hold seen through the
+   breach at 31.13. Both are meant to be dark, both are dark in bar-wreck-earlier.jpg where
+   the band under the hull is the darkest thing in the frame, and neither is the plating the
+   palette samples. Reported as excluded rather than averaged in. */
 const WCOL = {
-  rust:    new THREE.Color(0.1809, 0.1305, 0.1119),
-  rustDk:  new THREE.Color(0.1217, 0.0894, 0.0812),
-  rustLt:  new THREE.Color(0.2285, 0.1625, 0.1290),
-  bilge:   new THREE.Color(0.0695, 0.0516, 0.0437),
-  teal:    new THREE.Color(0.0600, 0.1200, 0.1200),
-  green:   new THREE.Color(0.0760, 0.1200, 0.0840),
-  inner:   new THREE.Color(0.0476, 0.0331, 0.0282),
-  /* The deck and the box tops face up into a 66 deg sun, so they take 3.05 of
-     irradiance where the seaward side takes 0.46 of sky. At the rust albedo they
-     rendered at luminance 130 and up, which is the palette's "bright orange rust"
-     failure arriving through the one surface that cannot avoid the sun. Halved. */
-  deck:    new THREE.Color(0.0893, 0.0688, 0.0676),
-  pale:    new THREE.Color(0.3400, 0.3190, 0.2850),
-  red:     new THREE.Color(0.2550, 0.0720, 0.0640)
+  rust:    new THREE.Color(0.045225, 0.031646, 0.024618),
+  rustDk:  new THREE.Color(0.030425, 0.021680, 0.017864),
+  rustLt:  new THREE.Color(0.057125, 0.039406, 0.028380),
+  bilge:   new THREE.Color(0.017375, 0.012513, 0.009614),
+  teal:    new THREE.Color(0.015000, 0.030000, 0.030000),
+  green:   new THREE.Color(0.019000, 0.030000, 0.021000),
+  inner:   new THREE.Color(0.011900, 0.008027, 0.006204),
+  /* The deck and the box tops are the one surface that cannot avoid the sun, and at 45 deg
+     of altitude they take N.L 0.707 where they took 0.914 — 0.77 of the direct light, and
+     still five times what the plating gets from sky and bounce alone. Round 8 halved this
+     tone against a 66 deg sun to keep it out of the palette's "bright orange rust" failure;
+     the halving stands and the scalar above is applied on top of it. */
+  deck:    new THREE.Color(0.022325, 0.017200, 0.016900),
+  pale:    new THREE.Color(0.085000, 0.079750, 0.071250),
+  red:     new THREE.Color(0.063750, 0.018000, 0.016000)
 };
 
 // --- the hull's defining curves, all in metres, u from the stem ---------------
@@ -3288,30 +3433,54 @@ function wreckClearance(x, y, z, cap){
   scene.add(wreckMesh);
 
   /* ---- the contact shadow on the sand. Alpha-blended, so it is the wreck's second
-     and last draw call. Sun altitude 66 deg puts the shadow 5.3/tan(66) = 2.4 m from
-     the hull toward NNW, which is where SUN_DIR sends it. Black at 0.52 rather than
-     opaque: a shadow on this beach still collects sky and the bounce off the wall. */
+     and last draw call. Black at 0.52 rather than opaque: a shadow on this beach still
+     collects sky and the bounce off the sunlit sand around it.
+
+     Swept, not translated, and the altitude is why. At 66 degrees the offset was
+     5.32/tan(66) = 2.37 m, less than the hull's own 6.2 m of beam, so translating a padded
+     footprint bodily by it kept the dark under the keel and read as contact. At 45 degrees
+     the offset is 5.32/tan(45) = **5.32 m**, nearly the whole beam, and the same rigid
+     translation would have lifted the patch off the hull and left it lying beside the wreck
+     as a separate stain with lit sand under the keel.
+
+     A real shadow is the hull's silhouette swept along the sun ray, so the alpha is now the
+     minimum distance to the footprint over the whole offset rather than at its end: the
+     patch stays black where the keel meets the sand and reaches 5.32 m toward bearing 85
+     degrees, which is where the shadow of a 5.32 m deck edge belongs. The offset is resolved
+     into the hull's own (u, v) so the sweep follows the 7 degrees of yaw. Eleven samples of
+     `s` at a 60x18 grid, at build time, once. */
   let shadowOffsetM = 0;
   {
-    const NU = 60, NV = 18, pad = 4.6;
+    const NU = 60, NV = 18, pad = 4.6, NS_SWEEP = 11;
     const off = new THREE.Vector3(-SUN_DIR.x, 0, -SUN_DIR.z).normalize()
                   .multiplyScalar(W.poopDeck / Math.tan(THREE.MathUtils.degToRad(SUN_ALT)));
     shadowOffsetM = off.length();
+    // the same offset expressed in hull coordinates, so the sweep runs along and across
+    const offL = off.clone().applyQuaternion(
+      new THREE.Quaternion().setFromRotationMatrix(M4).invert());   // (u, _, v) in hull space
+    // the grid has to cover the swept footprint, so it grows on whichever side the sweep runs
+    const u0 = -pad + Math.min(0, offL.x), u1 = W.loa + pad + Math.max(0, offL.x);
+    const v0 = -pad + Math.min(0, offL.z), v1 =          pad + Math.max(0, offL.z);
     const sp = new Float32Array(NU * NV * 3), sc = new Float32Array(NU * NV * 4);
     const idx = [];
     const p = new THREE.Vector3();
     for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++){
-      const u = -pad + (W.loa + 2 * pad) * i / (NU - 1);
-      const v = -pad + 2 * pad * j / (NV - 1);
+      const u = u0 + (u1 - u0) * i / (NU - 1);
+      const v = v0 + (v1 - v0) * j / (NV - 1);
       p.set(u, 0, v).applyMatrix4(M4);
-      const uu = Math.max(0, Math.min(W.loa, u));
-      const hb = halfB(uu) * sectF(0.55) + 0.35;
-      // distance outside the hull's own footprint, in metres, along and across
-      const dAlong = Math.max(0, Math.max(-u, u - W.loa));
-      const dCross = Math.max(0, Math.abs(v) - hb);
-      const d = Math.hypot(dAlong, dCross);
+      // nearest point of the swept footprint: the footprint translated by s * offL, s in [0,1]
+      let d = 1e9;
+      for (let k = 0; k < NS_SWEEP; k++){
+        const s = k / (NS_SWEEP - 1);
+        const us = u - s * offL.x, vs = v - s * offL.z;
+        const uu = Math.max(0, Math.min(W.loa, us));
+        const hb = halfB(uu) * sectF(0.55) + 0.35;
+        const dAlong = Math.max(0, Math.max(-us, us - W.loa));
+        const dCross = Math.max(0, Math.abs(vs) - hb);
+        d = Math.min(d, Math.hypot(dAlong, dCross));
+      }
       const a = 0.52 * Math.pow(Math.max(0, 1 - d / 3.4), 1.7);
-      const q = new THREE.Vector3(p.x + off.x, 0, p.z + off.z);
+      const q = new THREE.Vector3(p.x, 0, p.z);
       sp[(i*NV+j)*3] = q.x; sp[(i*NV+j)*3+1] = shoreY(q.x, q.z) + 0.055; sp[(i*NV+j)*3+2] = q.z;
       sc[(i*NV+j)*4] = 0.06; sc[(i*NV+j)*4+1] = 0.055; sc[(i*NV+j)*4+2] = 0.05;
       sc[(i*NV+j)*4+3] = a;
@@ -4520,15 +4689,18 @@ window.__navWreck = function (name, tSec){
       const c = Math.round(ids[i+1] / 255 * 8), sun = ids[i+2] / 255;
       add('all', i);
       add(CL[c] || ('cls' + c), i);
-      /* The split the palette actually needs. `sun` here is aSun * max(N.L, 0), so
-         `rustShade` is the hull's seaward and inboard plating - the surface both
-         photographs sample their rust from, and the set the palette's band applies to -
-         while `rustSun` is the bow's forward plating and the deck edges, which take a
-         66 deg sun at 3.05 of irradiance against 0.46 of sky and are legitimately
-         brighter. Reported separately rather than averaged into one number. */
+      /* The split the palette needs, and which side of it carries the target moved with
+         the sun. `sun` here is aSun * max(N.L, 0). Under the SSE sun `rustShade` was the
+         hull's seaward and inboard plating and it was the set the palette's band applied
+         to; under a 265/45 sun the seaward plating takes N.L 0.522 at visibility 1.0, so
+         **`rustSun` is now the surface both photographs sample** and `rustShade` is the
+         hold's interior, the bilge and the landward side, which no registered framing
+         sees. The distribution below therefore runs on the lit set. Leaving it on the
+         shaded set would have reported `decilesInBand` 0 for a hull whose lit plating is
+         inside the band on every rectangle, which is worse than no measurement. */
       if (c === 0){
         add(sun > 0.05 ? 'rustSun' : 'rustShade', i);
-        if (sun <= 0.05) rustPx.push(i);
+        if (sun > 0.05) rustPx.push(i);
       }
     }
     const stat = a => { const R = a.r/a.n, G = a.g/a.n, B = a.b/a.n;
@@ -5170,6 +5342,228 @@ window.__navEdges = function (name, thr){
   });
   renderer.info.reset();
   return out;
+};
+/* By-eye boxes on a registered framing, read off the same canvas the ratios are read off.
+   Round 8's finding is the reason this exists in the file rather than in a transcript: ACES
+   desaturates as it brightens, so a masked mean inside a band is not a component inside a
+   band — the id-masked rust mean sat at 57.9 with B/R 0.564 while rectangles a critic's eye
+   lands on read 70.6, 76.9 and 78.4. That solve was done on five rectangles typed into a
+   console and is not reproducible from the repository. `rects` is a list of
+   [x, y, w, h, label] in canvas pixels with the origin at the TOP LEFT, the way a crop is
+   read off a PNG, and each box comes back with its mean sRGB, luminance and ratios. */
+window.__navBoxes = function (name, rects, tSec){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveTime = waterMat.uniforms.uTime.value;
+  if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec; seaFloorMat.uniforms.uTime.value = tSec; }
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);  const ids = Uint8Array.from(idBuf);
+    const px = canvasRead(pr, W, H);
+    /* A box drawn by eye is a conjecture about what is under it, so each one reports what
+       the id pass says it sits on. Round 8's rust solve landed two of five rectangles on
+       surviving paint without knowing it: paint is not gated by the rust class, so those
+       boxes answered a 0.41 albedo sweep with 0.60 of movement. `purity` is the fraction of
+       the box on the dominant id and, for the wreck, on the dominant surface class. */
+    const NAMES = {}; for (const k in ID) NAMES[ID[k]] = k.toLowerCase();
+    const CLS = ['rust', 'paint', 'inner', 'deck', 'frame'];
+    return rects.map(([bx, by, bw, bh, label]) => {
+      let r = 0, g = 0, b = 0, n = 0, clip = 0;
+      const idn = {}, cln = {};
+      for (let y = by; y < by + bh; y++) for (let x = bx; x < bx + bw; x++){
+        if (x < 0 || x >= W || y < 0 || y >= H) continue;
+        const i = ((H - 1 - y) * W + x) * 4;      // readPixels is bottom-up
+        r += px[i]; g += px[i + 1]; b += px[i + 2]; n++;
+        if (px[i] >= 254 && px[i + 1] >= 254 && px[i + 2] >= 254) clip++;
+        const nm = NAMES[ids[i]] || ('id' + ids[i]);
+        idn[nm] = (idn[nm] || 0) + 1;
+        if (ids[i] === ID.WRECK){
+          const c = CLS[Math.round(ids[i + 1] / 255 * 8)] || 'cls?';
+          const lit = ids[i + 2] > 13 ? 'lit' : 'shade';
+          const key = c + '.' + lit; cln[key] = (cln[key] || 0) + 1;
+        }
+      }
+      if (!n) return { label, px: 0 };
+      const R = r / n, G = g / n, B = b / n;
+      const top = o => { let k = null, v = -1; for (const q in o) if (o[q] > v){ v = o[q]; k = q; } return k ? [k, +(v/n).toFixed(3)] : null; };
+      return { label, box: [bx, by, bw, bh], px: n,
+               srgb: [Math.round(R), Math.round(G), Math.round(B)],
+               lum: +(0.2126 * R + 0.7152 * G + 0.0722 * B).toFixed(1),
+               BoverR: +(B / Math.max(R, 1e-6)).toFixed(3),
+               GoverR: +(G / Math.max(R, 1e-6)).toFixed(3), clipPx: clip,
+               on: top(idn), surface: top(cln) };
+    });
+  });
+  waterMat.uniforms.uTime.value = saveTime;
+  seaFloorMat.uniforms.uTime.value = saveTime;
+  renderer.info.reset();
+  return out;
+};
+/* ---- the light itself, measured on the geometry it has to land on ----
+   CONVENTIONS "Afternoon, sun in the west" fixes the sun by a requirement on two surfaces
+   rather than by a compass bearing, so the requirement has to be a number that can be
+   re-run against the mesh instead of a claim in a report. Both surfaces are selected by
+   rule, not by hand:
+
+     back wall inner face   cliff class 2 (wall proper, below the rim zone) with its
+                            centroid at z >= 150, |x| <= 90 and 25 m <= y <= 195 m. The
+                            loft is wound with its normal pointing landward, so the face
+                            three shades — DoubleSide flips `normal` by gl_FrontFacing —
+                            is the negated one, and that is the one used here.
+     wreck seaward plating  hull class rust or paint, `aOccW` > 0.95 at all three vertices
+                            so it is outside the hull's envelope rather than inside it,
+                            |n.y| <= 0.25 so it is plating and not deck or bilge, outward
+                            normal (away from the hull's own principal axis) with
+                            n.z <= -0.50, and y >= 2 m so the bilge band is excluded.
+
+   Everything is area-weighted, because a triangle count weights a 0.1 m stanchion facet
+   the same as 3 m of hull side. `meanSunVis` is the marched visibility that gates the
+   direct term, so a face with N.L = 0.6 and visibility 0 is reported as taking no sun. */
+function lightSurfaces(){
+  const cg = window.__navCliffs.geometry, wg = wreckMesh.geometry;
+  const cp = cg.attributes.position.array, ci = cg.index.array,
+        ccl = cg.attributes.aClass.array, csn = cg.attributes.aSun.array;
+  const wp = wg.attributes.position.array, wi = wg.index.array,
+        wcl = wg.attributes.aClsW.array, woc = wg.attributes.aOccW.array,
+        wsn = wg.attributes.aSun.array;
+  const tri = (P, a, b, c) => {
+    const ax=P[a*3],ay=P[a*3+1],az=P[a*3+2], bx=P[b*3],by=P[b*3+1],bz=P[b*3+2],
+          cx=P[c*3],cy=P[c*3+1],cz=P[c*3+2];
+    const ux=bx-ax,uy=by-ay,uz=bz-az, vx=cx-ax,vy=cy-ay,vz=cz-az;
+    let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
+    const L=Math.hypot(nx,ny,nz);
+    return { n: L > 0 ? [nx/L, ny/L, nz/L] : [0,1,0], area: 0.5*L,
+             c: [(ax+bx+cx)/3, (ay+by+cy)/3, (az+bz+cz)/3] };
+  };
+  const wall = [];
+  for (let t = 0; t < ci.length; t += 3){
+    const a=ci[t], b=ci[t+1], c=ci[t+2];
+    if (ccl[a] < 1.5 || ccl[a] > 2.5) continue;
+    const T = tri(cp, a, b, c);
+    if (T.c[2] < 150 || Math.abs(T.c[0]) > 90 || T.c[1] < 25 || T.c[1] > 195) continue;
+    wall.push({ n: [-T.n[0], -T.n[1], -T.n[2]], area: T.area,
+                sun: (csn[a] + csn[b] + csn[c]) / 3 });
+  }
+  // the hull's own axis, so "outward" needs no hand-picked reference point
+  const raw = [];
+  for (let t = 0; t < wi.length; t += 3){
+    const a=wi[t], b=wi[t+1], c=wi[t+2];
+    if (wcl[a] > 1.5) continue;
+    if (!(woc[a] > 0.95 && woc[b] > 0.95 && woc[c] > 0.95)) continue;
+    const T = tri(wp, a, b, c);
+    if (Math.abs(T.n[1]) > 0.25 || T.c[1] < 2.0) continue;
+    raw.push({ ...T, sun: (wsn[a] + wsn[b] + wsn[c]) / 3 });
+  }
+  let cx=0, cy=0, cz=0;
+  for (const t of raw){ cx += t.c[0]; cy += t.c[1]; cz += t.c[2]; }
+  cx /= raw.length; cy /= raw.length; cz /= raw.length;
+  let A = [1, 0, 0];
+  for (let it = 0; it < 60; it++){
+    let ax=0, ay=0, az=0;
+    for (const t of raw){
+      const dx=t.c[0]-cx, dy=t.c[1]-cy, dz=t.c[2]-cz, d=dx*A[0]+dy*A[1]+dz*A[2];
+      ax += dx*d; ay += dy*d; az += dz*d;
+    }
+    const L = Math.hypot(ax, ay, az); A = [ax/L, ay/L, az/L];
+  }
+  const hull = [];
+  for (const t of raw){
+    const dx=t.c[0]-cx, dy=t.c[1]-cy, dz=t.c[2]-cz, d=dx*A[0]+dy*A[1]+dz*A[2];
+    const rx=dx-A[0]*d, ry=dy-A[1]*d, rz=dz-A[2]*d;
+    const s = (t.n[0]*rx + t.n[1]*ry + t.n[2]*rz) >= 0 ? 1 : -1;
+    const n = [t.n[0]*s, t.n[1]*s, t.n[2]*s];
+    if (n[2] > -0.50) continue;
+    hull.push({ n, area: t.area, sun: t.sun });
+  }
+  return { wall, hull, hullAxis: A };
+}
+window.__navLight = function (){
+  const S = lightSurfaces();
+  // bearing of a horizontal direction in this world's compass basis
+  const bearing = v => {
+    const c = v[0] * NORTH.x + v[2] * NORTH.z, s = v[0] * EAST.x + v[2] * EAST.z;
+    return +(((Math.atan2(s, c) * 180 / Math.PI) + 360) % 360).toFixed(1);
+  };
+  const stat = set => {
+    let a=0, ndl=0, ok=0, vis=0, dir=0, mn=[0,0,0];
+    for (const t of set){
+      const d = Math.max(0, t.n[0]*SUN_DIR.x + t.n[1]*SUN_DIR.y + t.n[2]*SUN_DIR.z);
+      a += t.area; ndl += d*t.area; vis += t.sun*t.area; dir += d*t.sun*t.area;
+      if (d >= 0.5) ok += t.area;
+      mn[0] += t.n[0]*t.area; mn[1] += t.n[1]*t.area; mn[2] += t.n[2]*t.area;
+    }
+    const L = Math.hypot(mn[0], mn[1], mn[2]);
+    return { tris: set.length, areaM2: +a.toFixed(1), meanNdL: +(ndl/a).toFixed(3),
+             fracAreaNdLge05: +(ok/a).toFixed(3), meanSunVis: +(vis/a).toFixed(3),
+             meanDirect: +(dir/a).toFixed(3),
+             meanNormal: mn.map(v => +(v/L).toFixed(3)),
+             meanNormalBearingDeg: bearing([mn[0]/L, mn[1]/L, mn[2]/L]) };
+  };
+  return {
+    azDeg: SUN_AZ, altDeg: SUN_ALT, dirToSun: SUN_DIR.toArray().map(v => +v.toFixed(4)),
+    shadowBearingDeg: +((SUN_AZ + 180) % 360).toFixed(1),
+    shadowLengthPerMetreOfHeight: +(1 / sunTan).toFixed(3),
+    requirement: 'CONVENTIONS: back wall inner face and wreck seaward side both N.L >= 0.5',
+    backWallInner: stat(S.wall), wreckSeaward: stat(S.hull),
+    hullAxis: S.hullAxis.map(v => +v.toFixed(3))
+  };
+};
+/* Where the shadow falls, read off the same two fields the shading reads: `sSun` for
+   anything at sea level and `sunVisAt` at the ground's own height for the beach. Each
+   transect walks from seaward to inland at 0.5 m and reports the first crossing of
+   visibility 0.5, so "the shadow line is at z = ..." is a measurement. `stepMaxM` is the
+   largest jump in that boundary between neighbouring transects: a staircase quantised to
+   the march or to the caster grid shows up there and nowhere else. */
+window.__navShadow = function (dxBeach, dxWater){
+  const dxB = dxBeach || 2, dxW = dxWater || 4;
+  const cross = (sample, z0, z1) => {
+    let prev = null, prevZ = z0;
+    for (let z = z0; z <= z1; z += 0.5){
+      const v = sample(z);
+      if (prev !== null && ((prev - 0.5) * (v - 0.5) <= 0) && prev !== v)
+        return { z: +(prevZ + 0.5 * (0.5 - prev) / (v - prev)).toFixed(2), from: prev < v ? 'shade' : 'sun' };
+      prev = v; prevZ = z;
+    }
+    return null;
+  };
+  const beach = [], water = [];
+  let litN = 0, allN = 0;
+  for (let x = -108; x <= 82; x += dxB){
+    const wl = waterlineZ(x);
+    let foot = 0;
+    for (const p of WALL_PTS) if (Math.abs(p[0] - x) < 14 && p[1] > foot) foot = p[1];
+    if (foot <= wl + 2) continue;
+    const f = z => sunVisAt(x, shoreY(x, z), z);
+    let lit = 0, n = 0;
+    for (let z = wl; z <= foot; z += 1.0){ n++; if (f(z) >= 0.5) lit++; }
+    litN += lit; allN += n;
+    beach.push({ x, waterlineZ: +wl.toFixed(1), footZ: +foot.toFixed(1),
+                 litFrac: +(lit / n).toFixed(3), edge: cross(f, wl, foot) });
+  }
+  for (let x = -124; x <= 124; x += dxW){
+    const wl = waterlineZ(x);
+    const f = z => shadAt(sSun, x, z);
+    let lit = 0, n = 0;
+    for (let z = -215; z <= wl; z += 2.0){ if (!inSea(x, z)) continue; n++; if (f(z) >= 0.5) lit++; }
+    if (!n) continue;
+    water.push({ x, litFrac: +(lit / n).toFixed(3), edge: cross(f, -215, wl) });
+  }
+  const step = arr => {
+    let m = 0, at = null, prev = null;
+    for (const r of arr){
+      if (r.edge && prev && prev.edge){
+        const d = Math.abs(r.edge.z - prev.edge.z);
+        if (d > m){ m = d; at = [prev.x, r.x]; }
+      }
+      prev = r;
+    }
+    return { stepMaxM: +m.toFixed(2), betweenX: at };
+  };
+  return {
+    sun: { azDeg: SUN_AZ, altDeg: SUN_ALT, shadowBearingDeg: +((SUN_AZ + 180) % 360).toFixed(1) },
+    beach: { transects: beach.length, litFracOfSamples: +(litN / Math.max(allN, 1)).toFixed(3),
+             boundary: step(beach), perTransect: beach },
+    water: { transects: water.length, boundary: step(water), perTransect: water }
+  };
 };
 window.__navTone = function (name, width){
   const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };

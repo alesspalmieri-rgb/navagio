@@ -142,6 +142,30 @@ Un effetto reale sopravvive e il builder ci ha costruito contro: dentro un fotog
 
 9 draw call, 440.986 triangoli, 60-61 fps con focus, console pulita, 10/10 inquadrature registrate.
 
+## Round 09 — luce del pomeriggio
+
+Decisione dell'utente dopo aver visto il relitto contro una parete nera. **55 min, 414k token.**
+
+Sole `az 265° / alt 45°`, direzione `(−0,3265 · +0,7071 · −0,6272)`. `N·L` misurato: parete di fondo **0,582** su 37.743 m², fasciame a mare del relitto **0,522** su 71,6 m².
+
+**Tre mie invarianti corrette dalla misura.** «Azimut WSW» era insoddisfacibile: il fasciame a mare guarda a bearing 304°, quindi a 45° ammette solo 259°-349°, e il mio vettore d'esempio a 247,5° dava 0,367 sul relitto. La direzione delle ombre era giusta e la mia inferenza no: il caster sta al bordo **sud**, quindi l'ombra copre il terzo meridionale della mezzaluna, 34 m su 196,3, e la parte **nord** è quella che resta illuminata — 381 transetti, frazione illuminata della spiaggia 0,859. E «bianco accecante» contro rapporto 0,527 non possono valere insieme: ha seguito il rapporto, parete a **0,570** della sabbia asciutta.
+
+Rapporti della palette nella luce nuova: roccia B/R illuminata **0,713-0,760** e in ombra 0,559-0,680; calcare al sole / sabbia asciutta **0,570** sul close-up della parete; bagnato/asciutto **0,927** su `shore-band`; schiuma meno blu dell'acqua su 12 campioni su 12; ruggine, sei rettangoli a occhio, luminanza **57,2-64,1** e B/R **0,633-0,684**, tutti dentro banda su entrambi gli assi.
+
+**Il blocco vero era il caster hull.** `cTop` è la silhouette monotona, e il run del rim è minore di quello del recesso — è cosa significa strapiombare — quindi marciando verso mare dalla faccia stessa della parete risponde col rim e riempie il recesso con 200 m di roccia solida: sole spostato e caster invariato dava `meanSunVis` **0,072** sulla parete di fondo. Risolto con una regola dichiarata: una superficie non è mai ombreggiata da roccia non più alta della propria silhouette locale.
+
+Penumbra convertita invece di trasportata: una penumbra è una larghezza a terra `s0·p/(tan α + p)`, quindi 0,42 valeva 15,5 m a 66° e sarebbe valsa **65 m** a 45°.
+
+**La ricetta dell'audit che avevo scritto non funziona in generale**: un `requestAnimationFrame` registrato da fuori gira **prima** della callback dell'app, perché l'app si ri-registra alla fine della propria, quindi legge il buffer già presentato e restituisce zeri. Dal mio console ha funzionato per ordine fortunato, dentro un builder ha dato tutto nero. Corretta in `CONVENTIONS.md`: si avvolge `renderer.render`.
+
+Preservato: ogni numero strutturale identico contro `HEAD`, con due eccezioni intenzionali (`wreck.sunVisMin` 0 → 0,05 e offset dell'ombra di contatto 2,37 → 5,32 m, spazzata invece che traslata perché 5,32 m è quasi tutto il baglio). 10/10 inquadrature, deriva 0,0000 m su 20 chiamate, 9 draw call, 440.986 triangoli, 60-61 fps con focus, console pulita.
+
+**Cattura del lead auditata**: differenza zero su 24 canali su `wreck-side`, media di fotogramma (134,2 · 129,4 · 112,4).
+
+## Prossimo componente
+
+`CliffSurface`. Con la luce a posto, il difetto dominante è quello che il critico misurava dal round 7: la roccia non ha **modulazione a piccola scala** — energia di bordo locale 1,2-1,9 contro 12-29 delle fotografie. Sono gusci lisci con banding di quad. È l'unico componente eroe mai schedulato.
+
 ## Stato
 
 Pilota chiuso a due round su tre. Il terzo girerebbe sullo stesso protocollo e non testa niente di nuovo. Le conclusioni stanno in `PROTOCOL-v2.md` e in `CONVENTIONS-delta.md`.
