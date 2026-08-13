@@ -189,6 +189,30 @@ Colore verificato ridisegnando i box: tre su otto presi dal fotogramma intero er
 
 Riordino deliberato: la falesia è a bersaglio e il resto è polish, le barche sono una richiesta esplicita, il file è libero.
 
+## Round 11 — due Wally all'ancora, costruiti
+
+**100 min, 537k token, 278 tool call.**
+
+Dimensioni: 12,20 / 3,60 / 2,30 m e 18,30 / 4,90 / 3,30 m; alberi 17,50 e 25,50 m sul ponte; bordo libero a poppa 0,90 e 1,10 m. Frazione del relitto **0,359 e 0,538** contro 0,36 e 0,54 di specifica; albero del grande a 0,1294 del rim contro «circa un ottavo».
+
+Posizioni con acqua sotto la chiglia **2,13 m** e **1,67 m**; catenaria risolta a scope 4:1, ingresso in acqua 2,87 e 2,25 m avanti al musone, 37,8° e 37,5° al musone.
+
+**I primi ormeggi sono falliti sulla luce, non sulla profondità.** Scelti a x = −86 e −95 sulla sola batimetria, tornavano con visibilità del sole **0,000 su tutti i 6.844 vertici**: la parete meridionale ombreggia ogni stazione di piattaforma a x ≤ −68. L'oggetto più scuro della cala, non illuminato, contro una parete non illuminata. Spostati a nord.
+
+Colore risolto, non scelto: scafo media **(37,45,45) lum 43,6 B/R 1,210** contro (37,45,45) / 43,3 / 1,216 della barra. Boma B/R **1,089** contro 1,090. E una scoperta che vale oltre questo componente: **un albedo è risolto solo contro un'inquadratura dichiarata** — spostando la camera da 54 m/fov 28 a 30 m/fov 50 la media dello scafo è caduta a (34,42,42), perché il livello di un clearcoat scuro dipende dall'angolo da cui lo guardi. Ha risolto due volte.
+
+Ha anche **riverificato la barra da solo**: 2 box su 8 fuori dalla superficie che nominavano, scartati.
+
+Riflessione: env map bakeata **una volta** con `PMREMGenerator` da una cube camera a 256 fra i due ormeggi, cablata solo al termine speculare — **0 draw call per frame**. A intensità 1,35 lo specchio si mangiava lo scafo: con albedo a zero il fianco leggeva ancora (0,28,35) e B/R 4,7, perché il riflesso lì è piattaforma turchese e cielo e non contiene rosso. Specchio sull'acqua via layer 2, misurato A/B: sotto lo scafo l'acqua perde 7,0 e 9,7 di luminanza, il controllo lontano 0,7 e 0,3.
+
+Movimento su tre frame a 3,5 s: la **testa d'albero spazza 1,351 m mentre il punto d'ancora si muove di 12 mm**. Ruota sull'ancora, non trasla.
+
+Costo: **11 draw call, 462.654 triangoli**, e 10.834 triangoli portano due scafi, due armi, tutte le ferramenta e due catene in **una geometria unica con un materiale** — due matrici di modello come uniform selezionate per vertice, quindi yaw, rollio, beccheggio e sollevamento indipendenti non costano una seconda chiamata. 8,3-12,4 ms per frame su cinque inquadrature, tutte dentro 16,7. 12/12 inquadrature registrate.
+
+**Regola dichiarata che vale per tutti i round futuri**: una camera scelta prima che un oggetto esistesse non viene ri-scelta da quell'oggetto. Il grande costava a `deep-basin` lo 0,98 % dei pixel e ne avrebbe spostato la camera da z 58 a z 30 per nient'altro che la propria comparsa. Otto inquadrature su dieci restano invariate anche contandolo.
+
+**Due errori di processo miei.** Ho usato `git add -A` mentre un builder scriveva, e il commit `c8dac48` ha catturato il suo `index.html` a metà più un file temporaneo di A/B; rimosso e messo in `.gitignore`. E l'audit di cattura è fallito con diff 279 perché avevo scelto i punti a mano su superfici in movimento: 48 punti su 54 di una griglia erano statici, i sei restanti erano acqua e scafi che oscillano. Con dodici punti **selezionati empiricamente** — letti due volte a 1,4 s e tenuti solo gli invarianti — diff zero. Convenzione corretta.
+
 ## Prossimo componente
 
 `CliffSurface`. Con la luce a posto, il difetto dominante è quello che il critico misurava dal round 7: la roccia non ha **modulazione a piccola scala** — energia di bordo locale 1,2-1,9 contro 12-29 delle fotografie. Sono gusci lisci con banding di quad. È l'unico componente eroe mai schedulato.
