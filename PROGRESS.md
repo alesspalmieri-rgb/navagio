@@ -94,6 +94,32 @@ Quindi «cappello di arbusti lungo il rim» in `BAR-world.md` caratteristica 6 e
 
 **Terza occorrenza dello stesso errore.** Round 1-2: linea navy netta, bassofondo lattiginoso, riflessi smeraldo, banda di glitter. Round 3-5: test di silhouette Goodhart-abile, geometria del sole, sezione contraddittoria, clausola cielo insoddisfacibile. Round 6: cappello di arbusti. Il pattern non è la barra scritta contro la barra fotografica — è che **una caratteristica asserita guardando il fotogramma intero è una congettura**. La foto è 1920×1280 e la cala ne occupa una frazione. Regola aggiunta alla barra: ritagliare e ingrandire la regione di cui parla una caratteristica prima di scriverla e prima di scoreare contro di essa.
 
+## Round 07 — colore misurato
+
+**Build** — 60 min oltre un 529 che ha ucciso il primo tentativo a metà, 486k token. Ripreso lo stesso agente dal transcript invece di rilanciarlo, con lo stato verificato dal lead in mano.
+
+Bersagli della palette, misurati dal builder in canvas readback: roccia B/R **0,688-0,798** su ogni faccia (round 6: 0,979 al sole, 1,055 in ombra); calcare al sole / sabbia asciutta **0,531** contro bersaglio 0,527 (round 6: 0,898); bagnato/asciutto **0,927** contro 0,924 (round 6: 0,803); schiuma B/R ÷ acqua B/R **0,71** contro 0,702.
+
+Bordo rettilineo del cuneo turchese: era `z = waterlineZ(x) − edgeT(x)`, con lunghezze d'onda 532 m e 206 m che si cancellavano contro la parabola della battigia sugli 85 m che una camera di bacino vede. Fit a una retta peggiorato **30 volte**.
+
+Foschia esonerata dalla misura: `FogExp2` dà 0,00225 a 250 m, sotto un quarto di percento dentro la cala. Il «grigio nebbioso» del round 6 era la spalla ACES più un fill neutro freddo. Ora la parete lontana è **più** satura della vicina.
+
+Gradino riga 7→8: da 4,02-5,97 m rivolti in alto a 48,6-54° a **2,20-3,27 m a 72,5-75,5°**. Sopravvissuto a tre round di lavoro sul collare perché `__navBase` si fermava alla riga 8.
+
+Due bug d'infrastruttura trovati e sanati: `idResize` leggeva `camera.aspect`, quindi la ricerca delle inquadrature girava a qualunque aspect il modulo eseguisse — caricato a 1,056 e catturato a 1,7122, `mouth` falliva la clausola roccia e non registrava mai, **e ogni frazione di clausola apparteneva a un fotogramma che nessuno vedeva**. E `GLSL_COMMON` viene compilato nei vertex shader, quindi `fwidth` lì dentro uccideva silenziosamente il materiale id dell'acqua e azzerava ogni conteggio di pixel d'acqua nella ricerca.
+
+**Verdetto critico mondo** — `bar_wins`. Sintomo: ogni superficie di roccia è un campo grigio liscio attraversato da bande orizzontali larghe, **senza modulazione a piccola scala** — energia di bordo locale 1,2-1,9 contro 12-29 delle fotografie — dove le foto mostrano pietra calda modulata a ogni scala.
+
+**Conflitto di misura, non risolto e importante.** Il critico misura sui PNG numeri incompatibili con quelli del builder sulla stessa scena: roccia al sole B/R **0,99** contro 0,78, parete/sabbia **0,68** contro 0,53, bagnato/asciutto **0,82** contro 0,927, schiuma **(243,243,243)** contro una lace desaturata. Il builder legge il canvas, il critico legge lo screenshot. Un tentativo di leggere gli stessi pixel con `readPixels` fuori dal loop di render ha restituito nero, perché senza `preserveDrawingBuffer` il buffer è già presentato.
+
+**Conseguenza di protocollo**: il giudice guarda il PNG, quindi la conformità va misurata sul PNG. Un builder che misura il canvas misura una cosa che il giudice non vede mai.
+
+## Errore di sequenza del lead
+
+Sette round su massing e colore, e il **relitto non è mai partito**. Ogni round chiudeva difetti e ne apriva di nuovi sullo stesso componente, e io ho continuato a nutrire il componente che aveva un critico attivo. Il loop genera lavoro indefinitamente su qualunque cosa gli si punti addosso; decidere quando smettere resta lavoro del lead, e non l'ho fatto.
+
+Il relitto è l'oggetto che rende il posto riconoscibile, ha la sua fotografia ed è **la stessa che regge la palette**, quindi costruirlo porta la questione del colore sull'unica superficie i cui numeri sono affidabili. Prossimo round: relitto.
+
 ## Stato
 
 Pilota chiuso a due round su tre. Il terzo girerebbe sullo stesso protocollo e non testa niente di nuovo. Le conclusioni stanno in `PROTOCOL-v2.md` e in `CONVENTIONS-delta.md`.

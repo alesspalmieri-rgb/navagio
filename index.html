@@ -164,9 +164,31 @@ function inSea(x, z){
   return inside;
 }
 
-// shelf outer edge and meadow line: irregular, lobed, follows nothing regular
-function edgeT(x){ return 94 + 17 * sm(x * 0.0118 + 3.1) + 7.5 * sm(x * 0.0305 + 11.7); }
-function meadowT(x){ return edgeT(x) + 16 + 5 * sm(x * 0.0163 - 4.4); }
+/* Shelf outer edge and meadow line. "Irregular, lobed, follows nothing regular" was the
+   intention and it was false, measured: the two wavelengths round 6 carried are 532 m and
+   206 m in x, and the waterline the offset is taken from is a 505 m radius parabola, so
+   over the 85 m of shelf a camera in the basin actually sees, the two cancel. On the
+   round-6 capture of `deep-basin` the turquoise-to-navy boundary sat at z = 24.0 to 25.4
+   for x = -19.7 to +65.3 and fitted a straight screen line over 290 px with a 4.7 px RMS
+   and a 12.4 px maximum residual. That straight line is the straight-sided wedge the
+   critic named, and it is `z = waterlineZ(x) - edgeT(x)` and nothing else.
+
+   Two things fix it and both are here. First, lobes at the scale of the drop-off's own
+   width: 88 m and 42 m in x plus 101 m in z, +-19.5 m of wander, so no stretch of the
+   edge 85 m long is straight and the boundary is a function of z as well as of x. The z
+   term cannot fold the bathymetry: `t = waterlineZ(x) - z` falls 1 m per metre of z while
+   this term moves 0.14 m per metre of z, so `t - edgeT` stays monotone.
+   Second, a drop-off 26 m wide on average instead of 16 and varying 13 to 39 m along the
+   shore, so the 16.3 m of depth the colour steps across is spread over 60 % more ground
+   in the mean and over a distance that itself changes from lobe to lobe. */
+function edgeT(x, z){
+  return 94 + 17 * sm(x * 0.0118 + 3.1) + 7.5 * sm(x * 0.0305 + 11.7)
+            + 13.0 * sm(x * 0.0715 - 2.4) + 6.5 * sm(x * 0.148 + 7.9)
+            + 9.0 * sm(z * 0.062 + 4.6);
+}
+function meadowT(x, z){
+  return edgeT(x, z) + 26 + 9 * sm(x * 0.0163 - 4.4) + 7 * sm(x * 0.091 + 5.2);
+}
 /* Where the pale pebble shelf exists at all. 1 in front of the sand, 0 where the shore is
    rock, and this is the fix for the bright collar the critic named.
 
@@ -211,7 +233,7 @@ function bedSmooth(x, z){
     y = 2.35 * Math.pow(Math.min(s, 15) / 15, 1.12);
     if (s > 15) y += 0.045 * (s - 15);
   } else {
-    const tE = edgeT(x), tM = meadowT(x);
+    const tE = edgeT(x, z), tM = meadowT(x, z);
     if (t < 16)      y = -4.4 * Math.pow(t / 16, 0.95);                                  // steep submerged bank
     else if (t < tE) y = -4.4 - 1.5 * Math.pow((t - 16) / (tE - 16), 1.6);               // pale pebble shelf, near flat
     else if (t < tM){                                                                     // the drop-off
@@ -288,7 +310,12 @@ function bedDetail(x, z, yS){
   n += talus * 1.5 * (fbm(x * 0.33 + 11, z * 0.33 + 4) - 0.5);
   return yS + n * g * (0.75 + 1.4 * talus);
 }
-function pebbleBright(depth){ return 0.66 - 0.34 * THREE.MathUtils.smoothstep(depth, 2.5, 16.0); }
+/* 2.5 to 24 m, not 2.5 to 16. The drop-off carries the bed from 5.9 m to 22.2 m of depth,
+   so a brightness ramp that finishes at 16 m completes inside the drop-off and hands the
+   whole of its contrast to those few metres of ground. Running the ramp past the foot of
+   the drop-off spreads it over the basin instead, which is what removes the step and not
+   only its straightness. */
+function pebbleBright(depth){ return 0.66 - 0.34 * THREE.MathUtils.smoothstep(depth, 2.5, 24.0); }
 /* Bed brightness as built, and the second half of the collar fix. Pale clean pebble is
    what the crescent's wave-worked shelf is made of; submerged limestone at the foot of a
    plunging wall is algae-dark, and in both photographs the water runs saturated blue right
@@ -302,10 +329,17 @@ function bedBright(x, z, depth, dw){
        * (0.22 + 0.78 * THREE.MathUtils.smoothstep(dw, 1.5, 19.0));
 }
 function posidoniaAt(x, z, depth, dw){
-  let p = THREE.MathUtils.smoothstep(depth, 7.0, 10.5);   // meadow begins right at the lip
-  p *= THREE.MathUtils.smoothstep(34.0, depth, 26.0) * 0 + (1 - THREE.MathUtils.smoothstep(depth, 27.0, 36.0));
+  /* 6 to 17 m, not 7 to 10.5. A 3.5 m onset put the whole of the meadow's darkening inside
+     the drop-off, on top of the pebble ramp and the milk, so three transitions coincided on
+     one contour. Over 11 m of depth the meadow arrives across the drop-off and past it. */
+  let p = THREE.MathUtils.smoothstep(depth, 6.0, 17.0);
+  p *= 1 - THREE.MathUtils.smoothstep(depth, 27.0, 36.0);
   p *= THREE.MathUtils.smoothstep(dw, 7.0, 24.0);            // no meadow on the talus
-  p *= 1 - 0.62 * THREE.MathUtils.smoothstep(fbm(x * 0.017 + 2.2, z * 0.017 - 5.5), 0.52, 0.80); // sand channels
+  /* Two scales of patchiness, not one. The 370 m wavelength alone is longer than any
+     framing, so the leading edge of the meadow was a clean depth contour; the 23 m term
+     breaks that edge into tongues and bare channels, which is what a posidonia margin is. */
+  p *= 1 - 0.62 * THREE.MathUtils.smoothstep(fbm(x * 0.017 + 2.2, z * 0.017 - 5.5), 0.52, 0.80);
+  p *= 1 - 0.55 * THREE.MathUtils.smoothstep(fbm(x * 0.043 - 5.1, z * 0.043 + 2.7), 0.46, 0.78);
   return THREE.MathUtils.clamp(p, 0, 1);
 }
 
@@ -599,8 +633,30 @@ const WA = [0.000, 0.040, 0.080, 0.135, 0.190, 0.255, 0.325, 0.395, 0.470, 0.540
    rim 6.1 m — 14.3 m of overhang over 150 m of rise, and the last 20 % of the rise runs at
    86 degrees. On the flanks, at a 26 m run, the same ladder is a near-vertical face with a
    15.6 m recess and a 4.7 m rim offset. */
-const WB = [0.000, 0.230, 0.430, 0.540, 0.600, 0.585, 0.560, 0.525, 0.480, 0.430,
-            0.380, 0.335, 0.295, 0.262, 0.235, 0.214, 0.198, 0.187, 0.180, 0.720, 1.300,
+/* Rebalanced, and this is the removal of the second known defect. Round 5's ladder reached
+   its deepest set-back, 0.600 of the run, at 0.190 of the rise, and it spent 0.230 of that
+   run between rows 7 and 8 alone — 0.040 of the rise. Measured on eight stations right
+   round the cove with `__navBase`, that step is a 4.02 to 5.97 m upward-facing surface at
+   48.6 to 54.0 degrees, standing 24 m above the water, and it is the same class of bright
+   sunlit ledge on pale limestone that produced the white collar in rounds 3 to 5.
+
+   It cannot be removed by making the ladder monotone. `rowD[6]` is 0.11 m on a wet foot,
+   because the notch's own ladder is non-increasing from the waterline up and closes onto
+   the base line by row 6, and `rowY[7] - rowY[6]` is only 4.0 m: any set-back at row 7
+   large enough to be a recess would put a 12 m surface at 18 degrees between rows 6 and 7,
+   which is worse. The inward run has to happen above row 7, so the only free quantity is
+   how much rise it is spread over.
+
+   Every face's inclination is atan(dY/dD) with dY = (H - wy) * dWA and dD = Rw * dWB, so
+   holding a face at or above 70 degrees needs dWB <= dWA * (H - wy) / (Rw * tan 70). At the
+   flanks' Rw = 26 and a typical H - wy = 166 that is dWB <= 2.32 dWA. The ladder below
+   satisfies it at every row: the run is spread from row 7 to row 13, the deepest set-back
+   is still 0.600 so the overhang the conventions ask for is unchanged, and the rim keeps
+   0.180 so no clause that counts the rim moves. The ratio is varied row to row rather than
+   held constant, because a constant one is a single plane 54 m tall and the flat shading
+   would print it as one facet. */
+const WB = [0.000, 0.070, 0.152, 0.246, 0.352, 0.474, 0.600, 0.593, 0.570, 0.536,
+            0.492, 0.444, 0.396, 0.350, 0.308, 0.272, 0.236, 0.204, 0.180, 0.720, 1.300,
             2.000, 2.800];
 const ROWS = 7 + WA.length;                  // 30
 const RIM_ROW = 7 + 18;                      // the rim edge
@@ -834,10 +890,74 @@ function bedAt(x, z){   // bilinear on the baked bed, for mesh displacement
   return (a + (b - a) * fu) * (1 - fv) + (c + (d - c) * fu) * fv;
 }
 
+/* Countable tufts, shared by the cliff's talus apron and by the back of the beach.
+
+   reference/crops/bar-backbeach-vegetation.png shows the zone in front of the thicket as
+   discrete round bushes one to three metres across on pale gravel, individually countable,
+   thinning gradually into clean sand. A noise threshold cannot make that: it makes connected
+   blobs whose boundary wanders, which is what a graded coverage on four loft rows produced in
+   round 6 and why that attempt read as a wash and turned grey-teal at 0.40. This field is
+   cellular instead — one candidate tuft per cell, jittered inside its cell, with its own
+   radius, and present only if the cell's own hash falls under the local coverage. `cov` is
+   therefore literally the fraction of cells carrying a tuft, so the gradient the crop shows
+   is a count and can be counted. Anisotropy of 0.86 on the second axis keeps the tufts from
+   reading as a circle-packing.
+
+   Written once and injected into both shaders, so the apron's tufts and the beach's tufts are
+   the same field and meet without a seam where the apron's toe stands on the sand. */
+const GLSL_TUFT = /* glsl */`
+float tuftHash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+/* cov is the *area* coverage, and that is a calibration rather than a hope. Every cell within
+   one of the point carries a candidate tuft with its own jitter and its own size; which cells
+   are occupied and how far a tuft's edge reaches are both driven by cov, and the five
+   constants below were fitted offline by integrating this exact field over a 200 x 200 sample
+   grid at seven coverages. Measured: cov 0.10 gives 0.121 of the ground, 0.20 gives 0.201,
+   0.30 gives 0.275, 0.42 gives 0.393, 0.55 gives 0.513, 0.72 gives 0.762 and 0.90 gives 0.901
+   — an RMS error of 0.027 over the range. So "0.42 of the ground under tufts" is a statement
+   that can be checked, and grading cov across a zone grades a countable population.
+   At cov 0.42 the occupancy is 0.576 tufts per 2.4 m cell, i.e. one tuft per 10 m2, and a
+   tuft's diameter runs 1.4 to 3.1 m — which is the size and the spacing
+   reference/crops/bar-backbeach-vegetation.png shows at magnification. */
+float tuftField(vec2 p, float cov, float cell){
+  if (cov <= 0.002) return 0.0;
+  vec2 g = p / cell;
+  vec2 gi = floor(g), gf = g - gi;
+  float best = 6.0;
+  float occ = clamp(0.24 + 0.80 * cov, 0.0, 1.0);
+  for (int j = -1; j <= 1; j++){
+    for (int i = -1; i <= 1; i++){
+      vec2 o = vec2(float(i), float(j));
+      vec2 c = gi + o;
+      if (tuftHash(c + 11.3) > occ) continue;
+      vec2 jit = vec2(tuftHash(c + 3.7), tuftHash(c + 19.1)) * 0.74 + 0.13;
+      float s = 0.62 + 0.76 * tuftHash(c + 27.5);
+      best = min(best, length((gf - o - jit) * vec2(1.0, 0.86)) / s);
+    }
+  }
+  float t = 0.08 + 0.40 * cov;
+  return 1.0 - smoothstep(t, t + 0.44, best);
+}
+`;
+/* Footprint filter, on the same rule the bed's octaves use: a feature that has fallen under
+   one pixel cannot be drawn, only aliased, so past resolution the stipple becomes its own
+   mean, which by the calibration above is cov itself. The overhead framing stands at 340 m
+   and would otherwise sample 2.4 m cells at 1.5 m per pixel and print the apron as speckle.
+   Separated from GLSL_TUFT because `fwidth` exists only in a fragment shader and GLSL_COMMON
+   is compiled into vertex shaders as well: including it there took out the water's id
+   material, and with it every water pixel count in the framing search. */
+const GLSL_TUFT_FP = /* glsl */`
+float tuftFiltered(vec2 p, float cov, float cell){
+  float fp = max(length(fwidth(p)), 1e-4);
+  float fade = 1.0 / (1.0 + pow(fp / (cell * 0.30), 2.0));
+  if (fade < 0.012) return cov;
+  return mix(cov, tuftField(p, cov, cell), fade);
+}
+`;
+
 /* ---------------------------------------------------------------------
    3.  SHARED GLSL — field sampling, noise, bed colour, shore run-up
    --------------------------------------------------------------------- */
-const GLSL_COMMON = /* glsl */`
+const GLSL_COMMON = GLSL_TUFT + /* glsl */`
 #define PI 3.141592653589793
 #define GRAV 9.80665
 uniform sampler2D uBathy;
@@ -1166,6 +1286,12 @@ const RIM_PTS = [];
      ratio is read off tagged pixels of a rendered frame rather than asserted. */
   const clsA = new Float32Array(M * ROWS);
   const sunA = new Float32Array(M * ROWS);
+  /* Vegetation coverage target per vertex — the fraction of tuft cells that carry a tuft at
+     this point on the apron. The stipple itself is a fragment-shader field, because the loft's
+     quads are 7-9 m wide and its rows 10-25 m apart and no per-vertex value can carry a 2 m
+     tuft. Round 6 recorded that a per-vertex grading of the coverage was the wrong shape of
+     fix and that a second material was needed; this attribute plus GRAVEL below is it. */
+  const vegA = new Float32Array(M * ROWS);
   const idx = [];
   const base = new THREE.Color();
   // The rim cap is sparse scrub on pale rock and stays where it was. The apron is closed
@@ -1190,7 +1316,28 @@ const RIM_PTS = [];
      of the downward-weighted bounce, and the measured apron/wall luminance went from 0.515 to
      0.547 on `back-wall`. The photograph's ratio is 0.50 and it is the thing being matched,
      so the albedo absorbs the change. */
+  /* Unchanged from round 6, deliberately, and the reason is recorded here for the lead.
+     Scaling MAQUIS down with the wall would hold `__navTone`'s apron/wall at 0.50: the wall
+     is now 0.527 of the dry sand instead of 0.898, so arithmetic alone takes the ratio to
+     0.645, and 0.636 of the radiance puts it back. Tried, measured, reverted, on two grounds.
+     The 0.50 figure was read off bar-composition-overlook.jpg, which reference/BAR-PALETTE.md
+     now declares **void for colour**; and holding it needs a 3.3 % albedo, which deepens the
+     "near-black green mass behind the sand" the round-6 critic named as a symptom. What
+     survives the palette is CONVENTIONS' "the talus apron is darker than the walls", and that
+     holds with room to spare. The measured ratio is reported rather than forced. */
   const MAQUIS = new THREE.Color(0.052, 0.071, 0.009);
+  /* The second material round 6 said the vegetation gradient needed: pale gravel, the
+     substrate the stippled zone stands on. Round 6 measured that grading the coverage over
+     limestone took the apron from olive to grey-teal at 0.40 coverage, because what shows
+     between the tufts sets the tone once the tufts stop touching. The tone it must not be is
+     blue, and the trap is structural: the apron faces up at 25 degrees, so the light on it is
+     sky-dominated at B/R 2.16, and *any* near-neutral pale albedo under that light renders
+     blue-grey. So this albedo is set the way MAQUIS is, to land a rendered colour rather than
+     to look like gravel in a swatch. A displayed B/R of 0.87 needs a linear 0.81 at this
+     level and therefore an albedo B/R of 0.376. Its luminance is 1.8 times the limestone's,
+     which is what "pale" means here and is where the crop puts the gravel against the wall
+     standing behind it. */
+  const GRAVEL = new THREE.Color(0.311, 0.268, 0.116);
   let o = 0, maxRim = 0, maxTerr = 0, sunMin = 1, sunApron = 0, sunApronN = 0;
   for (let i = 0; i < M; i++){
     const sx = st[i][0], sz = st[i][1], nx = nrm[i][0], nz = nrm[i][1];
@@ -1226,12 +1373,18 @@ const RIM_PTS = [];
       }
       pos[o] = x; pos[o + 1] = y; pos[o + 2] = z;
       rimA[i * ROWS + k] = k >= RIM_ROW - 2 ? 1 : 0;
-      const cls = k >= RIM_ROW - 2 ? 3 : k >= 7 ? 2 : (k >= 3 && Tw > 5.0) ? 1 : 0;
+      /* Class 4 is new and it is the stippled zone. Round 6 tagged all four apron rows as
+         class 1, so the apron/wall ratio `toneStats` reports mixed the thicket with whatever
+         the apron's toe carried. Splitting them keeps that ratio measuring the same quantity
+         it measured in rounds 5 and 6 — closed thicket against wall — and gives the gravel
+         zone its own reported colour. */
+      const cls = k >= RIM_ROW - 2 ? 3 : k >= 7 ? 2
+                : (k >= 5 && Tw > 5.0) ? 1 : (k >= 3 && Tw > 5.0) ? 4 : 0;
       clsA[i * ROWS + k] = cls;
       const sv = sunVisAt(x, y, z);
       sunA[i * ROWS + k] = sv;
       if (sv < sunMin) sunMin = sv;
-      if (cls === 1){ sunApron += sv; sunApronN++; }
+      if (cls === 1 || cls === 4){ sunApron += sv; sunApronN++; }
       if (k === RIM_ROW) RIM_PTS.push({ x: +x.toFixed(2), y: +y.toFixed(2), z: +z.toFixed(2),
                                         sx: +sx.toFixed(2), sz: +sz.toFixed(2),
                                         run: +q.toFixed(2), foot: +rowY[2].toFixed(2) });
@@ -1263,27 +1416,76 @@ const RIM_PTS = [];
       // show where the rock enters the water. Same term, not a new one: surface
       // detail - strata, gullies, staining, rockfall - stays with the detail pass.
       l *= 1 - 0.34 * (1 - THREE.MathUtils.smoothstep(y, 0.0, 4.0));
-      base.setRGB(0.760 * l, 0.735 * l, 0.672 * l);
-      /* Vegetation, and it lives on the talus apron and nowhere else in this world. The
-         apron's coverage went from 0.52-0.86 of SCRUB to 0.90-0.98 of MAQUIS, which takes
-         its linear albedo from about (0.34, 0.36, 0.28) to (0.13, 0.16, 0.09) — from 3 %
-         brighter than the limestone it stands under to 0.24 of it, which is the ratio the
-         photographs show. Albedo alone could not have fixed the tone: with the apron in
-         full sun and the wall in shade the illumination ratio was seven to one the other
-         way, and it took the sun-visibility term above to make the albedo decide. */
-      let veg = 0, vcol = SCRUB;
+      /* Limestone albedo, set from reference/BAR-PALETTE.md and by measurement of the
+         rendered frame, not from "pale limestone".
+
+         Two numbers are being hit at once. The palette's ratio limestone / dry sand is
+         0.527 in luminance, and round 6 rendered 0.898 — the wall was brighter than the
+         beach it stands over, which the conventions call wrong outright. And the palette's
+         limestone is warm at every light level, B/R 0.758 lit and 0.802 shaded, where
+         round 6 rendered 0.979 lit and 1.055 shaded: grey-blue.
+
+         The albedo has to fight the light's own colour rather than match the target colour,
+         the same argument MAQUIS carries below. A wall inside this bowl that takes no direct
+         sun is lit by the hemisphere's sky half and by uCliffBounce, whose combined B/R is
+         1.25, and the sRGB encode then lifts a linear ratio r to about r^(1/2.2) before ACES
+         desaturates it further.
+
+         Measured, not assumed. Two rendered points fix the transfer from a linear channel
+         ratio to a displayed one at the level the rock now sits at: linear 1.108 displayed
+         1.055 (round 6) and linear 0.4533 displayed 0.589 (a first attempt here), i.e.
+         displayed = linear^0.67. With the warm bounce below, the light on a shaded face
+         carries B/R 0.873 rather than round 6's 1.253, so a displayed 0.76 needs a linear
+         0.664 and an albedo B/R of 0.76 — the palette's own figure, reachable because the
+         *light* was corrected as well as the albedo. Overcooking the albedo instead is what
+         a first attempt at (0.470, 0.430, 0.222) did: B/R 0.685 lit and 0.581 shaded, which
+         is olive rather than limestone.
+
+         The level is set by the ratio and by nothing else, and the ratio is taken on the wall
+         proper — the id pass's class 2 — because that is what "limestone, sunlit face" is. The
+         broader `rockSun` bin also contains the cliff-top plateau, which is horizontal ground
+         at N.L 0.914 and is not a face; reported next to it, it lands at 0.53-0.56.
+         An albedo scale of 0.207 is low for limestone read off a handbook. It is not a
+         handbook value: it is what lands the *rendered* ratio the palette measures, which is
+         the same method MAQUIS is set by below.
+
+         What one albedo cannot do is put lit and shaded rock both at 0.527, and the reason is
+         worth recording because the palette's table invites it. Its two rock rows are at
+         luminance 112.5 and 112.1 — equal — but that is a wreck's undercut standing a metre
+         above sunlit sand. Here a sunlit face takes N.L 0.2588 of a 6.8 sun on top of an
+         indirect fill already at its physical ceiling, so lit rock is 1.67 times shaded rock
+         in display and no albedo changes that. Lit is placed on the palette's number and
+         shaded lands at 0.19-0.30, which is reported rather than hidden. */
+      base.setRGB(0.207 * l, 0.183 * l, 0.143 * l);
+      /* Vegetation, and it lives on the talus apron and on the back of the beach and nowhere
+         else in this world. What changes from round 6 is where the coverage is decided.
+
+         Round 6 wrote the vegetation into the vertex colour: one lerp toward MAQUIS at
+         0.90-0.98, uniform across all four apron rows. That is what the critic read as "one
+         solid near-black green fill with a crisp edge against the sand, no gravel zone and no
+         tufts". It also recorded why the obvious repair failed: grading the same lerp 0.93 to
+         0.40 across the rows turned the apron grey-teal, because pale limestone showed through
+         and set the tone, and because a per-vertex value on quads 7-9 m wide and rows 10-25 m
+         apart cannot make a tuft — it makes a wash.
+
+         So the vertex colour now carries the **substrate** and nothing else: limestone above,
+         graded into GRAVEL across the apron's rows. The coverage goes into `aVeg`, and the
+         stipple that turns coverage into countable tufts is a fragment-shader field, where a
+         2 m tuft is resolvable. The three zones the crop shows then exist by construction:
+         0.90 of cells carrying a tuft at the wall's foot, which closes into a thicket; 0.72
+         and then 0.40 across the apron, which is a countable stipple on pale gravel; and the
+         beach's own zone in SeaFloor carrying it from 0.42 down to 0 in clean sand. */
+      let veg = 0, grav = 0;
       if (k >= 3 && k <= 6 && Tw > 5.0){
-        /* Coverage stays uniform and high. The photograph does show two zones on the apron — a
-           dense thicket band at the wall's foot and a stippled zone of tufts on pale gravel in
-           front of it — and grading the coverage 0.93 to 0.40 across the four rows was tried
-           and measured here: the apron/wall luminance ratio went from 0.547 to 0.671 and its
-           colour from olive to grey-teal, because at 0.40 coverage the pale limestone under it
-           sets the tone and no albedo on MAQUIS can pull it back. The tone relationship is the
-           thing the photograph fixes and the lead's correction says to preserve, and a
-           two-material apron is the only way to have both. That is a Cliffs-detail change, not
-           a massing change, so the grading is reverted and recorded here instead. */
-        veg = 0.90 + 0.08 * fbm(x * 0.055 + 3.0, z * 0.055 + 9.0);
-        vcol = MAQUIS;
+        // 0 at the toe, 1 at the wall's foot. LT is the apron's own height ladder, so this
+        // grades with height on the apron rather than with row index.
+        const up = (k - 3) / 3;
+        veg  = (0.38 + 0.62 * up) * (0.94 + 0.12 * fbm(x * 0.055 + 3.0, z * 0.055 + 9.0));
+        /* The gravel shows between the tufts, so it is strongest where the tufts are sparsest
+           and gone under a closed canopy. It also has to be gone at the apron's top row,
+           because the quad above that row is the 7 m vertical scarp the wall's foot stands on
+           and a pale substrate there is pale rock on a cliff face. */
+        grav = (1 - up) * 0.95;
       }
       /* No rim cap, and no vegetation anywhere on the rock above the apron. Round 5 carried
          0.26-0.70 of SCRUB on every row from RIM_ROW up, and this round briefly replaced it
@@ -1292,9 +1494,14 @@ const RIM_PTS = [];
          the wall face above the beach is bare, that the faces carry only isolated dark specks
          in crevices at a few percent, and that no vegetated cap on any rim is visible in
          bar-composition-overlook.jpg — "a green band on a face, or a scrub cap on a rim, is a
-         failure". Vegetation therefore exists in one place in this world, the apron, and
-         SCRUB is left defined and unused as the value the rim used to carry. */
-      if (veg > 0) base.lerp(vcol, Math.min(veg, 0.97));
+         failure". Vegetation therefore exists in one place on the rock, the apron, and SCRUB
+         is left defined and unused as the value the rim used to carry.
+         The palette's "isolated specks in crevices at a few percent" are deliberately not
+         built: at every registered framing a 1 m shrub on a wall 150-300 m away is under one
+         pixel, so it cannot be drawn, only aliased, and the bar's automatic failure is a green
+         band on a face. The faces are left bare and this is reported rather than hidden. */
+      if (grav > 0) base.lerp(GRAVEL, Math.min(grav, 1.0));
+      vegA[i * ROWS + k] = Math.min(veg, 0.97);
       col[o] = base.r; col[o + 1] = base.g; col[o + 2] = base.b;
       o += 3;
     }
@@ -1321,6 +1528,7 @@ const RIM_PTS = [];
   g.setAttribute('aRim', new THREE.BufferAttribute(rimA, 1));
   g.setAttribute('aClass', new THREE.BufferAttribute(clsA, 1));
   g.setAttribute('aSun', new THREE.BufferAttribute(sunA, 1));
+  g.setAttribute('aVeg', new THREE.BufferAttribute(vegA, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   // flat shading: coarse massing reads as faceted rock instead of melted wax
@@ -1350,8 +1558,20 @@ const RIM_PTS = [];
      face's hemisphere looks down at that berm, so the overhangs and the notch roofs
      catch most of it and the cliff top catches none. */
   const CLIFF_GAIN = 1.40;
-  // a copy, not the shared vector: SeaFloor and WaterSurface hold BOUNCE by reference
-  const CLIFF_BOUNCE = BOUNCE.clone();
+  /* A copy, not the shared vector: SeaFloor and WaterSurface hold BOUNCE by reference — and
+     now a warm one, which is the second half of the fix for grey-blue rock.
+     BOUNCE is (0.28, 0.30, 0.29), neutral, and it was carrying the light that
+     BAR-PALETTE.md names as the reason shaded limestone stays warm: "bounce off adjacent
+     pale rock and sand dominates over sky there". Light leaving warm limestone at B/R 0.47
+     and cream sand at B/R 0.55 is not neutral. Retinted to (0.36, 0.30, 0.17), B/R 0.472,
+     and raised to its physical ceiling, which is what lets the shaded rock stay warm.
+     `indirectDiffuse` in three is already reflected radiance, albedo/PI * E, so the vector
+     here is E_bounce / (PI * 0.62) for a vertical face, whose weight is 0.62. Sand radiance
+     in this scene is albedo * E / PI = 0.845 * 3.53 / PI = 0.95, and a lit berm plus a lit
+     shelf fill 30-40 % of a wall's hemisphere, so E_bounce is of order PI * 0.95 * 0.35 =
+     1.04 and the vector is 1.04 / (PI * 0.62) = 0.53. Round 6 carried 0.36, i.e. E = 0.70,
+     about two thirds of the available flux. */
+  const CLIFF_BOUNCE = new THREE.Vector3(0.534, 0.445, 0.252);
   /* Third correction, and the one round 4 was missing entirely: the rock's own sun
      visibility. `aSun` is marched per vertex against the cliff-top hull, and it gates the
      direct term only — sky and bounce are unoccluded by construction, since the sky
@@ -1361,12 +1581,38 @@ const RIM_PTS = [];
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uCliffGain = { value: CLIFF_GAIN };
     sh.uniforms.uCliffBounce = { value: CLIFF_BOUNCE };
+    // linear albedo of a closed maquis tuft, the same vector the apron's substrate is graded
+    // against, handed to the fragment shader so the stipple mixes toward it per pixel
+    sh.uniforms.uMaquis = { value: new THREE.Vector3(MAQUIS.r, MAQUIS.g, MAQUIS.b) };
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aSun;\nvarying float vSun;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSun = aSun;');
+      .replace('#include <common>',
+        '#include <common>\nattribute float aSun;\nattribute float aVeg;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;')
+      .replace('#include <begin_vertex>',
+        '#include <begin_vertex>\nvSun = aSun;\nvVeg = aVeg;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>',
-        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nvarying float vSun;')
+        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\n' + GLSL_TUFT + GLSL_TUFT_FP)
+      /* The stipple, applied to the albedo after `<color_fragment>` has put the vertex colour
+         into diffuseColor, so what it mixes between is the GRAVEL substrate the vertex colour
+         carries and the maquis a tuft is made of. 2.4 m cells, which is the tuft spacing the
+         crop shows at the scale the crop resolves; a second field at 0.85 m adds the leaf
+         clumps inside a tuft so a closed thicket is not one flat fill either. */
+      .replace('#include <color_fragment>', [
+        '#include <color_fragment>',
+        'if (vVeg > 0.002) {',
+        /* The field is a function of world x and z, so on a steep face its cells project to
+           vertical stripes metres tall: the apron's own quads are 25 degrees and fine, but the
+           quads that carry the apron's top edge into the wall stand at 60-80 degrees and
+           printed a comb of vertical green spikes along the whole thicket. The gate is also
+           the right physical statement — tufts grow on ground, not on rock — so coverage is
+           taken to zero over the face inclinations where a tuft could not stand. */
+        '  vec3 gN = normalize(cross(dFdx(vWPos), dFdy(vWPos)));',
+        '  float cov = clamp(vVeg, 0.0, 1.0) * smoothstep(0.42, 0.72, abs(gN.y));',
+        '  float tf = tuftFiltered(vWPos.xz, cov, 2.40);',
+        '  float clump = 0.82 + 0.18 * tuftFiltered(vWPos.xz + 41.0, 0.75, 0.85);',
+        '  diffuseColor.rgb = mix(diffuseColor.rgb, uMaquis * clump, tf);',
+        '}'
+      ].join('\n'))
       .replace('#include <aomap_fragment>', [
         'reflectedLight.directDiffuse   *= uCliffGain * vSun;',
         'reflectedLight.directSpecular  *= vSun;',
@@ -1375,7 +1621,7 @@ const RIM_PTS = [];
         '#include <aomap_fragment>'
       ].join('\n'));
   };
-  m.customProgramCacheKey = () => 'navCliffShading2';
+  m.customProgramCacheKey = () => 'navCliffShading3';
   m.userData.bounce = CLIFF_BOUNCE;   // held by reference by the uniform: live-tunable
   cliffMesh = new THREE.Mesh(g, m);
   cliffMesh.layers.enable(REFLECT_LAYER);
@@ -1416,7 +1662,11 @@ const seaFloorMat = new THREE.ShaderMaterial({
        0.91 once sRGB-encoded, which is where the overlook photograph's brightest dry
        sand sits (243, 236, 222). Round 3 had no tint and rendered (240, 240, 238).
        Set as a uniform so the lead can move it without a rebuild. */
-    uSandTint: { value: new THREE.Vector3(1.000, 0.870, 0.590) }
+    uSandTint: { value: new THREE.Vector3(1.000, 0.870, 0.590) },
+    /* The tuft albedo, the same linear vector the cliff's apron mixes toward, so the stippled
+       zone on the beach and the thicket on the apron are one material meeting at the apron's
+       toe rather than two that happen to be green. */
+    uMaquis: { value: new THREE.Vector3(0.052, 0.071, 0.009) }
   },
   vertexShader: /* glsl */`
     attribute float aBeach;
@@ -1424,10 +1674,10 @@ const seaFloorMat = new THREE.ShaderMaterial({
     varying float vBeach;
     void main(){ vW = position; vBeach = aBeach;
       gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: GLSL_COMMON + /* glsl */`
+  fragmentShader: GLSL_COMMON + GLSL_TUFT_FP + /* glsl */`
     varying vec3 vW;
     varying float vBeach;
-    uniform vec3 uSunDir, uSunIrr, uSkyIrr, uHaze, uExt, uBounce, uSandBounce, uSandTint;
+    uniform vec3 uSunDir, uSunIrr, uSkyIrr, uHaze, uExt, uBounce, uSandBounce, uSandTint, uMaquis;
     uniform float uFogD, uPixScale;
     void main(){
       vec2 p = vW.xz;
@@ -1477,8 +1727,17 @@ const seaFloorMat = new THREE.ShaderMaterial({
            at 12.9-14.6 m, which measured 218 for the brightest dry sand on the canvas against
            237 in round 5, because at this camera the band then covered the part of the beach
            that reads brightest and the sand beyond it sits in the wall's penumbra. */
-        float wander = 0.44 * (fbm3(p * 0.16 + 31.0) - 0.5);
-        float damp = 1.0 - smoothstep(1.55, 1.80, vW.y + wander);
+        /* Graded, and with no line in it. Round 6 put the band's landward edge at 1.55 to
+           1.80 m of berm with +-0.22 m of wander — a scalloped line 1.4 m wide, which the
+           critic read as "a flat saturated tan band cut off by a straight seam against
+           cream". The photographs show no line anywhere: the swash line is the *wettest*
+           point and a porous bank dries landward over metres, so what belongs here is a
+           moisture gradient. The ramp is 2.1 m of berm tall, which is 7 to 20 m of
+           cross-shore distance on this profile, and its centre wanders on two octaves so no
+           contour of constant berm height exists anywhere along the crescent. */
+        float w1 = fbm3(p * 0.085 + 7.0), w2 = fbm3(p * 0.31 + 19.0);
+        float mid = 1.25 + 0.55 * (w1 - 0.5) + 0.22 * (w2 - 0.5);
+        float damp = 1.0 - smoothstep(mid - 0.50, mid + 1.15, vW.y);
         alb *= uSandTint;
         /* 0.34, not the 0.56 round 3 used and not the ~0.55 that wet sand's albedo
            actually falls to. Both of those are invisible here: the dry berm sits at a
@@ -1495,10 +1754,63 @@ const seaFloorMat = new THREE.ShaderMaterial({
            had almost no separation from the pale sky-lit swash sheet in front of it. The
            three numbers are set by inverting this tone curve at (200,185,165) and coverage
            now reaches 1.0 rather than 0.88. */
-        alb *= mix(vec3(1.0), vec3(0.375, 0.330, 0.340), clamp(max(wet, damp), 0.0, 1.0));
-        alb = mix(alb, alb * vec3(0.86, 0.88, 0.92), fresh * 0.5);
-        float lace = fresh * smoothstep(0.35, 0.75, fbm3(p * 2.6 + vec2(0.0, uTime * 0.6)));
-        alb = mix(alb, vec3(0.90, 0.93, 0.95), lace * 0.55);
+        /* (0.66, 0.672, 0.700), not (0.375, 0.330, 0.340). BAR-PALETTE.md measures the wet
+           band at 0.924 of the dry sand's luminance and *cooler* by ratio, B/R 0.926 against
+           0.887 — a subtle darkening with a trace of blue in it. Round 6 aimed at 0.83 taken
+           off a graded photograph and rendered 0.803 with B/R 0.782, so the band was both
+           twice as strong as the palette and warmer than the sand instead of cooler.
+           The multiplier is not the luminance ratio: the dry berm sits at 2.15 of ACES unit
+           input, deep in the shoulder, where the round-5 note measured a 15 % albedo cut
+           moving the output by 4 %. Two rendered points, multiplier 0.34 giving 0.803 and
+           1.0 giving 1.0, fix the local exponent at 0.207, so 0.924 needs 0.68 at full
+           coverage. The graded ramp means the *measured* band is only 0.65 covered on average,
+           though, and 0.68 rendered 0.987 — no band at all. 0.53 lands the band's own bin at
+           0.92-0.93 and its wettest metres near 0.87.
+           The blue is lifted 17 % over the red, not the 4 % the palette's two B/R figures
+           differ by, and the reason is the tone curve again: darkening the band moves it out of
+           the ACES shoulder, where less desaturation means the *displayed* channel ratio falls
+           toward the linear one. A 6 % lift measured 0.877 against dry sand's 0.911 — warmer
+           than the dry sand, the wrong way round. 17 % is what holds the palette's ordering,
+           wet cooler than dry, after the darkening. */
+        alb *= mix(vec3(1.0), vec3(0.531, 0.542, 0.619), clamp(max(wet, damp), 0.0, 1.0));
+        alb = mix(alb, alb * vec3(0.94, 0.955, 0.975), fresh * 0.5);
+        /* The swash sheet over the sand is the same material as the foam and takes the
+           palette's foam tone, not near-white: (149, 204, 228) normalised is (0.65, 0.89,
+           1.00), and the weight is halved because a wet film over pebbles is thinner than a
+           breaking lace. Round 6 mixed 55 % of (0.90, 0.93, 0.95) into it, which is the white
+           curb continued onto the sand. */
+        float lace = fresh * smoothstep(0.46, 0.86, fbm3(p * 2.6 + vec2(0.0, uTime * 0.6)));
+        alb = mix(alb, alb * 0.70 + vec3(0.30, 0.40, 0.45) * 0.24, lace * 0.30);
+
+        /* The back of the beach: pale gravel carrying a stippled zone of countable tufts that
+           thins gradually into clean sand. This is the middle zone of the three
+           reference/BAR-PALETTE.md describes and reference/crops/bar-backbeach-vegetation.png
+           shows, and it belongs on the beach surface rather than on the cliff: the crop puts
+           it *in front of* the thicket, on the flat, and the beach mesh resolves 1.55 m where
+           the cliff loft resolves 7-9 m.
+
+           Keyed on metres inland of the still waterline, so it follows the crescent's curve
+           for free and reaches the apron's toe wherever the apron stands. The alongshore gate
+           is 18 m wider than talusAt's, so the zone closes outside the thicket rather than
+           with it, which is what makes the vegetation end in sand at both corners instead of
+           at a line. The gravel appears over 26 m and the tufts over 30, so no contour
+           carries both edges. */
+        float wl2 = ${WL_A.toFixed(4)} + ${WL_B.toFixed(6)} * p.x * p.x;
+        float sIn = vW.z - wl2;
+        float back = smoothstep(30.0, 56.0, sIn) * (1.0 - smoothstep(96.0, 120.0, abs(p.x + 13.0)));
+        if (back > 0.004){
+          /* Gravel: the sand's own albedo, coarsened and taken 14 % down with a trace of grey
+             in it. Derived from the sand rather than invented, because the palette gives a dry
+             sand and a limestone and no gravel, and broken limestone lying on carbonate sand
+             is between them. */
+          float mott = 0.90 + 0.20 * gnoise(rot2(p, 0.8763, 0.4818) * 1.35 + 61.0);
+          float gr = back * (0.72 + 0.28 * fbm3(p * 0.09 + 5.0));
+          alb = mix(alb, alb * vec3(0.860, 0.850, 0.820) * mott, gr * 0.88);
+          // and the tufts, 0.42 of cells at the foot of the rock falling to none in clean sand
+          float cov = 0.42 * back;
+          float clump = 0.82 + 0.18 * tuftFiltered(p + 41.0, 0.75, 0.85);
+          alb = mix(alb, uMaquis * clump, tuftFiltered(p, cov, 2.40));
+        }
       }
       float ndl = max(dot(nb, uSunDir), 0.0);
       vec3 lit = alb * (uSunIrr * ndl * ws.w + uSkyIrr * bs.w + uBounce * (0.35 + 0.65 * bs.w));
@@ -1935,11 +2247,19 @@ const waterMat = new THREE.ShaderMaterial({
         bedTerm = alb * (uSunIrr * ndl * caustic * Tsun * sunVis + (uSkyIrr * bb.w + uBounce * 0.32) * 0.75) * T;
         // turbidity: fine carbonate silt stirred along the bank, drifting
         turb = 1.0 + 0.80 * smoothstep(0.85, 0.15, bDepth / 9.0) * fbm3(bp.xz * 0.014 + vec2(uTime * 0.006, 0.0));
-        // bed-coupled multiple scattering: the milk that makes the shallows glow
+        /* Bed-coupled multiple scattering: the milk that makes the shallows glow, and the
+           term that was making them milk-white. BAR-PALETTE.md measures the cyan shallow
+           foreground at (106, 189, 231), B/R 2.179 and G/R 1.783; round 6 rendered the same
+           region at (163, 205, 207), B/R 1.268. The whole of that error is here. Red is
+           extinguished at 0.440 per metre against blue at 0.126, so every path through the
+           water column is strongly cyan — except this one, which ran at 0.20 of the true
+           path length, kept its red, and then contributed at a weight of 1.95. At 0.62 of the
+           path and a weight of 1.15 the milk is still what lifts the shallows off the bed and
+           it now carries the water's own colour while doing it. */
         float white = mix(bb.y, 0.08, bb.z);
-        msTerm = alb * white * 1.95 * (1.0 - exp(-uScat * turb * tHit * 2.6))
+        msTerm = alb * white * 0.88 * (1.0 - exp(-uScat * turb * tHit * 2.6))
                * (uSunIrr * 0.30 * sunVis * Tsun + (uSkyIrr * skyVis + uBounce * 0.5) * 0.25)
-               * exp(-uExt * tHit * 0.20) * turb;   // short effective path: the milk lives near the surface
+               * exp(-uExt * tHit * 0.86) * turb;
       } else {
         tHit = min(wd / max(-rd.y, 0.10), 400.0);
         sunPathV = 26.0;
@@ -2084,31 +2404,65 @@ const waterMat = new THREE.ShaderMaterial({
          distance to about 3.3 m on a bank that reaches 0.55 m at 1.9 m out; the bubble band's
          floor goes from 0.10 to 0.34, so the band survives the advancing half of the cycle
          instead of only the draining half; and both noise gates open about 0.06 earlier. */
-      float lace  = smoothstep(0.95, 0.004, wd) * adv * smoothstep(0.14, 0.52, mot) * 1.45;
-      float sheet = smoothstep(1.45, 0.02, wd) * rec * smoothstep(0.14, 0.52, mot * 0.6 + mot2 * 0.4) * 1.10;
+      /* Ragged, of varying width, with fingers. Round 6's lace opened its noise gate at 0.14
+         and multiplied by 1.45, so over the whole 0.95 m depth band the coverage saturated at
+         1.0 and the band was a curb of constant width with a clean edge on the water side —
+         "a solid white curb ... with a ruler-straight water edge". Three changes, all on the
+         same argument. The noise gate opens at 0.40 instead of 0.14, so the lace exists only
+         where the foam field is already strong and breaks into separate patches rather than
+         filling the band. A second finer octave at 3.1 per metre cuts those patches into
+         fingers 0.3 m across. And the depth reach is modulated alongshore by +-45 %, so the
+         width varies from 0.5 m to 1.4 m of water along the crescent instead of tracking one
+         contour. Peak coverage is still 1.0 inside a finger, which is what keeps the band
+         countable across three frames. */
+      float fingers = 0.55 + 0.45 * gnoise(p * 3.1 + vec2(uTime * 0.21, -uTime * 0.13));
+      float reach = 0.95 * (1.0 + 0.45 * (0.6 * sin(p.x * 0.055 + 2.1)
+                                        + 0.4 * sin(p.x * 0.0942 + 3.41)));
+      float lace  = smoothstep(reach, 0.004, wd) * adv
+                  * smoothstep(0.40, 0.72, mot * fingers + 0.22 * (fingers - 0.5)) * 1.85;
+      float sheet = smoothstep(1.45, 0.02, wd) * rec
+                  * smoothstep(0.26, 0.62, mot * 0.6 + mot2 * 0.4) * 0.95;
       /* The bubble band's own weight comes down from 0.80 to 0.55 as its floor goes up. It
          reaches out to 2.30 m of water, which is 8 m of cross-shore distance on this bank, and
          with the brighter foam colour above it was carrying a wide pale zone rather than
          letting the 3 m lace read as the lace. Persistence is what the floor buys; brightness
          belongs to the lace. */
-      float band  = smoothstep(2.30, 0.10, wd) * (0.26 + 0.74 * rec) * smoothstep(0.22, 0.60, mot2) * 0.55;
+      /* The bubble band's weight comes down again, 0.55 to 0.34, and its noise gate closes.
+         It reaches 2.30 m of water, which is 8 m of cross-shore distance, and at 0.55 it was
+         carrying a continuous pale zone eight metres wide behind the lace — the second half
+         of the curb. Persistence is what it is for; brightness belongs to the lace. */
+      float band  = smoothstep(2.30, 0.10, wd) * (0.26 + 0.74 * rec) * smoothstep(0.34, 0.68, mot2) * 0.34;
       float foam = clamp(lace + sheet + band, 0.0, 1.0) * smoothstep(9.0, 1.2, depthS) * crescentBand(p);
       /* Foam coverage, written raw so it can be counted instead of judged. __navFoam sets
          uDebug and reads this back: R is the foam fraction at this fragment, G the water
          thickness and B the crescent gate. Returned before the output chunks on purpose —
          these are numbers, not radiance, and must not go through the tone curve. */
       if (uDebug > 0.5){ gl_FragColor = vec4(foam, clamp(wd, 0.0, 1.0), crescentBand(p), 1.0); return; }
-      // Foam is a high-albedo scatterer in full sun and open sky, so it has to sit
-      // near the top of the exposure range; at round 1's level it read as grey.
-      /* 0.95 and 0.85, not 0.42 and 0.70. Measured on the canvas at 1440x847, the round-5 lace
-         peaked at sRGB (184, 190, 197) — a pale grey-blue, and the bar asks for "a thin white
-         lace". Whitewater is a thick multiple-scattering layer with an albedo near 0.9 standing
-         in full sun, so the coefficient on a horizontal-plane irradiance should be of order
-         albedo x N.L = 0.9 x 0.914 = 0.82 before the layer's own forward scattering, and 0.42
-         was about half of the physical figure. At 0.95 the lace renders near (219, 221, 222),
-         which is white against damp sand at (200, 186, 162). */
-      vec3 foamCol = vec3(0.95, 0.972, 0.980) * (uSunIrr * 0.95 * mix(0.55, 1.0, sunVis) + uSkyIrr * 0.85 * skyVis);
-      col = mix(col, foamCol, foam);
+      /* Foam is not white, and this is the measurement that says so. BAR-PALETTE.md reads the
+         foam lace at (149, 204, 228) against the water under it at (106, 189, 231): the ratio
+         of luminances is 1.11, and the foam is *less blue* than the water, B/R 1.53 against
+         2.18. Round 6 wrote (0.95, 0.972, 0.980) at a 0.95 coefficient and rendered
+         (239, 239, 238) — white, at 1.02 of the water beside it and B/R 1.00, which is a curb
+         of white paint.
+
+         Both numbers are wrong for the same reason: whitewater in a real breaker is a thin
+         bubble layer over a metre of lit water, so its own scattering adds a modest
+         brightening to a body colour that is already cyan, and the bubble layer's spectral
+         albedo is flat while the water under it is not. The colour below is the palette's own
+         foam is not an independent colour at all. It is the water's own colour diluted toward
+         the bubble layer's flat white scatter, and writing it that way is what makes both
+         palette numbers hold at once: brighter than the water because scatter is added, and
+         *less* blue than the water because the added light at B/R 1.22 is far less blue than
+         a cyan water column at B/R 2.5-3. An independent colour cannot do it — round 6's
+         (0.95, 0.972, 0.980) at a 0.95 coefficient rendered (239, 239, 238), white, at 1.02
+         of the water and B/R 1.00, and a first attempt here at the palette's own foam
+         chromaticity still came out at B/R 1.05 because at 217 displayed the ACES shoulder
+         desaturates whatever is put into it.
+         0.52 of the water plus this scatter lands the luminance ratio; the tint is neutral
+         with a trace of cyan, which is the bubble layer's own flat spectrum. */
+      vec3 foamLit = vec3(0.95, 1.00, 1.03)
+                   * (uSunIrr * 0.125 * mix(0.55, 1.0, sunVis) + uSkyIrr * 0.25 * skyVis);
+      col = mix(col, col * 0.60 + foamLit, foam);
       // the bubble band drags a darker, disturbed pebble streak with it
       col *= 1.0 - 0.30 * band * (1.0 - foam) * smoothstep(0.65, 0.15, mot2);
 
@@ -2649,20 +3003,22 @@ function collarStats(){
    luminance, and it is a ratio of rendered pixels rather than a claim about albedo. */
 function toneStats(){
   const n = IDW * idH;
-  const acc = [0, 0, 0, 0].map(() => ({ n: 0, r: 0, g: 0, b: 0 }));
+  const acc = [0, 0, 0, 0, 0].map(() => ({ n: 0, r: 0, g: 0, b: 0 }));
   for (let i = 0; i < n; i++){
     const c = Math.round(idBuf[i * 4] / 255 * 8);
-    if (c < 1 || c > 3) continue;
+    if (c < 1 || c > 4) continue;
     const a = acc[c];
     a.n++; a.r += toneBuf[i * 4]; a.g += toneBuf[i * 4 + 1]; a.b += toneBuf[i * 4 + 2];
   }
   const lum = a => a.n ? (0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b) / a.n : 0;
   const mean = a => a.n ? [Math.round(a.r / a.n), Math.round(a.g / a.n), Math.round(a.b / a.n)] : null;
-  const la = lum(acc[1]), lw = lum(acc[2]);
-  return { apronPx: acc[1].n, wallPx: acc[2].n, rimPx: acc[3].n,
+  const la = lum(acc[1]), lw = lum(acc[2]), lg = lum(acc[4]);
+  return { apronPx: acc[1].n, wallPx: acc[2].n, rimPx: acc[3].n, gravelPx: acc[4].n,
            apronSrgb: mean(acc[1]), wallSrgb: mean(acc[2]), rimSrgb: mean(acc[3]),
+           gravelSrgb: mean(acc[4]), gravelLum: +lg.toFixed(1),
            apronLum: +la.toFixed(1), wallLum: +lw.toFixed(1),
-           apronOverWall: lw > 0 ? +(la / lw).toFixed(3) : null };
+           apronOverWall: lw > 0 ? +(la / lw).toFixed(3) : null,
+           gravelZoneOverWall: lw > 0 ? +(lg / lw).toFixed(3) : null };
 }
 
 /* ---- camera clearance, in metres ---- */
@@ -3076,6 +3432,24 @@ window.__navPreset = function (name) {
       f0: camera.fov, f1: pr.fov, t: 0, dur: 1.1,
       done: () => {
         const want = new THREE.Vector3().fromArray(pr.p);
+        const wantT = new THREE.Vector3().fromArray(pr.t);
+        /* OrbitControls owns the camera between preset moves and carries state across
+           frames: with `enableDamping` on, a residual `sphericalDelta` or `panOffset` from
+           any wheel or pointer event decays by only 6 % per frame and a pending dolly is
+           applied on the next `update()`. That is how `back-wall` relocated by 1.34 m
+           during round 6's capture — 0.9 % of its 153 m orbit radius, one wheel notch —
+           and it is the reason a registered framing cannot simply be handed to the
+           controls. Damping off, one `update()` consumes and *clears* the residual instead
+           of spreading it over a hundred frames; the position is then re-asserted and a
+           second `update()` re-syncs the controls' internal spherical to it. Damping is put
+           back afterwards, so interactive feel is unchanged. */
+        const dampWas = controls.enableDamping;
+        controls.enableDamping = false;
+        controls.update();
+        camera.position.copy(want); controls.target.copy(wantT);
+        controls.update();
+        controls.enableDamping = dampWas;
+        camera.lookAt(controls.target);
         const drift = camera.position.distanceTo(want);
         const out = { name, asked: pr.p, reached: camera.position.toArray().map(v => +v.toFixed(3)),
                       target: controls.target.toArray().map(v => +v.toFixed(3)),
@@ -3272,27 +3646,36 @@ window.__navBase = function (pts){
     wallRows(x, z, 1);
     const rows = [], faces = [];
     for (let k = 0; k < 9; k++) rows.push([+rowY[k].toFixed(2), +rowD[k].toFixed(2)]);
-    for (let k = 2; k < 8; k++){
+    /* Every face from the waterline to the rim, not rows 2..8. Round 6 stopped at row 8 and
+       therefore never measured the wall's own ladder above it, which is how a 4 to 6 m
+       upward-facing surface at 48 to 54 degrees survived three rounds of collar work. */
+    for (let k = 2; k < RIM_ROW; k++){
       const dy = rowY[k + 1] - rowY[k], dd = rowD[k + 1] - rowD[k];   // dd > 0: recedes inland
-      faces.push({ fromY: +rowY[k].toFixed(2), horizM: +dd.toFixed(2),
+      faces.push({ row: k, fromY: +rowY[k].toFixed(2), horizM: +dd.toFixed(2),
                    incDeg: +(Math.atan2(dy, Math.abs(dd)) * 180 / Math.PI).toFixed(1),
                    up: dd > 0.02 && rowY[k] >= -0.05 });
     }
-    /* Two figures, because the base zone and the wall's own first step are different things
-       and round 5's note conflated them. `baseZone` covers rows 2..7, which is the notch and
-       the cave: that is the surface the sun reaches directly at the foot of a backlit wall and
-       the number the caves were removed to protect. `wallStep` is the row 7 to row 8 step,
-       6 m at about 47 degrees and 24-30 m above the water, which WB has carried since round 5
-       and which is not part of this gap. */
-    let upBase = 0, upWall = 0;
+    /* Two figures, because the base zone and the wall proper are different things. `baseZone`
+       covers rows 2..7, the notch and the cave: that is the surface the sun reaches directly
+       at the foot of a backlit wall and the number the caves were removed to protect.
+       `wallUpFacing` is the widest upward-facing surface anywhere on the wall proper, and
+       `wallMinInc` the shallowest inclination among them, which is the figure that says
+       whether any of them is a ledge. */
+    let upBase = 0, upWall = 0, wallMinInc = 90, wallAtY = null;
     for (const f of faces){
       if (!f.up) continue;
       if (f.fromY < 22) upBase = Math.max(upBase, f.horizM);
-      else upWall = Math.max(upWall, f.horizM);
+      else {
+        if (f.horizM > upWall){ upWall = f.horizM; wallAtY = f.fromY; }
+        wallMinInc = Math.min(wallMinInc, f.incDeg);
+      }
     }
     return { at: [x, z], notchM: +notchAt(x, z).toFixed(2), caveM: +caveAt(x, z).toFixed(2),
              recessAtWaterlineM: +rowD[2].toFixed(2),
              baseZoneUpFacingM: +upBase.toFixed(2), wallStepUpFacingM: +upWall.toFixed(2),
+             wallStepAtY: wallAtY, wallMinIncDeg: upWall > 0 ? +wallMinInc.toFixed(1) : null,
+             deepestSetBackM: +Math.max(...Array.from(rowD.slice(7, RIM_ROW + 1))).toFixed(2),
+             rimSetBackM: +rowD[RIM_ROW].toFixed(2),
              rows, faces };
   });
 };
@@ -3534,11 +3917,19 @@ window.__navColour = function (name, tSec){
         if (c === 1) add('apron', i);
         else if (c === 2){ add('wall', i); if (d >= 0.20) add('wallSun', i); else if (d <= 0.02) add('wallShade', i); }
         else if (c === 3) add('rim', i);
+        else if (c === 4) add('gravelZone', i);
       } else if (id === ID.BEACH){
         if (brm[i + 2] < 128 || brm[i + 1] < 128) continue;
         const y = brm[i] / 255 * 12;
         add('sand', i);
-        if (y >= 2.75) add('sandDry', i);
+        /* The dry-sand reference is a *band*, 2.85 to 3.35 m of berm, and the bounds are not
+           taste. The wet ramp's landward end reaches 2.775 m of berm at its highest wander, and
+           the back-beach gravel zone begins at 38 m of cross-shore distance, which on this
+           profile is 3.39 m of berm. So this band is the only sand in the frame that is neither
+           damp nor gravel, and it is what the palette's "sand, dry" sample is. Round 6's bin,
+           everything above 2.75 m, now contains the gravel zone: measured, it read 219 against
+           this band's 227 and dragged `wetOverDrySand` to 1.00. */
+        if (y >= 2.85 && y <= 3.35) add('sandDry', i);
         else if (y > 0.30 && y <= 1.60) add('sandWet', i);
       } else if (id === ID.WATER){
         add('water', i);
@@ -3567,6 +3958,11 @@ window.__navColour = function (name, tSec){
         rockShadeOverSandDry: rat('rockShade', 'sandDry'),
         wallSunOverSandDry: rat('wallSun', 'sandDry'),
         wetOverDrySand: rat('sandWet', 'sandDry'),
+        /* Against the crescent's own shallow water at a metre or more of thickness, which is
+           the region BAR-PALETTE.md samples as "water, cyan shallow foreground". `waterShore`
+           is kept alongside it but is not the reference: it is the last few decimetres at the
+           swash, where the bubble band and the lit bed dominate. */
+        foamOverWaterShelf: rat('foam', 'waterShelf'),
         foamOverWaterShore: rat('foam', 'waterShore'),
         apronOverWall: rat('apron', 'wall')
       },
@@ -3580,6 +3976,67 @@ window.__navColour = function (name, tSec){
   });
   waterMat.uniforms.uTime.value = saveTime;
   seaFloorMat.uniforms.uTime.value = saveTime;
+  renderer.info.reset();
+  return out;
+};
+/* One registered framing, read back off the canvas and returned as a PNG data URL at the
+   canvas's own resolution. The same `canvasRead` the colour measurement uses, so what is
+   returned is the image the numbers were taken from and not a second render of it. */
+window.__navCanvasPng = function (name, tSec){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveTime = waterMat.uniforms.uTime.value;
+  if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec; seaFloorMat.uniforms.uTime.value = tSec; }
+  const px = canvasRead(pr, W, H);
+  waterMat.uniforms.uTime.value = saveTime;
+  seaFloorMat.uniforms.uTime.value = saveTime;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  const im = ctx.createImageData(W, H);
+  // readPixels is bottom-up, ImageData is top-down
+  for (let y = 0; y < H; y++){
+    const s = (H - 1 - y) * W * 4, d = y * W * 4;
+    im.data.set(px.subarray(s, s + W * 4), d);
+    for (let x = 3; x < W * 4; x += 4) im.data[d + x] = 255;
+  }
+  ctx.putImageData(im, 0, 0);
+  renderer.info.reset();
+  return cv.toDataURL('image/png');
+};
+/* A line of world points, projected into a framing and sampled off the canvas readback.
+   `pts` is a list of [x, z] at sea level; each entry comes back with the pixel it lands on,
+   the displayed sRGB there, and what a raycast finds under it. This is how a boundary seen
+   in a frame is turned into a world coordinate and a field value instead of a guess. */
+window.__navProbe = function (name, pts){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const px = canvasRead(pr, W, H);
+  const sp = camera.position.clone(), st = controls.target.clone(),
+        sf = camera.fov, sa = camera.aspect;
+  camera.position.fromArray(pr.p); controls.target.fromArray(pr.t);
+  camera.fov = pr.fov; camera.aspect = W / H; camera.updateProjectionMatrix();
+  camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+  const v = new THREE.Vector3();
+  const rc = new THREE.Raycaster(); rc.far = 6000;
+  const out = pts.map(([x, z]) => {
+    v.set(x, 0, z).project(camera);
+    const ix = Math.round((v.x * 0.5 + 0.5) * W), iy = Math.round((v.y * 0.5 + 0.5) * H);
+    let srgb = null;
+    if (ix >= 0 && ix < W && iy >= 0 && iy < H){
+      const i = (iy * W + ix) * 4;
+      srgb = [px[i], px[i + 1], px[i + 2]];
+    }
+    rc.set(camera.position, v.set(x, 0, z).sub(camera.position).normalize());
+    const h = rc.intersectObjects([cliffMesh, floorMesh], false);
+    return { at: [x, z], px: [ix, iy], srgb,
+             lum: srgb ? +(0.2126 * srgb[0] + 0.7152 * srgb[1] + 0.0722 * srgb[2]).toFixed(1) : null,
+             under: h.length ? { obj: h[0].object === cliffMesh ? 'cliff' : 'floor',
+                                 y: +h[0].point.y.toFixed(2) } : null };
+  });
+  camera.position.copy(sp); controls.target.copy(st);
+  camera.fov = sf; camera.aspect = sa;
+  camera.updateProjectionMatrix(); camera.lookAt(controls.target);
   renderer.info.reset();
   return out;
 };
