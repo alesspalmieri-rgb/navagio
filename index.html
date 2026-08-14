@@ -6976,6 +6976,12 @@ function toneStats(){
 /* ---- camera clearance, in metres ---- */
 const _cp = cliffMesh.geometry.attributes.position.array;
 const _ci = cliffMesh.geometry.index.array;
+/* The closest point the last triDist2 call landed on. The function already computes it
+   in every branch and threw it away; keeping it is what lets the fly camera's soft
+   collision take a surface normal off the *same* exact point-to-triangle primitive the
+   framing search uses, instead of a second distance function beside it. Nothing that
+   existed before reads it, so the search's numbers are unchanged. */
+let _tqx = 0, _tqy = 0, _tqz = 0;
 function triDist2(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz){
   const abx = bx - ax, aby = by - ay, abz = bz - az;
   const acx = cx - ax, acy = cy - ay, acz = cz - az;
@@ -7014,15 +7020,20 @@ function triDist2(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz){
     }
   }
   const dx = px - qx, dy = py - qy, dz = pz - qz;
+  _tqx = qx; _tqy = qy; _tqz = qz;
   return dx * dx + dy * dy + dz * dz;
 }
-function cliffClearance(px, py, pz, cap){
+/* `outQ`, when given, receives the closest point on the whole cliff. It is only written
+   when a triangle beats the running best, so a call that finds nothing inside `cap`
+   leaves it alone and the caller must read the returned distance first. Callers that
+   omit it get exactly the loop this function has always run. */
+function cliffClearance(px, py, pz, cap, outQ){
   let best = cap * cap;
   for (let t = 0; t < _ci.length; t += 3){
     const i0 = _ci[t] * 3, i1 = _ci[t + 1] * 3, i2 = _ci[t + 2] * 3;
     const d = triDist2(px, py, pz, _cp[i0], _cp[i0 + 1], _cp[i0 + 2],
                        _cp[i1], _cp[i1 + 1], _cp[i1 + 2], _cp[i2], _cp[i2 + 1], _cp[i2 + 2]);
-    if (d < best) best = d;
+    if (d < best){ best = d; if (outQ){ outQ[0] = _tqx; outQ[1] = _tqy; outQ[2] = _tqz; } }
   }
   return Math.sqrt(best);
 }
@@ -7629,6 +7640,10 @@ window.__navPreset = function (name) {
         requestAnimationFrame(verify);
       }
     };
+    /* Order matters and it cost one measurement: `flyDisengage` hands the camera back to
+       OrbitControls by re-enabling it, so disengaging *after* the line below left the
+       controls live for the whole tween and `controls.update()` would have fought it. */
+    flyDisengage();                // a framing move is the orbit camera's, not the pilot's
     controls.enabled = false;
     releaseHeld();                 // a move in progress is not a held framing
   });
@@ -7650,6 +7665,417 @@ function stepTween(dt){
   camera.lookAt(controls.target);
   if (tween.t >= 1){ controls.enabled = true; controls.update(); const d = tween.done; tween = null; d(); }
 }
+/* ---- __navPresetNow: the same landing, synchronously ---------------------------
+   CONVENTIONS requires it. `__navPreset` resolves off `requestAnimationFrame`, and a
+   browser pane suspends rAF whenever it is not front-most, so inside a builder the
+   tween never advances and every awaited call times out. This writes the camera and
+   returns in the same task, running the identical sequence `__navPreset`'s `done()`
+   runs — damping off, one update to consume any residual, re-assert, a second update
+   to re-sync the controls' spherical, damping back.
+
+   It reports one number `__navPreset` cannot: `clampDriftM`, the distance the camera
+   moved on the update *before* the re-assert. That is `maxPolarAngle` and any residual
+   getting their say, measured rather than assumed, which is what makes "the clamp still
+   applies when control returns to orbit" a reading instead of a claim. */
+window.__navPresetNow = function (name){
+  const pr = PRESETS[name];
+  if (!pr) throw new Error('framing not registered: ' + name +
+    (FRAMING_REPORT[name] ? ' (failed ' + FRAMING_REPORT[name].failed.join(', ') + ')' : ''));
+  tween = null;
+  flyDisengage();                       // a framing is the orbit camera's own state
+  controls.enabled = true;
+  const want = new THREE.Vector3().fromArray(pr.p), wantT = new THREE.Vector3().fromArray(pr.t);
+  camera.position.copy(want); controls.target.copy(wantT);
+  applyFov(pr.fov); camera.lookAt(controls.target);
+  const dampWas = controls.enableDamping;
+  controls.enableDamping = false;
+  controls.update();                                   // the clamp and any residual act here
+  const clampDrift = camera.position.distanceTo(want);
+  const clampTargetDrift = controls.target.distanceTo(wantT);
+  camera.position.copy(want); controls.target.copy(wantT);
+  controls.update();
+  controls.enableDamping = dampWas;
+  camera.lookAt(controls.target);
+  const c0 = heldLog.corrections;
+  held = { name, p: pr.p.slice(), t: pr.t.slice(), fov: pr.fov };
+  heldLog.lastName = name;
+  return { name, asked: pr.p, reached: camera.position.toArray().map(v => +v.toFixed(3)),
+           target: controls.target.toArray().map(v => +v.toFixed(3)),
+           fov: +camera.fov.toFixed(2),
+           drift: +camera.position.distanceTo(want).toFixed(4),
+           clampDriftM: +clampDrift.toFixed(4), clampTargetDriftM: +clampTargetDrift.toFixed(4),
+           maxPolarAngle: controls.maxPolarAngle,
+           polarAngleRad: +new THREE.Spherical().setFromVector3(
+             camera.position.clone().sub(controls.target)).phi.toFixed(4),
+           heldCorrections: heldLog.corrections - c0, mode: flying ? 'fly' : 'orbit', synchronous: true };
+};
+
+/* =====================================================================
+   9b.  FLY CAMERA — free movement on every axis, beside the orbit camera
+
+   A camera *mode*, not a second camera: it drives the same PerspectiveCamera the
+   twelve framings write to. A preset still sets the view; the first movement key
+   hands it to a pilot. Orbit is untouched and is what the reset returns to.
+
+   The two collisions this build already had, and how they are resolved:
+
+   - The `held` latch. Round 8 made a preset a latch that re-asserts the framing after
+     every `controls.update()` and releases on a genuine pointerdown, wheel, touchstart
+     or keydown. Every fly control is one of those, so the latch is released by the
+     browser event itself before this module sees it. `flyEngage` calls `releaseHeld`
+     again anyway, and `flyStep` counts any frame that finds a latch still set while
+     flying as `latchConflicts` — a latch fighting the pilot would be invisible
+     otherwise, since it would simply put the camera back each frame.
+   - `maxPolarAngle = 2.95` clamps a spherical offset from `controls.target`. A fly
+     camera has no such target, so the clamp cannot act on it; the fly camera carries
+     its own pitch limit of 89 degrees instead, which is what stops the yaw/pitch pair
+     from gimballing over the pole. The orbit clamp is untouched and applies again the
+     moment `controls.enabled` goes back to true.
+
+   Scale. The cove is 240 m across under 200 m walls. Cruise is 14 m/s, which crosses
+   it in 17 s; Shift multiplies by 4 and crosses it in 4.3 s. The velocity is a
+   first-order lag on the commanded velocity — 0.30 s toward it, 0.45 s back to rest —
+   so the camera accelerates over about a second and coasts roughly 6 m from cruise
+   rather than starting and stopping on the key.
+
+   Collision reuses the framing search's primitives and adds no distance function:
+   `insideRock()` analytic, exact point-to-triangle over the 13878 cliff triangles
+   (now returning its closest point, which is the push-out normal), the bed-height
+   disc, `wreckClearance` and `yachtClearance` with each yacht's swing reach already
+   folded into it. The water surface is deliberately absent: going under is the point,
+   and what it looks like from beneath is a declared defect of the water shader.
+   ===================================================================== */
+const FLY = {
+  speedMS: 14,           // cruise
+  boost: 4,              // the speed modifier, on either Shift
+  tauAccelS: 0.30,       // first-order lag toward the commanded velocity
+  tauDampS: 0.45,        // and back to rest when nothing is held
+  lookRadPerPx: 0.0026,  // a 400 px drag is 60 degrees
+  pitchLimitRad: 1.5533, // 89 degrees, and it is not maxPolarAngle
+  radiusM: 1.2,          // the collision shell, well outside the 0.5 m near plane
+  cliffCapM: 80,         // cap on the exact point-to-triangle probe, and the cached sphere
+  bedCapM: 3.6,          // cap on the bed disc: 0.9 m steps, so 9x9 samples
+  hullCapM: 12,          // cap on the wreck and yacht clearances
+  substepM: 0.6          // integration substep, so a boosted frame cannot step the shell
+};
+/* One action per key, and two keys per action where muscle memory disagrees. Arrows
+   are aliases and not a second scheme: OrbitControls binds no key events in this build
+   (`listenToKeyEvents` is never called), so nothing is being taken away from it. */
+const FLY_KEYS = {
+  KeyW: 'fwd',  ArrowUp: 'fwd',     KeyS: 'back',  ArrowDown: 'back',
+  KeyA: 'left', ArrowLeft: 'left',  KeyD: 'right', ArrowRight: 'right',
+  KeyE: 'up',   Space: 'up',        KeyQ: 'down',  KeyC: 'down'
+};
+let flying = false, flyYaw = 0, flyPitch = 0, flyShift = false, flyDragId = -1;
+let flyLastX = 0, flyLastY = 0;
+const flyCodes = new Set();
+const flyVel = new THREE.Vector3();
+const _fe = new THREE.Euler(0, 0, 0, 'YXZ');
+const _ffwd = new THREE.Vector3(), _frt = new THREE.Vector3(), _fwish = new THREE.Vector3();
+const _fq = new Float64Array(3), _fp3 = [0, 0, 0];
+const _fSampleP = new THREE.Vector3();
+let _fSampleD = 0;                  // radius of the sphere the last exact probe certified
+const flyLog = { engagements: 0, disengagements: 0, resets: 0, latchConflicts: 0,
+                 lookEvents: 0, pushes: 0, maxPushM: 0, lastPush: null,
+                 cliffProbes: 0, cliffMs: 0, steps: 0,
+                 cliffM: null, bedM: null, wreckM: null, yachtM: null };
+const flyDown = a => { for (const c of flyCodes) if (FLY_KEYS[c] === a) return true; return false; };
+
+/* Push the camera out along `n` by `pen` metres and take the into-surface component
+   out of its velocity. Removing only the normal component is what makes this soft:
+   the camera keeps whatever speed it had along the surface and slides, instead of
+   stopping dead against it. */
+function flyPush(nx, ny, nz, pen, what){
+  const L = Math.hypot(nx, ny, nz);
+  if (!(L > 1e-9) || !(pen > 0)) return;
+  nx /= L; ny /= L; nz /= L;
+  camera.position.x += nx * pen; camera.position.y += ny * pen; camera.position.z += nz * pen;
+  const vn = flyVel.x * nx + flyVel.y * ny + flyVel.z * nz;
+  if (vn < 0){ flyVel.x -= vn * nx; flyVel.y -= vn * ny; flyVel.z -= vn * nz; }
+  flyLog.pushes++;
+  if (pen > flyLog.maxPushM) flyLog.maxPushM = +pen.toFixed(4);
+  flyLog.lastPush = { what, penM: +pen.toFixed(4),
+                      n: [+nx.toFixed(3), +ny.toFixed(3), +nz.toFixed(3)] };
+}
+/* Rock, and it takes two tests because the build carries two definitions of rock that
+   do not agree, which is the thing this round measured rather than assumed.
+
+   `insideRock()` is the analytic one and it is the authority: it is what the framing
+   search vetoes a camera on. It reads the *monotone hull* of each section, so on an
+   overhanging face and on the headlands it stands a few metres inland of the mesh — the
+   loft's own comment says so — and there is therefore a shell of volume that the field
+   calls rock while the nearest cliff triangle is further away than any camera shell.
+   Measured on the first build of this round: a boosted run into the southern headland
+   ended at (-160.5, 83.4, 59.2) with `insideRock` true and the nearest triangle 1.2 m
+   away, so a mesh-only shell had let the pilot inside the massif and a push toward the
+   nearest triangle could not get it out again — from inside a thin lofted shell, going
+   to the closest point and continuing outward crosses to the other side of the same
+   sheet.
+
+   So the analytic field is pushed on its own surface normal. It is a height field
+   `y = cliffTop(x, z)` wherever the point is not sea, so its outward normal is
+   `(-dT/dx, 1, -dT/dz)` and the first-order distance to it is the vertical depth over
+   the gradient's norm. Four `cliffTop` calls, no new distance function, and it is
+   correct in both of the field's escapes: on a wall the gradient is large and the push
+   is almost horizontal, on a plateau it is small and the push is almost straight up.
+
+   Then the mesh. The exact point-to-triangle sweep over 13878 triangles is the one
+   primitive here that costs real time — 0.6 ms — so it is guarded by the sphere it
+   certified itself: while the camera stays inside a ball of radius (d - shell) about the
+   sampled point, the triangle inequality says no triangle can have come within the
+   shell, so the sweep cannot change the answer and is skipped. In open water that is one
+   sweep per 80 m of travel; two metres off a wall it is one per frame, which is the case
+   this round was asked to measure. */
+function flyCliff(){
+  const p = camera.position, R = FLY.radiusM;
+  _fp3[0] = p.x; _fp3[1] = p.y; _fp3[2] = p.z;
+  if (insideRock(_fp3)){
+    const h = 1.5;
+    const Tx = (cliffTop(p.x + h, p.z) - cliffTop(p.x - h, p.z)) / (2 * h);
+    const Tz = (cliffTop(p.x, p.z + h) - cliffTop(p.x, p.z - h)) / (2 * h);
+    const g = Math.sqrt(1 + Tx * Tx + Tz * Tz);
+    flyLog.cliffM = -1;
+    _fSampleD = 0;                                  // the certified sphere is void in here
+    flyPush(-Tx, 1, -Tz, (cliffTop(p.x, p.z) - 0.5 - p.y) / g + R, 'rock-field');
+    return;
+  }
+  if (_fSampleD > 0 && _fSampleD - p.distanceTo(_fSampleP) > R + 0.25) return;
+  const t0 = performance.now();
+  const d = cliffClearance(p.x, p.y, p.z, FLY.cliffCapM, _fq);
+  flyLog.cliffProbes++; flyLog.cliffMs += performance.now() - t0;
+  flyLog.cliffM = +d.toFixed(3);
+  _fSampleP.copy(p); _fSampleD = d;
+  if (d < R) flyPush(p.x - _fq[0], p.y - _fq[1], p.z - _fq[2], R - d, 'rock');
+}
+/* The bed, on the same disc the framing search measures clearance with, and the beach
+   with it: `bedAt` carries the berm inside the crescent, and `bedClearance` skips every
+   sample that is not sea because rock is the cliff test's business. The disc is only
+   walked when the bed directly below is within its own cap of the camera, which is the
+   difference between 81 polygon tests every frame and 81 tests near the bottom. */
+function flyBed(){
+  const p = camera.position, R = FLY.radiusM;
+  const under = bedAt(p.x, p.z);
+  if (p.y - under > R + FLY.bedCapM){ flyLog.bedM = null; return; }
+  const d = bedClearance(p.x, p.y, p.z, FLY.bedCapM);
+  flyLog.bedM = +d.toFixed(3);
+  if (d >= R) return;
+  const h = 0.6;
+  const nx = bedAt(p.x - h, p.z) - bedAt(p.x + h, p.z);
+  const nz = bedAt(p.x, p.z - h) - bedAt(p.x, p.z + h);
+  flyPush(nx, 2 * h, nz, d < 0 ? Math.max(0, under - p.y) + R : R - d,
+          d < 0 ? 'bed-inside' : 'bed');
+}
+const _fAX = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+/* The two analytic hull clearances, pushed out on their own numeric gradient. Both
+   return -1 for a point inside the hull, which carries no direction, so that case
+   walks the six axes on the shell's own step and takes the shortest exit. It can only
+   be reached by teleporting the camera into a hull: at 60 fps the boosted step is
+   0.93 m against a 1.2 m shell, and the substep loop below holds that for any dt. */
+function flyHull(fn, cap, what){
+  const p = camera.position, R = FLY.radiusM;
+  const d = fn(p.x, p.y, p.z, cap);
+  if (d >= R) return d;
+  if (d < 0){
+    let bs = 1e9, bx = 0, by = 1, bz = 0;
+    for (const [ax, ay, az] of _fAX)
+      for (let s = R; s <= 24; s += R)
+        if (fn(p.x + ax * s, p.y + ay * s, p.z + az * s, cap) >= R){
+          if (s < bs){ bs = s; bx = ax; by = ay; bz = az; } break;
+        }
+    flyPush(bx, by, bz, Math.min(bs, 24), what + '-inside');
+    return -1;
+  }
+  const h = 0.35;
+  flyPush(fn(p.x + h, p.y, p.z, cap) - fn(p.x - h, p.y, p.z, cap),
+          fn(p.x, p.y + h, p.z, cap) - fn(p.x, p.y - h, p.z, cap),
+          fn(p.x, p.y, p.z + h, cap) - fn(p.x, p.y, p.z - h, cap), R - d, what);
+  return d;
+}
+function flyCollide(){
+  flyCliff();
+  flyBed();
+  flyLog.wreckM = flyHull(wreckClearance, FLY.hullCapM, 'wreck');
+  flyLog.yachtM = flyHull(yachtClearance, FLY.hullCapM, 'yacht');
+}
+function flyStep(dt){
+  if (!flying) return;
+  if (held){ flyLog.latchConflicts++; releaseHeld(); }
+  camera.quaternion.setFromEuler(_fe.set(flyPitch, flyYaw, 0, 'YXZ'));
+  _ffwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  _frt.set(1, 0, 0).applyQuaternion(camera.quaternion);
+  _fwish.set(0, 0, 0);
+  if (flyDown('fwd'))   _fwish.add(_ffwd);
+  if (flyDown('back'))  _fwish.sub(_ffwd);
+  if (flyDown('right')) _fwish.add(_frt);
+  if (flyDown('left'))  _fwish.sub(_frt);
+  if (flyDown('up'))    _fwish.y += 1;
+  if (flyDown('down'))  _fwish.y -= 1;
+  const commanded = _fwish.lengthSq() > 1e-12;
+  if (commanded) _fwish.normalize().multiplyScalar(FLY.speedMS * (flyShift ? FLY.boost : 1));
+  flyVel.lerp(_fwish, 1 - Math.exp(-dt / (commanded ? FLY.tauAccelS : FLY.tauDampS)));
+  const n = Math.min(8, Math.max(1, Math.ceil(flyVel.length() * dt / FLY.substepM)));
+  for (let i = 0; i < n; i++){
+    camera.position.addScaledVector(flyVel, dt / n);
+    flyCollide();
+  }
+  // keep the orbit pivot in front of the lens, so handing control back is not a jump
+  controls.target.copy(camera.position).addScaledVector(_ffwd, 40);
+  flyLog.steps++;
+}
+function flyLook(dxPx, dyPx){
+  flyYaw -= dxPx * FLY.lookRadPerPx;                 // drag right, look right
+  flyPitch -= dyPx * FLY.lookRadPerPx;               // drag down, look down
+  flyPitch = Math.max(-FLY.pitchLimitRad, Math.min(FLY.pitchLimitRad, flyPitch));
+  flyLog.lookEvents++;
+}
+function flyEngage(){
+  if (flying) return;
+  releaseHeld();
+  tween = null;                       // the pilot takes over from a move in progress
+  controls.enabled = false;
+  _fe.setFromQuaternion(camera.quaternion, 'YXZ');   // no snap: start from where it looks
+  flyYaw = _fe.y;
+  flyPitch = Math.max(-FLY.pitchLimitRad, Math.min(FLY.pitchLimitRad, _fe.x));
+  flyVel.set(0, 0, 0);
+  _fSampleD = 0;
+  flying = true; flyLog.engagements++;
+}
+function flyDisengage(){
+  if (!flying) return;
+  flying = false; flyLog.disengagements++;
+  flyCodes.clear(); flyShift = false; flyDragId = -1;
+  flyVel.set(0, 0, 0);
+  controls.enabled = true;            // and with it maxPolarAngle, on the next update
+}
+function flyReset(){
+  flyDisengage();
+  flyLog.resets++;
+  if (PRESETS['cove-basin']) window.__navPresetNow('cove-basin');
+}
+window.addEventListener('keydown', e => {
+  flyShift = e.shiftKey;
+  if (e.code === 'Escape'){ flyReset(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;    // a browser shortcut is not a control
+  if (!FLY_KEYS[e.code]) return;
+  if (!flying) flyEngage();
+  flyCodes.add(e.code);
+  e.preventDefault();
+});
+window.addEventListener('keyup', e => { flyShift = e.shiftKey; flyCodes.delete(e.code); });
+window.addEventListener('blur', () => { flyCodes.clear(); flyShift = false; });
+/* The pointer stays with OrbitControls until a key hands the camera over, so the orbit
+   camera the brief asks for is unchanged; once flying, a drag is mouse-look. */
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (!flying) return;
+  flyDragId = e.pointerId; flyLastX = e.clientX; flyLastY = e.clientY;
+  try { renderer.domElement.setPointerCapture(e.pointerId); } catch (_) {}
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!flying || e.pointerId !== flyDragId) return;
+  flyLook(e.clientX - flyLastX, e.clientY - flyLastY);
+  flyLastX = e.clientX; flyLastY = e.clientY;
+});
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave'])
+  renderer.domElement.addEventListener(ev, e => {
+    if (e.pointerId !== flyDragId) return;
+    flyDragId = -1;
+    try { renderer.domElement.releasePointerCapture(e.pointerId); } catch (_) {}
+  });
+
+/* ---- fly instrumentation ------------------------------------------------------
+   The controls are a behaviour, so they are verified by driving them rather than by
+   looking at them. `__navFlyDrive` presses a set of key codes and advances the real
+   `flyStep` at a fixed dt, so every number below comes out of the same integrator,
+   the same key table and the same collision the pointer and keyboard reach. */
+window.__navFly = () => ({
+  mode: flying ? 'fly' : 'orbit', flying,
+  controlsEnabled: controls.enabled, maxPolarAngle: controls.maxPolarAngle,
+  position: camera.position.toArray().map(v => +v.toFixed(3)),
+  target: controls.target.toArray().map(v => +v.toFixed(3)),
+  yawDeg: +(flyYaw * 180 / Math.PI).toFixed(2), pitchDeg: +(flyPitch * 180 / Math.PI).toFixed(2),
+  fovDeg: +camera.fov.toFixed(2),
+  speedMS: +flyVel.length().toFixed(3), velocity: flyVel.toArray().map(v => +v.toFixed(3)),
+  keysDown: Array.from(flyCodes), shift: flyShift,
+  held: held ? held.name : null,
+  /* `rock` is the last exact sweep, and the sphere cache means it can be seconds old, so
+     the two figures that say how old are reported beside it rather than left implied. */
+  clearanceM: { rock: flyLog.cliffM, bed: flyLog.bedM, wreck: flyLog.wreckM, yacht: flyLog.yachtM },
+  rockProbeAgeM: +camera.position.distanceTo(_fSampleP).toFixed(3),
+  rockCertifiedM: +_fSampleD.toFixed(3),
+  log: { ...flyLog, msPerCliffProbe: flyLog.cliffProbes
+    ? +(flyLog.cliffMs / flyLog.cliffProbes).toFixed(4) : null },
+  settings: { ...FLY }, keymap: FLY_KEYS
+});
+window.__navFlyDrive = function (codes, seconds, dtStep){
+  const DT = dtStep || 1 / 60, N = Math.max(1, Math.round((seconds === undefined ? 1 : seconds) / DT));
+  if (!flying) flyEngage();
+  flyCodes.clear(); flyShift = false;
+  for (const c of (codes || [])){
+    if (c === 'Shift' || c === 'ShiftLeft' || c === 'ShiftRight'){ flyShift = true; continue; }
+    if (!FLY_KEYS[c]) throw new Error('not a fly key: ' + c);
+    flyCodes.add(c);
+  }
+  const p0 = camera.position.clone();
+  const f0 = _ffwd.clone(), r0 = _frt.clone();
+  const pushes0 = flyLog.pushes, probes0 = flyLog.cliffProbes, ms0 = flyLog.cliffMs;
+  const every = Math.max(1, Math.ceil(N / 8)), samples = [];
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++){
+    flyStep(DT);
+    if (i % every === 0 || i === N - 1)
+      samples.push({ tSec: +((i + 1) * DT).toFixed(3),
+                     p: camera.position.toArray().map(v => +v.toFixed(3)),
+                     speedMS: +flyVel.length().toFixed(3) });
+  }
+  const wall = performance.now() - t0;
+  const d = camera.position.clone().sub(p0);
+  const out = { codes: codes || [], seconds: +(N * DT).toFixed(3), steps: N, dt: DT,
+    from: p0.toArray().map(v => +v.toFixed(3)),
+    to: camera.position.toArray().map(v => +v.toFixed(3)),
+    displacementM: +d.length().toFixed(3),
+    alongForwardM: +d.dot(f0).toFixed(3), alongRightM: +d.dot(r0).toFixed(3),
+    alongWorldUpM: +d.y.toFixed(3),
+    endSpeedMS: +flyVel.length().toFixed(3),
+    pushes: flyLog.pushes - pushes0, maxPushM: flyLog.maxPushM,
+    lastPush: flyLog.lastPush,
+    cliffProbes: flyLog.cliffProbes - probes0,
+    msPerCliffProbe: (flyLog.cliffProbes - probes0)
+      ? +((flyLog.cliffMs - ms0) / (flyLog.cliffProbes - probes0)).toFixed(4) : null,
+    msPerStep: +(wall / N).toFixed(4),
+    clearanceM: { rock: flyLog.cliffM, bed: flyLog.bedM, wreck: flyLog.wreckM, yacht: flyLog.yachtM },
+    samples };
+  flyCodes.clear(); flyShift = false;
+  return out;
+};
+/* Place the pilot, synchronously, and run one collision pass so the reported position
+   is one the collision would actually allow. Used to set the camera up for a
+   measurement without pretending a key press put it there. */
+window.__navFlyTo = function (p, yawDeg, pitchDeg, fov){
+  if (!flying) flyEngage();
+  camera.position.set(p[0], p[1], p[2]);
+  if (yawDeg !== undefined) flyYaw = yawDeg * Math.PI / 180;
+  if (pitchDeg !== undefined) flyPitch = Math.max(-FLY.pitchLimitRad,
+    Math.min(FLY.pitchLimitRad, pitchDeg * Math.PI / 180));
+  if (fov !== undefined) applyFov(fov);
+  flyVel.set(0, 0, 0);
+  _fSampleD = 0;
+  const before = camera.position.clone();
+  camera.quaternion.setFromEuler(_fe.set(flyPitch, flyYaw, 0, 'YXZ'));
+  _ffwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  flyCollide();
+  controls.target.copy(camera.position).addScaledVector(_ffwd, 40);
+  camera.updateMatrixWorld(true);
+  return { asked: before.toArray().map(v => +v.toFixed(3)),
+           at: camera.position.toArray().map(v => +v.toFixed(3)),
+           movedByCollisionM: +camera.position.distanceTo(before).toFixed(4),
+           yawDeg: +(flyYaw * 180 / Math.PI).toFixed(2),
+           pitchDeg: +(flyPitch * 180 / Math.PI).toFixed(2),
+           fovDeg: +camera.fov.toFixed(2),
+           clearanceM: { rock: flyLog.cliffM, bed: flyLog.bedM,
+                         wreck: flyLog.wreckM, yacht: flyLog.yachtM },
+           belowWaterM: +(-camera.position.y).toFixed(3) };
+};
+window.__navFlyReset = () => { flyReset(); return window.__navFly(); };
 
 window.__nav = { fps: 0, drawCalls: 0, triangles: 0, ready: false };
 window.__navWater = waterMat;      // surface uniforms, for the lead's tuning only
@@ -9725,7 +10151,8 @@ function frame(){
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
   stepTween(dt);
-  if (controls.enabled) controls.update();
+  if (flying) flyStep(dt);              // the pilot owns the camera; controls stay off
+  else if (controls.enabled) controls.update();
   enforceHeld();
   waterMat.uniforms.uTime.value = t;
   seaFloorMat.uniforms.uTime.value = t;

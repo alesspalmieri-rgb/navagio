@@ -97,7 +97,7 @@ Three tests `object.layers.test(camera.layers)` in `projectObject` for lights ex
 
 ## Camera and capture
 - **The clamp must not relocate any registered preset.** Current value `maxPolarAngle = 2.95`. The v1 wording `≥ π/2` was the wrong invariant: `1.70` is only 0.13 rad past π/2 and still silently relocated any framing that looks up a 200 m wall, which is most of them. Every preset asserts the position it actually reached.
-- `__navPreset(name)` resolves only when the move has finished, and every preset verifies the position it reached.
+- `__navPreset(name)` resolves only when the move has finished, and every preset verifies the position it reached. **It is unusable inside a builder**: the browser pane suspends `requestAnimationFrame` whenever it is not front-most, the tween never advances, and every awaited call times out. A synchronous `__navPresetNow(name)` that writes the camera and returns must exist beside it, and every measurement handle must drive its own render rather than waiting for the loop.
 - Every component registers its own **close-up** presets. Wide presets do not show what a bar asks about.
 - **Capture audit, mandatory.** Before each screenshot, read a fixed set of canvas pixels **in the same task as the draw**, then read the same coordinates from the PNG. A nonzero difference on static surfaces invalidates the capture and the round. Use static surfaces only: water and foam move between the readback and the screenshot.
 
