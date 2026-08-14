@@ -6,3 +6,6 @@ dist/module-check.mjs
 dist/ab-*.png
 dist/artifact-check.png
 dist/src-index.html
+_attr.html
+*.baseline.html
+round*.baseline.html

@@ -1219,28 +1219,55 @@ float rkKarren(vec2 p, float fp, float slope, float ridge, float fine, out vec2 
   g = vec2(0.0);
   hMid = 0.0;
   float h = 0.0, lam = 32.0, rc = 1.0, rs = 0.0, midW = 0.0;
-  const float CA = 0.8763, SA = 0.4818;
-  /* Nine octaves, 32 m down to 0.125 m. The tenth, at 0.0625 m, survives the weight cull only on
-     the closest framing in the set and costs four hashes on every rock pixel of all twelve. */
-  for (int j = 0; j < 9; j++){
+  const float CA = 0.8763, SA = 0.4818;   // 28.8 degrees between octaves
+  /* SEVEN octaves at lacunarity 2.5, 32 m down to 0.131 m, where round 13 ran NINE at
+     lacunarity 2 over the same 32-to-0.125 m span. That is the round-14 cut and it is the only
+     one large enough to matter: measured on a throwaway build with every block behind a live
+     gate, the karren was 4.00 ms of the cliff's 5.39 ms field on back-wall and 6.2 ms of 7.8 on
+     yacht-large — three quarters of the whole field, and the field is the whole of the
+     cliff's cost, the stock physical shading and the rasterisation both measuring under
+     0.1 ms.
+
+     Why the SPAN and not the count is what carries the spectrum. Every octave here runs at
+     EQUAL SLOPE, so each contributes the same luminance modulation whatever its wavelength,
+     and the band pyramid the bar is read on is a measure of energy per octave of SCALE, not
+     per octave of the chain. Widening the ratio between neighbours from 2.0 to 2.5 covers the
+     same 32-to-0.13 m range with two fewer evaluations; what it costs is that the chain's
+     energy sits at seven wavelengths instead of nine, so the pyramid can ripple where a
+     measurement band falls between two octaves. That is the risk this change had to be
+     measured against and the after-spectrum is in the report, band by band.
+
+     N octaves at equal slope carry sqrt(N) times one octave's modulation, so cutting the
+     surviving count from about eight to about six needs sqrt(8/6) = 1.155 more slope each to
+     hold the same total. ROCK_SLOPE moves with it, and the value the report's spectra were
+     measured at is stated beside them. */
+  const float LAC = 2.5;
+  for (int j = 0; j < 7; j++){
     float fd = rkFade(lam, fp);
-    /* 0.07, not 0.03 and not 0.006. An octave weighted under seven percent moves the luminance by
-       under a level and costs four gradient hashes, and the cliff's share of the frame is the
-       tightest number here: 0.006 spent 14.2 ms of a 16.7 ms budget at 1440x841. This round added
-       three octaves at the coarse end, so the fine end has to pay for them - the cull is the
-       payment, and what it removes is by construction the octaves that are almost entirely
-       aliasing anyway. Measured before and after in the report. */
-    if (fd > 0.07){
+    /* The cull is now the ONE-PIXEL RULE, stated in the quantity it is about: an octave whose
+       wavelength is shorter than the surface footprint of one pixel is not surface, it is
+       aliasing, so it is never evaluated. Round 13 culled on the fade weight instead, at
+       fd > 0.07, and because fd = 1/(1 + (2.2 fp/lam)^2) that threshold admits every octave down
+       to lam = 0.57 fp — half a pixel of wavelength, four gradient hashes each, on every rock
+       pixel of all twelve framings. lam > fp is the same test written on the axis that means
+       something, and it is exactly fd > 0.171.
+
+       What it removes is by construction what a footprint filter was already fading to its own
+       mean, so the loss lands in the one-pixel band and nowhere else; band1 before and after is
+       in the report. */
+    if (lam > fp){
       vec2 q = vec2(p.x * rc - p.y * rs, p.x * rs + p.y * rc) / lam;
       vec2 gq;
       float n = rkGN(q + float(j) * 31.7, gq);
       float v = n; vec2 gv = gq;
-      /* The crease, on the octaves at 16, 8, 4 and 2 m. abs(n) has a gradient that flips sign
+      /* The crease, on the octaves whose wavelength is a spur's — 12.8, 5.1 and 2.0 m at
+         lacunarity 2.5, which is the same 2-to-16 m band round 13 folded across four octaves at
+         lacunarity 2. abs(n) has a gradient that flips sign
          across n = 0, so folding the octave puts a sharp arete along that contour instead of a
          rounded hump — which is what a spur is, and what a wall of pure gradient noise can never
          have. Mixed rather than substituted: an entirely folded field is a crumpled paper bag,
          and both magnified crops show creases standing out of a rounded surface. */
-      if (j >= 1 && j <= 4){
+      if (j >= 1 && j <= 3){
         float a = 0.5 - abs(n) * 2.0;
         vec2  ga = -2.0 * sign(n) * gq;
         v = mix(n, a, ridge); gv = mix(gq, ga, ridge);
@@ -1267,7 +1294,7 @@ float rkKarren(vec2 p, float fp, float slope, float ridge, float fine, out vec2 
       gv *= amp / lam * fd;
       g += vec2(gv.x * rc + gv.y * rs, -gv.x * rs + gv.y * rc);
     }
-    lam *= 0.5;
+    lam /= LAC;
     float nc = rc * CA - rs * SA, ns = rc * SA + rs * CA;
     rc = nc; rs = ns;
   }
@@ -2249,7 +2276,13 @@ const RIM_PTS = [];
      spectrum delivered from its two dominant ones, so the number comes down by roughly that
      factor. Swept on the live uniform against the machine-selected 320-pixel wall boxes; the
      value the report's spectra were measured at is stated in the report beside them. */
-  const ROCK_BUMP = 1.00, ROCK_SLOPE = 0.205, ROCK_AO = 0.24, ROCK_DIR = 0.44;
+  /* SLOPE 0.237 against round 13's 0.205, and the factor is the octave count and nothing else:
+     the chain now covers 32 to 0.13 m in seven octaves at lacunarity 2.5 instead of nine at 2,
+     so about six survive the footprint cull where about eight did, and sqrt(8/6) = 1.155 more
+     slope each holds the same total luminance modulation. Swept on the live uniform against the
+     machine-selected 320-pixel wall boxes; the value the report's spectra were measured at is
+     stated in the report beside them. */
+  const ROCK_BUMP = 1.00, ROCK_SLOPE = 0.237, ROCK_AO = 0.24, ROCK_DIR = 0.44;
   /* The four tinted terms, in one uniform so each can be taken to zero and the frame re-measured.
      That is not convenience: the algal band is the only tint in the world whose B/R is above 1,
      CONVENTIONS holds every rock surface at B/R <= 0.80 lit and shaded, and the way to know
@@ -2350,7 +2383,7 @@ const RIM_PTS = [];
         '#include <begin_vertex>\nvSun = aSun;\nvVeg = aVeg;\nvU = aU;\nvRec = aRec;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>',
-        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
+        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nvec3 gRkN;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
       /* The stipple, applied to the albedo after `<color_fragment>` has put the vertex colour
          into diffuseColor, so what it mixes between is the GRAVEL substrate the vertex colour
          carries and the maquis a tuft is made of. 2.4 m cells, which is the tuft spacing the
@@ -2368,7 +2401,15 @@ const RIM_PTS = [];
         // the surface frame. gN is the same flat face normal the material shades with, and the
         // two tangents are horizontal-along-the-wall and up-slope, which is the frame bedding
         // and gullies are defined in.
-        '  vec3 rkN = normalize(cross(dFdx(vWPos), dFdy(vWPos)));',
+        /* One face normal for the whole shader. `cross(dFdx(vWPos), dFdy(vWPos))` was
+           computed three times per pixel — here, again for the vegetation gate, and again for
+           the sign check in `<normal_fragment_maps>` — four screen-space derivatives and a
+           normalize each time, for a quantity that cannot differ between them. It is taken
+           once, at the top of the unconditional block, which is also the only place a screen
+           derivative is well defined: the vegetation gate reads it inside `if (vVeg > 0.002)`,
+           where a derivative of a varying is undefined by the specification. */
+        '  gRkN = normalize(cross(dFdx(vWPos), dFdy(vWPos)));',
+        '  vec3 rkN = gRkN;',
         '  float rkFlat = abs(rkN.y), rkSteep = 1.0 - rkFlat;',
         '  vec3 rkTu = cross(vec3(0.0, 1.0, 0.0), rkN);',
         '  float rkTl = length(rkTu);',
@@ -2462,8 +2503,14 @@ const RIM_PTS = [];
            mid-scale field so it is a fracture outline rather than a quadrilateral; the interior
            keeps most of its relief, because a fresh break is smoother than old karren and not
            smooth; and the brightening is a fifth of what it was. */
+        /* Gated on its own multiplier. Every scar is `t = ... * rkSteep * (1.0 - vRec.x)`, so a
+           face whose steepness is under a five-hundredth cannot carry one: what the gate removes
+           is a term already scaled to at most 0.002, which reaches the frame as 0.0004 of the
+           perturbation and 0.0003 of the albedo — a thousandth of one 8-bit level. Round 14 read
+           the whole scar block at 0.24 to 0.50 ms of a 16.7 ms frame, so this is paid for on the
+           beach, on the plateau and on every apron pixel of the twelve framings. */
         '  float scar = 0.0, scarBig = 0.0;',
-        '  {',
+        '  if (rkSteep * (1.0 - vRec.x) > 0.002){',
         '    float rough = 0.30 * rkHK;',
         '    for (int q = 0; q < 2; q++){',
         '      float cell = q == 0 ? 17.0 : 58.0;',
@@ -2531,11 +2578,19 @@ const RIM_PTS = [];
            about a fifth of the wall carries one at all, and a streak field 2.6 by 26 m that
            breaks the patch into runs. Weighted into the runnels, because that is where the water
            goes. */
-        '  vec2 gs;',
-        '  float osrc = smoothstep(0.10, 0.32, rkGN(vec2(pw.x * 0.0480, pw.y * 0.0105) + 51.0, gs));',
-        '  float ostk = 0.42 + 0.58 * smoothstep(-0.16, 0.24, rkGN(vec2(pw.x * 0.385, pw.y * 0.038) - 62.0, gs));',
-        '  float ochre = osrc * ostk * (0.40 + 0.90 * clamp(rkGrv, 0.0, 1.0));',
-        '  float grey  = smoothstep(0.06, 0.36, rkGN(vec2(pw.x * 0.052, pw.y * 0.0031) - 23.0, gs));',
+        /* Three gradient-noise lookups, twelve hashes, and both stains reach the frame only
+           through `* rkAmt`: `rkAmt = 1.0 - smoothstep(0.02, 0.30, vVeg)` is EXACTLY zero
+           wherever the apron's coverage reaches 0.30, so on those pixels this is twelve hashes
+           whose result is multiplied by nothing. The gate is the multiplier itself, so the frame
+           is unchanged by construction rather than by tolerance. */
+        '  vec2 gs = vec2(0.0);',
+        '  float ochre = 0.0, grey = 0.0;',
+        '  if (rkAmt > 0.0){',
+        '    float osrc = smoothstep(0.10, 0.32, rkGN(vec2(pw.x * 0.0480, pw.y * 0.0105) + 51.0, gs));',
+        '    float ostk = 0.42 + 0.58 * smoothstep(-0.16, 0.24, rkGN(vec2(pw.x * 0.385, pw.y * 0.038) - 62.0, gs));',
+        '    ochre = osrc * ostk * (0.40 + 0.90 * clamp(rkGrv, 0.0, 1.0));',
+        '    grey  = smoothstep(0.06, 0.36, rkGN(vec2(pw.x * 0.052, pw.y * 0.0031) - 23.0, gs));',
+        '  }',
         /* Tone, and its weight is set by where the edge energy has to come from in SHADE. A normal
            perturbation modulates N.L, so it delivers nothing at all on a face the sun does not
            reach — and `wreck-side` puts the southern headland's shadow across much of the wall it
@@ -2574,10 +2629,28 @@ const RIM_PTS = [];
            the section's own ladder switches on — so it cannot appear along the back of the
            crescent where the foot stands on sand. It is the one tint in the world with B/R above
            1, and the effect on the whole frame's rock B/R is reported rather than assumed. */
-        '  float ragged = uRock5.w + 3.30 * rkGN(vec2(pw.x * 0.055, pw.y * 0.012) + 7.0, gs)',
-        '               + 1.15 * rkGN(vec2(pw.x * 0.30, pw.y * 0.05) + 19.0, gs);',
-        '  float alg = vRec.y * smoothstep(-2.4, -0.9, vWPos.y)',
-        '            * (1.0 - smoothstep(ragged - 1.50, ragged + 1.50, vWPos.y));',
+        /* Gated on the band's own support, and the bound is arithmetic rather than a tolerance.
+           `alg` is the product of `vRec.y`, which is exactly zero wherever the foot stands on
+           sand, of `smoothstep(-2.4, -0.9, y)`, which is exactly zero at and below -2.4 m, and
+           of `1.0 - smoothstep(ragged - 1.50, ragged + 1.50, y)`, which is exactly zero at and
+           above `ragged + 1.50`.
+
+           The upper bound has to be the PROVABLE range of `rkGN` and not its typical one. Its
+           return is a convex combination of four corner terms `dot(g, f - corner)`, each with
+           `|g| <= sqrt(2)` because the hash returns components in [-1, 1] and
+           `|f - corner| <= sqrt(2)`, so `|rkGN| <= 2.0` — a standard deviation near 0.2 in
+           practice, but 0.5 is an assumption and 2.0 is a fact. So
+           `ragged <= ALGTOP + 3.30*2 + 1.15*2 = ALGTOP + 8.9` and the band cannot reach above
+           `ALGTOP + 10.4`, which is 15.5 m at ALGTOP 5.10. On a wall 60 to 220 m tall the gate
+           still removes these two lookups over more than nine tenths of the rise, and it cannot
+           clip the band's own top edge. */
+        '  float ragged = uRock5.w, alg = 0.0;',
+        '  if (vRec.y > 0.0 && vWPos.y > -2.4 && vWPos.y < uRock5.w + 10.4){',
+        '    ragged += 3.30 * rkGN(vec2(pw.x * 0.055, pw.y * 0.012) + 7.0, gs)',
+        '            + 1.15 * rkGN(vec2(pw.x * 0.30, pw.y * 0.05) + 19.0, gs);',
+        '    alg = vRec.y * smoothstep(-2.4, -0.9, vWPos.y)',
+        '        * (1.0 - smoothstep(ragged - 1.50, ragged + 1.50, vWPos.y));',
+        '  }',
         /* The tint is luminance-preserving in green and takes the level off red and blue only.
            The first attempt multiplied all three channels down toward a teal and printed a
            near-black band at the foot of `deep-basin` - the target is a HUE, G/R 1.28 to 1.40
@@ -2659,7 +2732,7 @@ const RIM_PTS = [];
            printed a comb of vertical green spikes along the whole thicket. The gate is also
            the right physical statement — tufts grow on ground, not on rock — so coverage is
            taken to zero over the face inclinations where a tuft could not stand. */
-        '  vec3 gN = normalize(cross(dFdx(vWPos), dFdy(vWPos)));',
+        '  vec3 gN = gRkN;',
         '  float cov = clamp(vVeg, 0.0, 1.0) * smoothstep(0.42, 0.72, abs(gN.y));',
         '  float tf = tuftFiltered(vWPos.xz, cov, 2.40);',
         '  float clump = 0.82 + 0.18 * tuftFiltered(vWPos.xz + 41.0, 0.75, 0.85);',
@@ -2676,7 +2749,7 @@ const RIM_PTS = [];
         '#include <normal_fragment_maps>',
         '{',
         '  vec3 pv = mat3(viewMatrix) * gRkPert;',
-        '  if (dot(mat3(viewMatrix) * normalize(cross(dFdx(vWPos), dFdy(vWPos))), normal) < 0.0) pv = -pv;',
+        '  if (dot(mat3(viewMatrix) * gRkN, normal) < 0.0) pv = -pv;',
         '  normal = normalize(normal + pv);',
         '}'
       ].join('\n'))
@@ -2688,7 +2761,7 @@ const RIM_PTS = [];
         '#include <aomap_fragment>'
       ].join('\n'));
   };
-  m.customProgramCacheKey = () => 'navCliffSurface13';
+  m.customProgramCacheKey = () => 'navCliffSurface14';
   m.userData.bounce = CLIFF_BOUNCE;   // held by reference by the uniform: live-tunable
   cliffMesh = new THREE.Mesh(g, m);
   cliffMesh.layers.enable(REFLECT_LAYER);
