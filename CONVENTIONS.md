@@ -86,9 +86,14 @@ Three tests `object.layers.test(camera.layers)` in `projectObject` for lights ex
 - Repeated geometry goes through `InstancedMesh`.
 
 ## Performance budget
-- 60 fps at 1440×900 on an M-series laptop, over 5 s after the scene settles.
-- Zero console errors and zero shader warnings.
-- Current state to protect: 7 draw calls, 395k triangles.
+
+- **The gate is frame cost, and fps is a smoke test.** Round 14 established that this host swings the *same build* between 15 and 37 ms as a screen-sharing agent at ~50 % CPU comes and goes, and that in a quiet window the build the lead had just measured at 40 fps read **60 / 58 / 60 / 61**. A bare fps number with no stated condition is not evidence: the lead inserted a whole round on one.
+- Quote frame cost from a **bracketed A–B–A run on one tab**, and state the bracket's own drift. Round 14's brackets drifted 0.05–8.1 %, so a claimed saving under 8 % needs the bracket to prove it.
+- Because fps is vsync-quantised it is a step function of cost: a framing sitting *on* the 16.7 ms line flips between 60 and 30 with the host's mood. `mouth` and `yacht-large` sit there.
+- Target: **≤ 16.7 ms per frame at 1440×841** measured that way. Zero console errors and zero shader warnings.
+- Current state to protect: **11 draw calls, 462,654 triangles**.
+- Two costs that are not what they look like, both measured on this build: rasterising the cliff's 18,038 triangles and its stock material shading are **≤ 0.1 ms each**, so 100 % of the cliff's cost is the injected field; and the injected block **present but never executed** costs 4.79 ms on `back-wall`, which is static register footprint and occupancy rather than work, so shaving operations cannot reach it.
+- Levers measured and found not to pay: a real depth prepass returns 0.06–0.58 ms because Apple's tile-based hidden-surface removal already does it; sharing hash stages across octaves saves three multiplies and costs three adds; the water's caustics and bed march are already gated.
 
 ## Camera and capture
 - **The clamp must not relocate any registered preset.** Current value `maxPolarAngle = 2.95`. The v1 wording `≥ π/2` was the wrong invariant: `1.70` is only 0.13 rad past π/2 and still silently relocated any framing that looks up a 200 m wall, which is most of them. Every preset asserts the position it actually reached.
