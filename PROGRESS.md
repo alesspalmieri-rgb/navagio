@@ -213,6 +213,31 @@ Costo: **11 draw call, 462.654 triangoli**, e 10.834 triangoli portano due scafi
 
 **Due errori di processo miei.** Ho usato `git add -A` mentre un builder scriveva, e il commit `c8dac48` ha catturato il suo `index.html` a metà più un file temporaneo di A/B; rimosso e messo in `.gitignore`. E l'audit di cattura è fallito con diff 279 perché avevo scelto i punti a mano su superfici in movimento: 48 punti su 54 di una griglia erano statici, i sei restanti erano acqua e scafi che oscillano. Con dodici punti **selezionati empiricamente** — letti due volte a 1,4 s e tenuti solo gli invarianti — diff zero. Convenzione corretta.
 
+## Giudizio — cinque critici ciechi sullo stato del round 11
+
+Set di dodici fotogrammi più cinque ritagli, cattura auditata a differenza zero su quattordici punti selezionati empiricamente. **Cinque verdetti su cinque: `bar_wins`.**
+
+### Acqua — il più severo, 12 fail su 13
+Tinta bloccata fra 181 e 188 senza rampa, dove la foto spazza 149→195; valore medio **72,8 contro 89,5** della barra, cioè acqua troppo scura; il confine turchese/navy **scalinato** — passo medio 6,3 px, il 24 % dei passi ≥ 3 px, sedici tratti piatti ≥ 6 px; piattaforma **opaca** senza tessitura di fondo (std di dettaglio 6,28 contro 11,79); caustiche che **non sfumano** (11,2 al bordo, 11,9 in primo piano, mentre la foto scende 11,0→3,8); lace di schiuma da 3,4 px a 0,3 px contro 4-18 px continui della foto; nessuna banda bagnata; acqua profonda sotto parete **quasi nera**, rgb(7,41,67) valore 26 contro 88,7.
+
+### Falesia — la mia metrica è stata Goodhartata di nuovo, ed è la quarta volta
+`edge` supera 4,8 su tutte le inquadrature e sfonda l'obiettivo 11 sulle vicine. Ma la **decomposizione band-pass** dice dove sta l'energia: `band1/(band32+band64)` vale **1,8-2,6 contro 0,38-1,14** di ogni ritaglio della barra. È tutta a 1-2 px. La banda 2-10 m che nelle fotografie porta sproni, scaglie, micro-cornici e fessure d'ombra è **vuota**, e il mid-scale che abbiamo è l'ombreggiatura della conca più una pettinatura anisotropa del rumore (gy/gx 1,45-1,51 contro 1,01-1,18).
+
+Più: stratificazione come **pinstripe continue di un pixel** — 26-58 righe sottili a piena larghezza contro 0-3 della barra; nessuna banda algale (G/R 0,86-0,92 contro 1,28-1,40); nessuna macchia ocra su linee di drenaggio; nessuna cicatrice di crollo né talus; e un **sawtooth regolare** alla giunzione parete/sabbia.
+
+### Mondo
+La conca legge come una fossa a raggio costante con rim livellato; il promontorio sud come due lastre simmetriche smussate; l'apron come un **prato rasato** arginato al piede invece che macchia che si dirada su ghiaia; plateau piatti fuori dalla cala; e `wreck-side` non consegna quello che il nome promette.
+
+### Relitto
+Bordo libero su lunghezza **0,12-0,15 contro 0,074-0,10** della foto: un terzo troppo profondo, quindi tozzo. Nessuna cerniera: legge come uno scafo continuo a insellatura regolare appoggiato in piano, senza schiena rotta. Base tagliata piatta con sfocatura grigia invece di chiglia più ombra. Lettere come blocchi bianchi, graffiti come quadrati rossi identici. Passano invece pettine di ordinate, finestrature, fumaiolo, albero (0,52 della lunghezza contro 0,51 della foto) e vernice teal.
+
+### Wally
+I fianchi **non riflettono**: deviazione standard 2-5 contro 18 della barra, e niente sotto gli scafi. La catena è un **bastone rigido rettilineo** che non rompe la superficie. La piccola legge circa 8 m invece di 12,2: rapporto apparente grande/piccola 2,23-2,74 contro 1,50 richiesto. Albero della piccola grigio chiaro (luminanza 105) invece che carbonio. Boma sottile e nudo, puntato in alto, senza copertura. Ruote del timone al 13-14 % della lunghezza, cioè circa 2,4 m di diametro.
+
+## Ordine delle correzioni
+
+Sequenziale, perché tutti scrivono `index.html`: acqua → mid-scale della falesia → proporzioni e cerniera del relitto → riflessi, catena e scala delle Wally.
+
 ## Prossimo componente
 
 `CliffSurface`. Con la luce a posto, il difetto dominante è quello che il critico misurava dal round 7: la roccia non ha **modulazione a piccola scala** — energia di bordo locale 1,2-1,9 contro 12-29 delle fotografie. Sono gusci lisci con banding di quad. È l'unico componente eroe mai schedulato.
