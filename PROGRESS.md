@@ -250,6 +250,32 @@ Movimento: periodo 7,50 → 13,0 s, quindi 3,5 s passano da 168° a 97° di fase
 
 **Costo per frame**: sei inquadrature su dodici erano **già sopra 16,7 ms su HEAD** con lo strumento sincrono del builder, quindi il budget non è qualcosa che questo round ha rotto, e i 8,3-12,4 ms riportati dal round 11 non sono riproducibili là. La mia lettura con focus resta 60 fps.
 
+## Round 13 — falesia, lo spettro dentro la banda della barra
+
+**83 min, 456k token.** Anche qui **i numeri del critico non sono riproducibili**: quattro definizioni candidate testate sui ritagli della barra, nessuna restituisce insieme i suoi valori. Il builder ha definito la misura, l'ha calibrata sui ritagli — la sua formula rende 10,82 / 13,94 / 4,80 contro i 11,22 / 14,34 / 4,84 dichiarati in `BAR-CLIFF.md`, entro il 4 % — e ha costruito `__navBands`, `__navPinstripe`, `__navHue`.
+
+**La barra rimisurata dice che la forma dello spettro è il bersaglio**: piatto o con picco a media scala, ogni banda fra 2 e 64 px dentro un fattore due, e **il picco mai a un pixel**.
+
+Risultato: `R = band1/(band32+band64)` da 0,46-1,64 a **0,38-0,73** contro 0,47-0,94 della barra; `dR` da 0,46-1,81 a **0,43-0,89** contro 0,39-0,61. Le bande 32 e 64 salgono dove serviva: back-wall 10,17/13,91 → 13,66/16,16, deep-basin 7,67/10,05 → 13,81/13,71.
+
+**Il meccanismo.** Il campo del round 12 aveva ampiezza ∝ λ^0,66, quindi pendenza ∝ λ^−0,34: misurata 0,265 a 4,6 m e **1,088** a 0,072 m, cioè quattro quinti della modulazione venivano dall'ottava che capitava al limite di fade a 2,2 px. `edge` era raggiungibile da **una sola ottava**; uno spettro no. Sostituito da nove ottave da 32 m a 0,125 m a **pendenza uguale**, che è scale-free e atterra piatto sia a 4,4 px/m sia a 2,0 px/m. E il mid-scale viene da **gradini** — scaglie con discontinuità di bordo, corse di strato con offset di quota, costole, fessure — non da più rumore.
+
+**La pettinatura non era della superficie.** Azzerando ogni uniform di CliffSurface, `back-wall auto2` restituisce gy/gx **2,917**: sono le trenta righe orizzontali piatte del loft. Il campo quella scatola la **riduce** a 1,58.
+
+**Due bug trovati dalla misura**: `onBeforeCompile` gira più di una volta, e nuovi `Vector4` a ogni giro lasciavano `userData` puntato alla copia del programma precedente — **cinque sweep dal vivo restituivano risultati identici byte per byte**, cioè non facevano nulla. E `hMid` divideva per la somma dei pesi invece della norma quadratica, quindi allargare lo spettro tagliava l'albedo di 1/√N e `wreck-side` cadeva a band1 3,98, sotto la soglia.
+
+Banda algale **G/R 1,313-1,424** contro 1,28-1,40 della barra. Pinstripe: overhead 28→13, deep-basin 4→0, waterline 1→0, e peggio su tre inquadrature che vedono una striscia di parete alta poche decine di pixel. `baseZoneUpFacingM` **0,00 su undici stazioni**, comprese tutte e sei le bocche di grotta. Acqua byte-identica, schiuma identica, relitto e barche intatti.
+
+**Sawtooth non affrontato**: è la spaziatura delle stazioni del loft agli angoli della mezzaluna, cioè geometria, e il gap chiedeva shader.
+
+**Due miei numeri stantii**, trovati dal builder: `wallOverBeach 0,873` e Wally `B/R 1,400` non corrispondono a quello che HEAD rende — 0,891 e 1,488. Li stavo trascinando avanti da prima del round 12.
+
+## Round 14 — budget di frame
+
+Il round 13 ha centrato la qualità e **rotto il frame rate, e l'ha dichiarato**. Misurato dal lead con focus a 1440×841: `mouth` **40-41**, `yacht-large` **39-40**, `cove-basin` 47-49, `deep-basin` 47-48, `back-wall` 51-53, `wreck-side` 57-60. **Cinque inquadrature su sei sotto i 60.**
+
+Round di prestazioni inserito prima di continuare la coda: correggere relitto e barche sopra un mondo a 40 fps peggiora solo il problema. Leva già identificata dal builder: circa **140 hash** contro i 100 del round 12.
+
 ## Ordine delle correzioni
 
 Sequenziale, perché tutti scrivono `index.html`: acqua → mid-scale della falesia → proporzioni e cerniera del relitto → riflessi, catena e scala delle Wally.
