@@ -2281,6 +2281,9 @@ const RIM_PTS = [];
      TONEHI how much a karren high gains.
      ALGTOP mean height of the algal band's ragged top edge, in metres above sea level. */
   const ROCK_FINE = 0.90, ROCK_TONELO = 0.62, ROCK_TONEHI = 0.32, ROCK_ALGTOP = 5.10;
+  /* Footprint multiplier for the reflection pass: see the RKLOD comment below. Swept on the
+     live uniform, with the milliseconds and the frame difference at each value in the report. */
+  const ROCK_REFL_LOD = 8.0;
   /* The five vectors live OUT here and the uniforms hold them by reference, exactly the way
      `uCliffBounce` already does, and that is a repair rather than tidiness. `onBeforeCompile`
      runs once per program three builds for this material, and it ran more than once: a new
@@ -2299,7 +2302,34 @@ const RIM_PTS = [];
   m.userData.rockFormUniform = { value: RK3 };
   m.userData.rockMidUniform = { value: RK4 };
   m.userData.rockFineUniform = { value: RK5 };
+  /* ---- the reflection pass runs the field at a coarser footprint ------------------------
+     Measured cost, round 14: the cliff's own share of the REFLECTION pass was 4.7 to 6.5 ms
+     on every framing in the set, a quarter of a frame that had to fit in 16.7 ms, and it was
+     nearly framing-independent because the mirror camera looks along the water at a wall that
+     fills its target whatever the main camera is doing.
+
+     What that pass is for is fixed by CONVENTIONS: the cliff stays on layer 2, and the
+     requirement on the reflection is that it be BROKEN by surface roughness so it never
+     resolves as a smooth mirror. The water samples it with a three-tap jitter of up to 0.120
+     uv, which on a 1024-wide target is 123 pixels — so every octave of the rock's field
+     finer than about a hundred reflection pixels is destroyed before it is displayed. Running
+     it is work whose result is thrown away by the sampler that reads it.
+
+     So the field is evaluated at a MULTIPLIED FOOTPRINT in that pass rather than switched off.
+     `rkFade` already fades an octave once its wavelength falls under about 2.2 pixels; feeding
+     it a footprint eight times larger makes the same rule remove the same octaves it would
+     remove at eight times the distance, so the coarse form — the ribs, the courses, the
+     bowl's own shading — survives into the mirror and only the bands the jitter erases are
+     dropped. The number is a uniform, so the claim is testable by setting it to 1.0 and
+     re-reading the frame.
+
+     A plain `{ value }` object shared by every compiled program, for the reason RK1..RK5 are
+     shared Vectors: `onBeforeCompile` runs more than once and a per-program copy would leave
+     the flag pointing at whichever program compiled last. */
+  const RKLOD = { value: 1.0 };
+  m.userData.rockLodUniform = RKLOD;
   m.onBeforeCompile = (sh) => {
+    sh.uniforms.uRockLod = RKLOD;
     sh.uniforms.uCliffGain = { value: CLIFF_GAIN };
     sh.uniforms.uCliffBounce = { value: CLIFF_BOUNCE };
     // linear albedo of a closed maquis tuft, the same vector the apron's substrate is graded
@@ -2320,7 +2350,7 @@ const RIM_PTS = [];
         '#include <begin_vertex>\nvSun = aSun;\nvVeg = aVeg;\nvU = aU;\nvRec = aRec;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>',
-        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
+        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
       /* The stipple, applied to the albedo after `<color_fragment>` has put the vertex colour
          into diffuseColor, so what it mixes between is the GRAVEL substrate the vertex colour
          carries and the maquis a tuft is made of. 2.4 m cells, which is the tuft spacing the
@@ -2363,7 +2393,7 @@ const RIM_PTS = [];
            through the filter meant to prevent aliasing. `fwidth(vWPos)` is metres of surface per
            pixel, which is the physical quantity the fade wants, and it depends on the geometry
            rather than on how the geometry is parameterised. */
-        '  float fpw = max(length(fwidth(vWPos)), 1e-4);',
+        '  float fpw = max(length(fwidth(vWPos)) * uRockLod, 1e-4);',
         /* Two parameterisations and a blend, because the loft is not only wall: the four rows
            past the rim are a horizontal plateau up to 115 m wide, where a (along-wall, height)
            frame degenerates — height is nearly constant, so the field would smear into stripes
@@ -2663,6 +2693,20 @@ const RIM_PTS = [];
   cliffMesh = new THREE.Mesh(g, m);
   cliffMesh.layers.enable(REFLECT_LAYER);
   cliffMesh.frustumCulled = false;
+  /* Which pass this draw belongs to, decided by the camera three hands the object rather than
+     by a flag some other section has to remember to set. The mirror camera is the only camera
+     in the file restricted to the reflection layer — `reflCam.layers.set(REFLECT_LAYER)` — so
+     its mask is exactly `1 << REFLECT_LAYER`, and the main camera, the clause pass and every
+     colour readback all run on the default mask. `onBeforeRender` is called immediately
+     before `renderBufferDirect` uploads the uniforms, so assigning the shared object's value
+     here is what the draw sees.
+
+     ROCK_REFL_LOD is the footprint multiplier for that pass, and the value is the one the
+     measurement settled on: the report states the milliseconds it returns on every framing and
+     the frame difference it costs. */
+  cliffMesh.onBeforeRender = (rr, ss, cam) => {
+    m.userData.rockLodUniform.value = cam.layers.mask === (1 << REFLECT_LAYER) ? ROCK_REFL_LOD : 1.0;
+  };
   scene.add(cliffMesh);
   console.info('[navagio] cliff stations', M, 'rows', ROWS, 'tris', (idx.length / 3 | 0),
                'max rim', maxRim.toFixed(1) + ' m', 'cliff-top relief +-' + maxTerr.toFixed(1) + ' m',
