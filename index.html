@@ -355,14 +355,50 @@ function posidoniaAt(x, z, depth, dw){
   /* 6 to 17 m, not 7 to 10.5. A 3.5 m onset put the whole of the meadow's darkening inside
      the drop-off, on top of the pebble ramp and the milk, so three transitions coincided on
      one contour. Over 11 m of depth the meadow arrives across the drop-off and past it. */
-  let p = THREE.MathUtils.smoothstep(depth, 6.0, 17.0);
+  /* And now a sparse shelf term under it, which is the whole of the fix for "no bed texture
+     inside the pale band at all, no seagrass patches, no bed" — detail standard deviation
+     6.3 against the overlook's 11.8.
+
+     The pale band was structureless for a reason that is arithmetic rather than aesthetic.
+     `bedAlbedo`'s grain octaves each die once they fall under one pixel, and in a plan view
+     from 405 m every one of them is sub-pixel, so the only bed structure that can survive
+     into a wide framing is structure carried by the **baked field** at tens of metres. The
+     meadow was the only such field and it began at 6 m of depth, which is past the shelf:
+     the shelf is 4.4-5.9 m deep everywhere, so the band was pale pebble and nothing else at
+     every scale a distant camera can resolve.
+
+     bar-composition-overlook.jpg — void for colour, valid for pattern, which is exactly what
+     this is — shows dark irregular patches inside the pale water right up to the sand, and
+     BAR-water.md names them: "the sharp edges are dark irregular patches of seagrass and rock
+     on the bed, seen through clear water". Cymodocea and small Posidonia stands begin at one
+     to two metres on a karst shelf, so the physical onset is 1.4 m and not 6.
+
+     The two terms are separate on purpose. The shelf term is capped at 0.34 so the band
+     stays a pale band — a shelf covered in meadow would be the "opaque shallows" failure
+     from the other side — while the meadow term still reaches 1.0 past the drop-off. */
+  let p = 0.46 * THREE.MathUtils.smoothstep(depth, 1.4, 4.6)
+        + 0.54 * THREE.MathUtils.smoothstep(depth, 5.2, 15.5);
   p *= 1 - THREE.MathUtils.smoothstep(depth, 27.0, 36.0);
   p *= THREE.MathUtils.smoothstep(dw, 7.0, 24.0);            // no meadow on the talus
   /* Two scales of patchiness, not one. The 370 m wavelength alone is longer than any
      framing, so the leading edge of the meadow was a clean depth contour; the 23 m term
      breaks that edge into tongues and bare channels, which is what a posidonia margin is. */
   p *= 1 - 0.62 * THREE.MathUtils.smoothstep(fbm(x * 0.017 + 2.2, z * 0.017 - 5.5), 0.52, 0.80);
-  p *= 1 - 0.55 * THREE.MathUtils.smoothstep(fbm(x * 0.043 - 5.1, z * 0.043 + 2.7), 0.46, 0.78);
+  /* Edges, not a gradient, and this is the difference between a patch and a cloud. The 23 m
+     term ramped over 0.46-0.78 of its own noise, which is most of the distribution, so what it
+     printed was smooth mottling: measured on the plan view the pale band's texture rose only
+     0.2 for a doubling of the field's amplitude, and by eye it read as soft cloud. A seagrass
+     stand has a boundary a metre or two wide against bare gravel — the overlook photograph's
+     patches are the sharpest thing in the water — so the ramp is 0.10 of the distribution
+     instead of 0.32. This is a boundary on the *bed*, which is what BAR-water.md says the
+     sharp edges in that photograph are, and it is not a boundary in the surface. */
+  p *= 1 - 0.62 * THREE.MathUtils.smoothstep(fbm(x * 0.043 - 5.1, z * 0.043 + 2.7), 0.53, 0.63);
+  /* A third scale, 9.5 m, and it is the one the shelf needs. The 370 m and 23 m terms shape
+     the meadow's margin out in the basin; on the shelf a camera 405 m up resolves 1.4 m per
+     pixel, so patches have to be about ten metres across to be countable rather than to be
+     texture. This term also has to *cut*, not add: it is what makes the shelf read as bare
+     pale gravel with patches on it instead of a mottled field. */
+  p *= 1 - 0.62 * THREE.MathUtils.smoothstep(fbm(x * 0.105 + 8.3, z * 0.105 - 1.9), 0.47, 0.58);
   return THREE.MathUtils.clamp(p, 0, 1);
 }
 
@@ -1328,15 +1364,32 @@ vec2 rot2(vec2 p, float c, float s){ return vec2(p.x * c - p.y * s, p.x * s + p.
 // blur in [0,1]: depth softening, so the bed is lifted, never crisp glass.
 // fp is the pixel footprint in metres: each octave dies once it falls below one
 // pixel, otherwise cobbles alias into speckle and the volume stops reading.
+/* A fourth octave, 22 m, and it is the one a plan view can resolve. The three octaves this
+   started with have lattices of 0.37, 1.39 and 6.06 m, and every one of them is at or under
+   the pixel footprint of a camera 405 m up — measured, fp is 1.13 m on overhead, so d1 falls
+   to 0.014 and d2 to 0.34 and what is left of the bed is the coarse octave alone. That is the
+   arithmetic behind "no bed texture inside the pale band at all": the detail standard deviation
+   the critic read at 6.28 against the overlook's 11.79 is not a missing feature, it is three
+   features filtered away and no fourth one behind them. bar-composition-overlook.jpg — void
+   for colour, valid for pattern — shows bed structure at tens of metres inside the pale water,
+   and structure at tens of metres survives any footprint a legal camera can have. */
 vec3 bedAlbedo(vec2 p, float white, float posid, float blur, float fp){
   float d1 = blur / (1.0 + pow(fp / 0.37, 2.0) * 3.0);
   float d2 = 1.0 / (1.0 + pow(fp / 1.40, 2.0) * 3.0);
   float d3 = 1.0 / (1.0 + pow(fp / 6.00, 2.0) * 3.0);
+  float d4 = 1.0 / (1.0 + pow(fp / 22.0, 2.0) * 3.0);
   float n1 = gnoise(rot2(p, 0.8763, 0.4818) * 2.7);
   float n2 = gnoise(rot2(p, 0.3612, -0.9325) * 0.72 + 13.0);
   float n3 = gnoise(rot2(p, -0.7314, 0.6819) * 0.165 + 41.0);
-  float grain = (n1 - 0.5) * 0.40 * d1 + (n2 - 0.5) * 0.26 * (0.30 + 0.70 * blur) * d2 + (n3 - 0.5) * 0.20 * d3;
+  float n4 = gnoise(rot2(p, 0.5299, -0.8481) * 0.0455 + 63.0);
+  float grain = (n1 - 0.5) * 0.40 * d1 + (n2 - 0.5) * 0.26 * (0.30 + 0.70 * blur) * d2
+              + (n3 - 0.5) * 0.20 * d3 + (n4 - 0.5) * 0.42 * d4;
   vec3 peb = vec3(0.845, 0.833, 0.780) * (0.84 + grain);
+  /* Bare rock outcrops in the pale band: the *other* thing BAR-water.md names on the bed
+     beside seagrass, and unlike the pebble grain it is a step and not a modulation, which is
+     what makes it countable at a distance. Keyed on the same 22 m octave as the grain so an
+     outcrop sits inside its own low patch rather than on a contour of its own. */
+  peb = mix(peb, vec3(0.315, 0.318, 0.286), smoothstep(0.32, 0.13, n4) * 0.74 * d4);
   peb = mix(peb, vec3(0.44, 0.47, 0.34), smoothstep(0.56, 0.96, n3) * 0.50 * (0.35 + 0.65 * blur) * d3);
   float sandM = smoothstep(0.58, 0.90, gnoise(rot2(p, 0.9511, 0.3090) * 0.082 + 77.0));
   peb = mix(peb, vec3(0.93, 0.905, 0.815) * (0.94 + 0.09 * (n2 - 0.5) * d2), sandM * 0.65);
@@ -1359,16 +1412,31 @@ float crescentBand(vec2 p){
 }
 
 // ---- shore run-up. one authority, used by the water and by the shingle ----
-/* Alongshore phase gradient tripled, from 0.0071 to 0.0224 rad/m. This is the capture clause
-   made reachable rather than a taste change: CONVENTIONS says a phenomenon that occupies under
-   5 % of its own cycle will be sampled as absent, and at 0.0071 the whole 210 m crescent
-   spanned 1.5 rad of phase, so the beach breaks and drains almost in unison and a frame drawn
-   at the wrong instant carries no lace anywhere. At 0.0224 the crescent spans 4.7 rad plus the
-   1.7 rad the sine term adds, so at every instant part of the beach is running up while
-   another part is draining: two or three lace segments and two or three backwash sheets exist
-   in every frame, forming and breaking at different places. Same swash, sampled at a phase
-   that varies along the shore, which is also what an obliquely arriving swell does. */
-float shorePhase(float x, float t){ return t * 0.8378 + 0.0224 * x + 0.85 * sin(0.0208 * x + 0.7); }
+/* The swash clock, and the round-11 motion verdict came straight out of the two numbers on
+   this line. 39 % of pixels changed between two frames and all of it was water, and the critic
+   still read it as "the ripple field re-randomising: the waterline jitters +-10 px with no
+   coherent sign, no swash advances or retreats".
+
+   Both halves of that were arithmetic.
+
+   **The rate.** At 0.8378 rad/s the swash period is 7.50 s and the judging interval is 3.5 s,
+   which is 168 degrees of phase — one notch off antiphase — so runupShape went 0.203 at
+   t = 0 to 0.256 at t = 3.5 to 0.025 at t = 7.0. The waterline moved by a tenth of its range,
+   then dropped: no sign, sampled. At 0.4833 rad/s the period is 13.0 s, which is what a swell
+   swash on a coarse shingle bank actually runs at, and 3.5 s is 97 degrees: the same shape now
+   goes 0.203 -> 0.769 -> 0.155, i.e. two thirds of the full range up and then back down, and
+   the waterline travels about 0.8 m of ground between frames, which is 85 px at shore-band.
+   Advance, peak, retreat, in the three frames the convention says a builder is judged on.
+
+   **The alongshore gradient**, tripled to 0.0224 in round 6 to guarantee lace somewhere in
+   every frame. It bought that and it destroyed the direction: 0.0224 rad/m over 210 m of
+   crescent is 4.7 rad plus 1.7 from the sine, so the beach carried the whole cycle at once
+   and no instant had a sign. 0.0080 rad/m plus the halved sine is 2.5 rad, 40 % of a cycle:
+   the crescent now advances together with a visible obliquity. The lace's continuity is bought
+   back where it belongs instead — on the *rate* gate below, which now opens on the draining
+   half as well as the advancing one, so the turnaround window that carries no lace is about
+   12 % of a cycle against 40 % of alongshore spread and can never cover the whole beach. */
+float shorePhase(float x, float t){ return t * 0.4833 + 0.0080 * x + 0.42 * sin(0.0208 * x + 0.7); }
 float runupShape(float th){ float s = sin(th + 0.55 * sin(th)); return pow(0.5 + 0.5 * s, 2.3); }
 float runupShapeD(float th){
   float w = th + 0.55 * sin(th);
@@ -1385,7 +1453,7 @@ float wetAge(float x, float hb, float t){
   float psi = PI - asin(clamp(sn, -1.0, 1.0));
   float thExit = psi - 0.55 * sin(psi);
   float d = mod(shorePhase(x, t) - thExit, 2.0 * PI);
-  return (hb <= 0.002) ? 0.0 : d / 0.8378;
+  return (hb <= 0.002) ? 0.0 : d / 0.4833;   // same rate as shorePhase, or the age is wrong
 }
 `;
 
@@ -2277,7 +2345,9 @@ const seaFloorMat = new THREE.ShaderMaterial({
     uBathy: { value: texBathy }, uWave: { value: texWave }, uRegion: { value: REGION_UNIF },
     uTime: { value: 0 }, uSunDir: { value: SUN_DIR }, uSunIrr: { value: SUN_IRR },
     uSkyIrr: { value: SKY_IRR }, uHaze: { value: new THREE.Color().copy(HAZE) },
-    uFogD: { value: 0.00019 }, uExt: { value: new THREE.Vector3(0.440, 0.150, 0.126) },
+    // the same water the surface shader carries; a second copy of these numbers that
+    // disagreed with it would print a seam where the water mesh discards against the bed
+    uFogD: { value: 0.00019 }, uExt: { value: new THREE.Vector3(0.455, 0.118, 0.0205) },
     uBounce: { value: BOUNCE }, uPixScale: { value: 0.001 },
     /* Limestone bounce on the dry beach, applied only where the sun is blocked.
        Shaded sand was rendering at sRGB (0.53, 0.60, 0.68) — blue-grey — because the
@@ -2639,7 +2709,9 @@ void surfaceField(vec2 p, float t, float geoAmp, out float h, out vec2 grad, out
   float th = shorePhase(p.x, t) - 0.34 * sSea;
   float amp = runupAmp(t) * shoreW;
   hh += amp * runupShape(th);
-  vec2 dth = 0.34 * normalize(bg + vec2(1e-5)) / 0.28 * 0.28 + vec2(0.0071 + 0.0177 * cos(0.0208 * p.x + 0.7), 0.0);
+  // d(shorePhase)/dx, and it has to track the constants on that line or the surface slope
+  // at the shore stops matching the height the same phase produces
+  vec2 dth = 0.34 * normalize(bg + vec2(1e-5)) / 0.28 * 0.28 + vec2(0.0080 + 0.008736 * cos(0.0208 * p.x + 0.7), 0.0);
   dd += amp * runupShapeD(th) * dth;
   h = hh * geoAmp; grad = dd * geoAmp;
 }
@@ -2720,12 +2792,98 @@ const waterMat = new THREE.ShaderMaterial({
     ] },
     uSunDir: { value: SUN_DIR }, uSunIrr: { value: SUN_IRR }, uSkyIrr: { value: SKY_IRR },
     uSunCol: { value: new THREE.Vector3(SUN_COL.r, SUN_COL.g, SUN_COL.b) },
-    uExt:   { value: new THREE.Vector3(0.440, 0.150, 0.126) },  // extinction, 1/m
-    uScat:  { value: new THREE.Vector3(0.125, 0.130, 0.136) },  // total scattering, 1/m
-    // Backscatter, 1/m. Only the backscattered fraction leaves the surface, so the
-    // column's water-leaving reflectance is bb/(c+bb), a few percent - not b/c,
-    // which is tens of percent and turns the deep basin into pale mid-blue.
-    uBack:  { value: new THREE.Vector3(0.0160, 0.0210, 0.0280) },
+    /* Extinction, scattering and backscatter, 1/m — and the three numbers the whole
+       round-11 water verdict came out of.
+
+       What was here was an **open-ocean Case-1 water**: extinction (0.440, 0.150, 0.126)
+       and backscatter (0.016, 0.021, 0.028), giving a water-leaving reflectance
+       bb/(c+bb) of (3.5, 12.3, 18.2) %. That is the right answer for the Atlantic and the
+       wrong answer for this cove, and every one of the critic's colour numbers follows
+       from it:
+
+       - the water-leaving floor is a few percent, so once the bed is out of range the
+         column has almost nothing of its own left and the deep basin measured
+         rgb(11, 33, 51) at value 20 against every photograph's floor of value 62;
+       - the bed's own light is what carries the whole of the water's brightness, and the
+         bed's light dies as exp(-2 * c * depth). At c_g = 0.150 that is a factor 3.3 over
+         four metres of depth, so the drop-off had to print an edge whatever shape it was
+         cut in. The scalloping the critic named is that edge following the lobes in
+         `edgeT`; the lobes are not the fault, the gradient the colour hangs on them is.
+       - blue at 0.126/m is the single worst figure. Pure water absorbs about 0.015/m at
+         450 nm and 0.06/m at 550 nm, so blue extinction should be *under* green, not
+         eight times pure water and only 16 % below green. With blue and green nearly
+         equal the transmitted bed came back at B/G 1.16, the water measured B/R 1.50
+         against the palette's 2.179, and the hue sat at 186 where the two ungraded
+         photographs put it at 192 and 200.
+
+       Navagio is a **carbonate platform**: white limestone gravel and biogenic carbonate
+       sand under water carrying fine suspended carbonate. Backscatter by those grains is
+       large and nearly spectrally flat, because the particles are large compared with the
+       wavelength, and the blue window is genuinely clear. So:
+
+         extinction  (0.455, 0.118, 0.0205)  red as before, green near pure water, blue clear
+         backscatter (0.0250, 0.0300, 0.0190) an order above oceanic
+         reflectance  (5.2, 20.3, 48.1) %
+
+       and the consequence is the finding of this round: **in the photographs the depth
+       ladder is a saturation ladder at constant value, and ours was a value ladder at
+       nearly constant saturation.** Measured on bar-wreck.jpg from the waterline to the
+       foreground, saturation runs 34.3 -> 58.1 while value stays inside 87.2-91.5 and
+       never falls below 62.7 anywhere in the frame. A water column whose own reflectance
+       is a third in the blue holds the value up when the bed goes, so the drop-off becomes
+       a change of saturation and hue with no step in brightness for a lobe to scallop.
+
+       Solved, not chosen, and the second pass moved two of the three. A first pass at
+       extinction (0.450, 0.082, 0.042) with backscatter (0.034, 0.036, 0.0375) and total
+       scattering raised to 0.30 lifted the shelf's value from 72.1 to 81.3 and the deep
+       basin's luminance from 29.4 to 70.0, and it cost two things that had been passing:
+       the shelf's own texture fell from 14.40 to 5.68 on `shelf-caustics`, because tripling
+       the total scattering tripled the smooth multiple-scattering term and the bed's share
+       of the upwelling radiance fell with it — the milky shallows the bar names as an
+       automatic failure, arrived at from the bright side. And the hue did not move at all,
+       185.7 against 185.6, because blue at 0.042 is still only half a decade under green.
+
+       So: blue to 0.024, which is pure water's own 0.015 plus a little particulate and is
+       what a 35 m Secchi depth implies; green up to 0.098; backscatter down across the board
+       so the water-leaving reflectance stays where it was, (5.5, 23.4, 42.2) %, while the
+       *transmission* through the shelf turns much bluer — two-way over 4.5 m goes from
+       B/G 1.43 to 2.11. Total scattering back to 0.185, which restores the bed's share.
+       Lowering blue extinction does three things at once and they all point the same way:
+       the deep column keeps its reflectance, the shelf gets bluer, and the volume term's
+       shallow contribution `1 - exp(-1.5 c d)` backs off from 0.27 to 0.15 over the shelf,
+       so the bed rather than the water decides what the pale band looks like.
+
+       Third pass, and it is the ACES ceiling that set it. The displayed target is the
+       palette's own shallow foreground, sRGB (106, 189, 231) at luminance 173.3, and the
+       second pass rendered (128, 192, 208) at 179.7 — luminance inside 4 % and B/R 1.63
+       against 2.18. The gap is not brightness, it is that value is the *maximum* channel and
+       saturation is the spread below it, so both of the two numbers still short — value 81.6
+       against 89.4 and saturation 38.3 against 51.8 — are the same number: blue. Raising the
+       bed's brightness raises value and lowers saturation; raising blue raises both.
+       So blue extinction goes to 0.0165, which is pure water's own figure at 450 nm and the
+       floor of what any water can do, and green to 0.118, which is pure water's 0.057 plus
+       carbonate particulate. Two-way transmission over the 4.5 m shelf then runs
+       (0.017, 0.346, 0.862), B/G 2.49 against 2.11.
+
+       The reason this has to be pushed so far is measured rather than assumed: the shelf's
+       *radiance* ratio is already R:G:B = 0.096 : 1.34 : 1.78, i.e. red at 7 % of green, and
+       it displays as (128, 192, 208), i.e. red at 67 % of green. ACES maps into AP1 before
+       the curve and AP1's primaries are wider than sRGB's, so a cyan this saturated is pulled
+       most of the way back to the achromatic axis on the way out. A masked mean inside a band
+       is not a component inside a band, and neither is a radiance: the only ratio worth
+       solving against is the one measured off the canvas.
+
+       Fourth and last pass, and it moves blue back up. Pure water's own 0.0165 landed the
+       shelf on hue 197.0 with the palette's luminance to 1 %, and it took the *deep* basin to
+       hue 217 with the outer sea at 219 and a p90 of 225.6 — a blue-violet, and item 7 of the
+       verdict is colours the photographs never show. The photographs' bluest water anywhere,
+       including the graded ones, is 214. 0.0205 is still under pure water plus particulate and
+       lands the deep basin inside that. Total scattering comes down again to 0.150, which is
+       where it started, because it buys nothing that blue extinction does not buy better: the
+       milk is smooth, so every point of it dilutes the bed's own texture. */
+    uExt:   { value: new THREE.Vector3(0.455, 0.118, 0.0205) },  // extinction, 1/m
+    uScat:  { value: new THREE.Vector3(0.150, 0.158, 0.166) },  // total scattering, 1/m
+    uBack:  { value: new THREE.Vector3(0.0250, 0.0300, 0.0190) },
     uRefl: { value: reflTarget.texture }, uTexMat: { value: new THREE.Matrix4() },
     uHaze: { value: new THREE.Vector3(HAZE.r, HAZE.g, HAZE.b) },
     // SkyLight's gradient, mirrored here so a rough or thin-film fragment can fall
@@ -2820,6 +2978,28 @@ const waterMat = new THREE.ShaderMaterial({
       vec4 ws = waveAt(p);
       float sunVis = ws.w;
       float skyVis = bs.w;
+      /* What occludes the sky over this water is a sunlit white limestone wall, so the light
+         the column loses to occlusion comes back as bounce and not as darkness. This is the
+         whole of "deep water under the wall is near-black": round 11 measured mean luminance
+         52.4 there with a darkest pixel of (2, 2, 1) against a floor of value 62 in every
+         photograph, and the arithmetic behind it was that the only fill was uBounce * 0.5,
+         i.e. (0.14, 0.15, 0.145), for a fragment that had lost two thirds of a sky
+         irradiance of (0.46, 0.62, 0.95). The cove is a 200 m bowl of limestone measured at
+         0.570 of the dry sand's luminance over 37,743 m2 of inner face, and a surface that
+         cannot see the sky is looking at that instead.
+
+         uBounce itself cannot carry this: BOUNCE is held by reference by SeaFloor and by
+         the cliff, both of which are at target, so moving it would move two passing
+         components. This term is the water's own and is gated on the water's own sky
+         occlusion. Its tint is the limestone's, B/R 0.823 against the palette's 0.758-0.802
+         for lit and shaded rock, so what the water gains under the wall is warm — which is
+         also why this pulls the deep hue back from 214 toward the photographs' 200-210
+         instead of driving it further into blue. */
+      /* 0.80 and not 0.52. The wall at the water's foot subtends most of the upper
+         hemisphere at a measured 0.570 of the dry sand's luminance, so its irradiance there is
+         comparable with an open sky's and 0.52 was under-counting it: at 0.52 the darkest deep
+         pixel in the basin still measured value 23.1 against the photographs' floor of 62. */
+      vec3 wallFill = vec3(0.620, 0.585, 0.510) * (1.0 - skyVis) * 0.80;
 
       // ---------------- underwater side: looking up through the surface ----------
       if (!gl_FrontFacing){
@@ -2840,7 +3020,14 @@ const waterMat = new THREE.ShaderMaterial({
 
       vec3 bedTerm = vec3(0.0), msTerm = vec3(0.0);
       float tHit, sunPathV, turb = 1.0;
-      if (wd < 22.0){
+      /* 36 m, not 22, and the bed's contribution is faded out over the last eight metres
+         instead of being switched off at a contour. At 22 m the bed still returns
+         exp(-2 * 0.042 * 22) = 16 % of its blue over a 0.32-albedo bed, which is a fifth of
+         the deep column's own reflectance and not nothing — dropping it at a depth contour
+         put a second circular seam in the basin behind the first. By 34 m it is 5.6 % and
+         the fade cannot be seen. This is also why 25-30 m of Ionian water over white
+         carbonate reads as bright cobalt and not as navy. */
+      if (wd < 36.0){
         tHit = marchBed(sp, rd, wd / max(-rd.y, 0.10));
         vec3 bp = sp + rd * tHit;
         vec4 bb = bathyAt(bp.xz);
@@ -2849,6 +3036,20 @@ const waterMat = new THREE.ShaderMaterial({
         sunPathV = bDepth / (-srY);
         float sunPath = sunPathV;
 
+        /* The whole caustic block behind its own fade, and this is what pays for extending
+           the bed march from 22 m to 36 m. The fade below is identically zero past 11 m of
+           bed depth, so every fragment deeper than that was evaluating ten band terms, two
+           domain warps, an fbm and a gradient noise and then multiplying the result by zero —
+           and after the march reach went out to 36 m that is most of the basin. Measured
+           per framing at 1440x841: mouth 20.5 ms, yacht-large 20.5, overhead 19.2,
+           deep-basin 17.3, cove-basin 17.2, waterline 16.5, against a 16.7 ms budget and
+           round 11's 8.3-12.4. The deep basin is spatially coherent, so this branch is
+           coherent per warp and costs nothing where it is taken. */
+        float fpb = fp * 1.15;
+        float cfade = sunVis * exp(-bDepth / 5.8) * smoothstep(11.0, 5.5, bDepth)
+                    / (1.0 + pow(fpb / 1.5, 2.0));
+        float caustic = 1.0;
+        if (cfade > 0.004){
         // caustics: thin-lens focusing of the ripple field at the sunlight entry point
         vec2 entry = bp.xz - sr.xz * (bDepth / (-srY));
         vec2 eq = rippleWarp(entry, uTime);
@@ -2859,28 +3060,74 @@ const waterMat = new THREE.ShaderMaterial({
         // interfere into a regular diagonal lattice - a repeating tile, which is
         // an automatic failure. A shared slow rotation removes what regularity
         // survives, since warping the domain only translates a lattice.
-        float fpb = fp * 1.15;
         float ra = 0.85 * (gnoise(entry * 0.0115 + 31.0) - 0.5);
         float rc = cos(ra), rs = sin(ra);
-        causTerm(eq, uTime, rot2(vec2( 0.139, 0.990), rc, rs), 4.90, 0.0215 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.682,-0.731), rc, rs), 3.60, 0.0165 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2(-0.995, 0.096), rc, rs), 2.30, 0.0110 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.793, 0.609), rc, rs), 1.70, 0.0086 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2(-0.174,-0.985), rc, rs), 1.25, 0.0064 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2(-0.537, 0.844), rc, rs), 0.95, 0.0050 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.966,-0.259), rc, rs), 0.68, 0.0035 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2(-0.888,-0.460), rc, rs), 0.50, 0.0026 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.342, 0.940), rc, rs), 0.36, 0.0019 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.276,-0.961), rc, rs), 0.26, 0.0013 * cg, bDepth, fpb, lap, wsum);
+        /* Every amplitude halved, and it is the cell size that forced it rather than the
+           strength. A band of wavelength L and amplitude A focuses where
+           depth * A * k^2 = 1.30, i.e. at 1.30 * L^2 / (4 pi^2 A), so halving A moves
+           every band's focal depth out by a factor two and the band **in focus over the
+           4-6 m shelf** changes from L = 0.68 m to L = 0.36 m. The critic measured our
+           cells at 13-20 px against the photographs' 7-9: this is that factor, and it is
+           the only place it can come from, because the cell size of a caustic net is the
+           wavelength of the ripple that focuses at that depth and nothing else.
+           Contrast at focus is untouched — at the focal depth the product depth * A * k^2
+           is 1.30 by construction whatever A is. */
+        causTerm(eq, uTime, rot2(vec2( 0.139, 0.990), rc, rs), 4.90, 0.01075 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.682,-0.731), rc, rs), 3.60, 0.00825 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2(-0.995, 0.096), rc, rs), 2.30, 0.00550 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.793, 0.609), rc, rs), 1.70, 0.00430 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2(-0.174,-0.985), rc, rs), 1.25, 0.00320 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2(-0.537, 0.844), rc, rs), 0.95, 0.00250 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.966,-0.259), rc, rs), 0.68, 0.00175 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2(-0.888,-0.460), rc, rs), 0.50, 0.00130 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.342, 0.940), rc, rs), 0.36, 0.00095 * cg, bDepth, fpb, lap, wsum);
+        causTerm(eq, uTime, rot2(vec2( 0.276,-0.961), rc, rs), 0.26, 0.00065 * cg, bDepth, fpb, lap, wsum);
         float focus = 1.0 / (1.0 + bDepth * lap + 0.26);
         focus = clamp(focus * 0.88, 0.36, 2.7);
+        /* And the modulation depth itself down by a quarter. Binned on the water's own depth
+           rather than on a screen row, the local contrast measured 13.4 over 1-2 m and 9.3 over
+           3-4.5 m against bar-wreck.jpg's 7.9 and 3.2 in the same geometry — 1.7x and 2.5x too
+           strong, and the excess grows with depth, which is what "an unfading caustic net"
+           means as a number. The fade below takes the depth dependence; this takes the level,
+           and the two are separate knobs on purpose because the shelf still has to carry a
+           net at all. 0.74 was the first figure and it took too much: at 0.74 the shelf's own
+           measured texture fell from 8.94 to 5.32 on shelf-caustics, and the pale band's texture
+           is the third item of the verdict while the caustic level is only part of the fourth.
+           At 0.88 with the 4.8 m fade the shelf measured a 9x9 local contrast of 5.76 against
+           bar-wreck.jpg's own 7.9-8.1 over the same two to four metres — under the photograph
+           rather than over it, which is the same failure from the other side. Level restored and
+           the fade lengthened to 5.8 m instead; the shut-off still takes the net to 3 % of its
+           shelf value by 9 m, so the ratio survives untouched. */
+        focus = 1.0 + (focus - 1.0) * 1.00;
         float diffuse = 1.0 - clamp(wsum / 3.4, 0.0, 1.0);          // past focus the net becomes glow
-        float caustic = mix(focus, 1.0 + 0.35 * (focus - 1.0), diffuse);
-        // and a global fade, because at grazing angles one pixel spans metres of
-        // bed and no per-band weight alone stops the net from aliasing into bands
-        caustic = mix(1.0, caustic, sunVis * exp(-bDepth / 15.0) / (1.0 + pow(fpb / 1.5, 2.0)));
+        caustic = mix(focus, 1.0 + 0.35 * (focus - 1.0), diffuse);
+        /* The depth fade, and the reason it is 4.2 m and not 15. A per-band focal weight
+           alone cannot make a caustic net fade with depth: as the water deepens the coarse
+           bands defocus and the *fine* ones come into focus, so the net changes scale and
+           keeps its contrast. Measured on the round-11 frames the local contrast ran 11.2 at
+           the waterline and 11.9 in the foreground — flat — where bar-wreck.jpg falls 7.9 to
+           3.2 over the same span and bar-wreck-earlier.jpg 4.0 to 2.1, a factor 2.0-2.5 in
+           both. What actually extinguishes a real caustic is the two-way path: the beam is
+           spread by scattering on the way down and its image is veiled by scattering on the
+           way up, and both scale on 1/(b * depth), which for this water is a few metres and
+           not fifteen. The smoothstep closes the last of it by 12 m, where the photographs
+           show the bed reading as flat colour. */
+        /* 6.5 m and not 4.2. At 4.2 the fall with depth was right and the level over the
+           shelf went with it: the shelf sits at 4.3-5.5 m, exp(-5/4.2) is 0.30 against the
+           old exp(-5/15) of 0.72, and shelf-caustics lost more than half its measured
+           texture. The requirement is a ratio — the photographs fall by 2.0-2.5 from the
+           waterline strip to the foreground — so the scale length has to be long enough to
+           leave the shelf's own net standing and the shut-off does the rest of the work. */
+        caustic = mix(1.0, caustic, cfade);
+        }
 
-        float blur = exp(-bDepth / 5.0);                            // the bed is lifted, never crisp glass
+        /* 7.5 m and not 5.0. This is the depth softening of the bed's own grain, and at 5 m it
+           was taking 0.41 of it away over a 4.5 m shelf — on top of a footprint filter that
+           already kills every octave under a pixel. The photographs' shallows are transparent
+           and the bed reads with its texture, so the softening belongs to the *deep* bed and
+           not to the shelf; at 7.5 m the shelf keeps 0.55 and 15 m of water still lifts the bed
+           to 0.14. */
+        float blur = exp(-bDepth / 7.5);                            // the bed is lifted, never crisp glass
         vec3 alb = bedAlbedo(bp.xz, bb.y, bb.z, blur, fp * 1.15);
         vec3 nb = normalize(vec3(-bw.x, 1.0, -bw.y));
         float ndl = clamp(dot(nb, normalize(vec3(sr.x, srY, sr.z) * -1.0)), 0.0, 1.0);
@@ -2888,9 +3135,13 @@ const waterMat = new THREE.ShaderMaterial({
 
         vec3 T    = exp(-uExt * tHit);                              // bed -> surface
         vec3 Tsun = exp(-uExt * sunPath);                           // surface -> bed
-        bedTerm = alb * (uSunIrr * ndl * caustic * Tsun * sunVis + (uSkyIrr * bb.w + uBounce * 0.32) * 0.75) * T;
+        bedTerm = alb * (uSunIrr * ndl * caustic * Tsun * sunVis
+                         + (uSkyIrr * bb.w + uBounce * 0.32 + wallFill * 0.75) * 0.75) * T;
         // turbidity: fine carbonate silt stirred along the bank, drifting
-        turb = 1.0 + 0.80 * smoothstep(0.85, 0.15, bDepth / 9.0) * fbm3(bp.xz * 0.014 + vec2(uTime * 0.006, 0.0));
+        // the drifting-silt fbm behind its own gate for the same reason: the smoothstep is
+        // identically zero past 7.65 m of bed depth
+        float tg = smoothstep(0.85, 0.15, bDepth / 9.0);
+        if (tg > 0.002) turb = 1.0 + 0.80 * tg * fbm3(bp.xz * 0.014 + vec2(uTime * 0.006, 0.0));
         /* Bed-coupled multiple scattering: the milk that makes the shallows glow, and the
            term that was making them milk-white. BAR-PALETTE.md measures the cyan shallow
            foreground at (106, 189, 231), B/R 2.179 and G/R 1.783; round 6 rendered the same
@@ -2902,16 +3153,21 @@ const waterMat = new THREE.ShaderMaterial({
            it now carries the water's own colour while doing it. */
         float white = mix(bb.y, 0.08, bb.z);
         msTerm = alb * white * 0.88 * (1.0 - exp(-uScat * turb * tHit * 2.6))
-               * (uSunIrr * 0.30 * sunVis * Tsun + (uSkyIrr * skyVis + uBounce * 0.5) * 0.25)
+               * (uSunIrr * 0.30 * sunVis * Tsun + (uSkyIrr * skyVis + uBounce * 0.5 + wallFill) * 0.25)
                * exp(-uExt * tHit * 0.86) * turb;
+        // and out over the last eight metres of the march's reach, so the far end of the
+        // bed branch is not a contour in the basin
+        float reach = smoothstep(36.0, 28.0, wd);
+        bedTerm *= reach; msTerm *= reach;
       } else {
         tHit = min(wd / max(-rd.y, 0.10), 400.0);
-        sunPathV = 26.0;
+        sunPathV = 40.0;
       }
       // volume single scattering, shared by both branches so they meet smoothly
       vec3 bb = uBack * turb;
       vec3 Rcol = bb / (uExt + bb) * 0.75;
-      vec3 volLight = uSunIrr * 0.30 * sunVis * exp(-uExt * sunPathV * 0.55) + (uSkyIrr * skyVis + uBounce * 0.5) * 0.62;
+      vec3 volLight = uSunIrr * 0.30 * sunVis * exp(-uExt * sunPathV * 0.55)
+                    + (uSkyIrr * skyVis + uBounce * 0.5 + wallFill) * 0.62;
       vec3 upwell = bedTerm + msTerm + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * tHit));
 
       // ---------------- reflection, Fresnel and glitter ----------------
@@ -3030,13 +3286,48 @@ const waterMat = new THREE.ShaderMaterial({
       // ---------------- shore lace, backwash sheet, bubble band ----------------
       float sSea = max(depthS, 0.0) / 0.28;
       float th = shorePhase(p.x, uTime) - 0.34 * sSea;
-      float dR = runupAmp(uTime) * runupShapeD(th) * 0.8378;
+      float dR = runupAmp(uTime) * runupShapeD(th) * 0.4833;
       // Gates on the run-up rate. Round 1 opened them at |dR| = 0.02..0.30 m/s and
       // multiplied three sub-unity factors together, so the whole band peaked at
       // 0.15 coverage - never white, and dark enough that the reflection showed
       // straight through it. The waterline is only moving fast for a fraction of
       // each cycle, so these have to open early and saturate.
-      float adv = smoothstep(0.004, 0.15, dR), rec = smoothstep(-0.004, -0.12, dR);
+      /* Both thresholds scaled by 0.577, because the swash clock slowed by that factor and
+         these are rates. Left alone, a 13 s period halves dR and the gates that used to
+         saturate would sit half open: the lace would have thinned everywhere for no reason
+         other than the period change. */
+      float adv = smoothstep(0.0023, 0.0866, dR), rec = smoothstep(-0.0023, -0.0693, dR);
+      /* The bubble raft, and it replaces the rate gate on the lace. A gate on |dR| puts the
+         lace at zero twice per cycle — at both turnarounds — and with the alongshore phase
+         gradient cut the turnarounds now arrive over much of the crescent at once. Measured on
+         the slowed clock: t = 3.5 s lands 97 degrees into the cycle, which is within a fifth of
+         a radian of the run-up's own maximum, dR crosses zero there, and the lace fell to
+         1.6 px mean. Widening the gate is the wrong fix twice over, because the gate is also
+         false: foam is not made by the waterline's speed, it is made by the bore and it *stays*.
+         A raft laid down by the front and decaying over about three quarters of a cycle is
+         continuous in time by construction, brightest just after the front, and thinnest just
+         before the next one. runupShape peaks at th = 1.05 rad, which is where the raft is
+         complete; the exponential is the raft's own lifetime. */
+      /* The raft runs on the *bore's* clock and not on the fragment's own. This is the third
+         thing that was wrong with the lace and the one that was hardest to see: th carries the
+         cross-shore lag -0.34 * sSea, which is 2.43 rad over two metres of water, so a fragment
+         standing where the raft has drifted to reads a phase two and a half radians *earlier*
+         than the waterline it came from. Keyed on that, a window meant to open through the
+         drain-back was shut on exactly the fragments it was for — measured, the third frame did
+         not move at all when the raft's floor was raised, because at t = 7.0 the fragments over
+         two metres of water were reading thm = 1.01 and the drain term was still zero there.
+         shorePhase(p.x, uTime) with no lag is the bore's arrival clock at this alongshore
+         position, which is what the raft's age is measured from.
+
+         Written as an age since the bore rather than as a gate, so it is continuous around the
+         cycle and has no zero in it: a beach under continuous small waves always carries some
+         bubble at its edge, which is the 0.34, and the bore resets the age once per cycle,
+         which the alongshore gradient sweeps along the crescent rather than firing everywhere
+         at once. */
+      float thsm = mod(shorePhase(p.x, uTime), 2.0 * PI);
+      float age  = mod(thsm - 1.05 + 2.0 * PI, 2.0 * PI);       // radians since the bore broke
+      float raft = 0.34 + 0.66 * exp(-age / 4.8);
+      float laceGate = clamp(max(adv, 0.85 * raft), 0.0, 1.0);
       vec2 fp1 = p * 1.35 + vec2(-uTime * 0.35, uTime * 0.22);
       vec2 fp2 = p * 0.42 + vec2(uTime * 0.11, -uTime * 0.16);
       float mot  = 0.6 * gnoise(fp1) + 0.4 * gnoise(rot2(fp1, 0.31, 0.95) * 2.13);
@@ -3060,9 +3351,29 @@ const waterMat = new THREE.ShaderMaterial({
          contour. Peak coverage is still 1.0 inside a finger, which is what keeps the band
          countable across three frames. */
       float fingers = 0.55 + 0.45 * gnoise(p * 3.1 + vec2(uTime * 0.21, -uTime * 0.13));
-      float reach = 0.95 * (1.0 + 0.45 * (0.6 * sin(p.x * 0.055 + 2.1)
+      float reach = 1.05 * (1.0 + 0.45 * (0.6 * sin(p.x * 0.055 + 2.1)
                                         + 0.4 * sin(p.x * 0.0942 + 3.41)));
-      float lace  = smoothstep(reach, 0.004, wd) * adv
+      /* The raft's depth window opens as the water drains, and this is the other half of why
+         the lace was measured absent at two of three frames. Counted on the frames themselves:
+         at t = 0 there were 34,564 water pixels thinner than a metre in this framing, at
+         t = 3.5 there were 840 and at t = 7.0 there were 345. The lace's own gate was not the
+         problem at those instants — mean coverage inside the thin band was 0.86 and 0.62,
+         higher than at t = 0 — there was simply almost no thin water on screen to carry it,
+         because the cross-shore phase lag moves the shallow band by metres over a cycle and
+         shore-band is a framing at eye level where metres of ground are tens of pixels.
+         A gate on the *instantaneous* thickness therefore cannot hold a continuous lace, and
+         it should not: the raft the bore laid down over 20 cm of water is still the same raft
+         when a metre and a half has drained back under it. So the window widens by up to 2.6x
+         through the draining half, which is where the pixels are — 21,188 of them between 1.45
+         and 2.3 m at t = 7.0 against 9 between 1.0 and 1.45. */
+      float drain = 1.0 - exp(-age / 2.4);
+      /* 1.05 m fresh and up to 3.3 m drained, rebalanced on the three frames themselves.
+         1.25 m with a 1.60 multiplier measured 22.5 px mean at t = 0, which is over the
+         photographs' own 4-18 px and heading back toward the curb the round-6 critic named,
+         while the drained frame was still under it. The bore's raft is narrow and the drained
+         one is wide, so the spread belongs on the multiplier. */
+      float reachW = reach * (1.0 + 2.10 * drain);
+      float lace  = smoothstep(reachW, 0.004, wd) * laceGate
                   * smoothstep(0.40, 0.72, mot * fingers + 0.22 * (fingers - 0.5)) * 1.85;
       float sheet = smoothstep(1.45, 0.02, wd) * rec
                   * smoothstep(0.26, 0.62, mot * 0.6 + mot2 * 0.4) * 0.95;
@@ -3075,13 +3386,23 @@ const waterMat = new THREE.ShaderMaterial({
          It reaches 2.30 m of water, which is 8 m of cross-shore distance, and at 0.55 it was
          carrying a continuous pale zone eight metres wide behind the lace — the second half
          of the curb. Persistence is what it is for; brightness belongs to the lace. */
-      float band  = smoothstep(2.30, 0.10, wd) * (0.26 + 0.74 * rec) * smoothstep(0.34, 0.68, mot2) * 0.34;
+      /* The band drifts seaward with the backwash instead of holding one depth contour, on the
+         same argument as the lace's own window: what a backwash carries out is the bubble raft,
+         and by the end of the drain it is standing over two or three metres of water. */
+      float band  = smoothstep(2.30 + 1.10 * drain, 0.10, wd) * (0.26 + 0.74 * rec)
+                  * smoothstep(0.34, 0.68, mot2) * 0.34;
       float foam = clamp(lace + sheet + band, 0.0, 1.0) * smoothstep(9.0, 1.2, depthS) * crescentBand(p);
       /* Foam coverage, written raw so it can be counted instead of judged. __navFoam sets
          uDebug and reads this back: R is the foam fraction at this fragment, G the water
          thickness and B the crescent gate. Returned before the output chunks on purpose —
          these are numbers, not radiance, and must not go through the tone curve. */
-      if (uDebug > 0.5){ gl_FragColor = vec4(foam, clamp(wd, 0.0, 1.0), crescentBand(p), 1.0); return; }
+      if (uDebug > 0.5 && uDebug < 1.5){ gl_FragColor = vec4(foam, clamp(wd, 0.0, 1.0), crescentBand(p), 1.0); return; }
+      /* uDebug == 2: the depth map, so every water statistic this round reports is binned on
+         the water's own thickness rather than on a screen row. R is the still-water bed depth
+         over 80 m, G the fragment's own water thickness over 8 m — fine where the ladder and
+         the swash live — and B the sun visibility. Raw numbers, returned before the output
+         chunks for the same reason the foam channel is. */
+      if (uDebug > 1.5){ gl_FragColor = vec4(clamp(depthS / 80.0, 0.0, 1.0), clamp(wd / 8.0, 0.0, 1.0), sunVis, 1.0); return; }
       /* Foam is not white, and this is the measurement that says so. BAR-PALETTE.md reads the
          foam lace at (149, 204, 228) against the water under it at (106, 189, 231): the ratio
          of luminances is 1.11, and the foam is *less blue* than the water, B/R 1.53 against
@@ -7533,6 +7854,55 @@ window.__navCanvasPng = function (name, tSec){
   ctx.putImageData(im, 0, 0);
   renderer.info.reset();
   return cv.toDataURL('image/png');
+};
+/* ---- the water's own masks, at the canvas's own size, as PNGs ----------------
+   Every water number this round reports — hue span, value mean, boundary step, shelf
+   detail, caustic contrast, foam width, deep-water luminance — is binned on the water's
+   own depth and gated on the water's own id, never on a screen row. Screen rows were how
+   round 11 was scored ("at y = 430 the value falls 79.6 to 26.3 over 40 px"), and a screen
+   row is a statement about the camera as much as about the water.
+
+   Three maps come back, all `withIdSize(W, H)` so they line up pixel for pixel with
+   `__navCanvasPng` of the same framing and the same `tSec`:
+     - `ids`   the clause pass: R is the surface id, so WATER is 240
+     - `foam`  uDebug 1: R foam coverage, G water thickness clamped to 1 m, B crescent gate
+     - `depth` uDebug 2: R still-water bed depth over 80 m, G water thickness over 8 m,
+               B sun visibility
+   The colour PNG has to be taken in the same call, because a mask and a colour read in two
+   calls are two renders and nothing proves they are the same frame. */
+window.__navWaterMaps = function (name, tSec){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveTime = waterMat.uniforms.uTime.value;
+  if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec;
+                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); }
+  const pack = buf => {
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d'), im = ctx.createImageData(W, H);
+    for (let y = 0; y < H; y++){
+      const s = (H - 1 - y) * W * 4, d = y * W * 4;
+      im.data.set(buf.subarray(s, s + W * 4), d);
+      for (let x = 3; x < W * 4; x += 4) im.data[d + x] = 255;
+    }
+    ctx.putImageData(im, 0, 0);
+    return cv.toDataURL('image/png');
+  };
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);                              const ids = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 1;
+    idPass(pr.p, pr.t, pr.fov, 'foam');                      const fm = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 2;
+    idPass(pr.p, pr.t, pr.fov, 'foam');                      const dp = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 0;
+    const px = canvasRead(pr, W, H);
+    return { framing: name, canvasPx: [W, H], time: +waterMat.uniforms.uTime.value.toFixed(2),
+             colour: pack(px), ids: pack(ids), foam: pack(fm), depth: pack(dp) };
+  });
+  waterMat.uniforms.uTime.value = saveTime;
+  seaFloorMat.uniforms.uTime.value = saveTime;
+  updateYachts(saveTime);
+  renderer.info.reset();
+  return out;
 };
 /* A line of world points, projected into a framing and sampled off the canvas readback.
    `pts` is a list of [x, z] at sea level; each entry comes back with the pixel it lands on,

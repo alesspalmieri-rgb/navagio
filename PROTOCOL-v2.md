@@ -40,6 +40,10 @@ A builder may report as verified only what a machine verifies: frame rate, draw 
 
 **3. Critique, blind.** One critic per component, fresh context, read-only. It receives the bar, our captures, the one dimension it judges, the precedence rule, and nothing about how the render was produced. It never opens source.
 
+**A critic's numbers are held to the same discipline as everyone else's.** Every figure a critic reports must name the photograph it came from and the region inside it, and colour figures may come only from photographs declared ungraded. Round 12 caught a critic asserting that the bar's water "sweeps hue 149°→195°" when both valid photographs span **3.1° and 3.6°**, and asserting a deep-water luminance target of 88.7 taken from a photograph the bar itself declares void for colour. The critic had measured whole frames including sand and sky, and a graded image.
+
+The pattern across twelve rounds is worth stating, because it inverts the method's assumption. The lead invented numbers repeatedly and the **builder** caught every one — the sun's geometry, the Goodhartable coverage metric, the unsatisfiable sky clause, the contradictory section, the scrub cap. Then the critic invented numbers, and the builder caught those too. The party with the strongest incentive to accept the bar has been the most reliable measurer, because it is the only party that has to make the numbers *hold* rather than merely *state* them. Blindness protects against a builder marking its own homework; it does nothing to protect against a bar that is wrong, and nothing to protect against a critic that measures the wrong thing.
+
 A critic returns a verdict and **the symptom only**. `[R1: il verdetto era giusto, la causa sbagliata, e la cura proposta avrebbe fatto riscrivere da zero un sistema funzionante]` Forbid it from naming a cause or proposing a fix. Its contract:
 
 ```

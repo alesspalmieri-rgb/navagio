@@ -234,6 +234,22 @@ Bordo libero su lunghezza **0,12-0,15 contro 0,074-0,10** della foto: un terzo t
 ### Wally
 I fianchi **non riflettono**: deviazione standard 2-5 contro 18 della barra, e niente sotto gli scafi. La catena è un **bastone rigido rettilineo** che non rompe la superficie. La piccola legge circa 8 m invece di 12,2: rapporto apparente grande/piccola 2,23-2,74 contro 1,50 richiesto. Albero della piccola grigio chiaro (luminanza 105) invece che carbonio. Boma sottile e nudo, puntato in alto, senza copertura. Ruote del timone al 13-14 % della lunghezza, cioè circa 2,4 m di diametro.
 
+## Round 12 — acqua, e due premesse del critico smontate
+
+**70 min, 417k token.** Cattura auditata a **differenza zero su 1848 canali** — 8 inquadrature × 77 punti statici selezionati leggendo ogni griglia due volte — e ogni statistica dell'acqua binata sulla **profondità propria dell'acqua** invece che su una riga dello schermo, tramite una mappa di profondità nuova.
+
+**Il builder ha rimisurato la barra prima di lavorare, e due numeri del critico non esistono.** L'acqua di `bar-wreck.jpg` ha tinta p10-p90 fra **197,8° e 201,4°, ampiezza 3,6°**; quella del 2008 3,1°. **Nessuna delle due fotografie valide contiene una spazzata 149→195.** Il critico aveva misurato fotogrammi interi comprensivi di sabbia e cielo. E il bersaglio di luminanza 88,7 per l'acqua profonda viene da `bar-cliff-face.jpg`, che la barra stessa dichiara nulla per il colore.
+
+E ha trovato la cosa che conta di più: la scala reale in quelle fotografie è una **scala di saturazione a valore costante** — sat 34,3→58,1 dalla battigia al primo piano con valore fermo fra 87,2 e 91,5 — mentre la nostra era una scala di valore a saturazione quasi costante. Convertire l'una nell'altra era il round.
+
+Risultati, prima → dopo, con il bar a fianco: tinta mediana 185,6 → **196,5** (bar 199,8); valore medio 72,1 → **83,3** (bar 89,4); il crollo di valore su 0,3-40 m da 57,6→21,2 ora tiene **54,0→50,6**; contrasto piattaforma/profondo su `overhead` 44,3 → **24,4** punti; passo massimo per pixel dentro l'acqua 20,39 → **9,80**; acqua profonda 29,4 → **60,2**, cioè 2,1×; schiuma sui tre frame 7,31/1,69/7,62 → **22,46/11,38/3,08** px, presente su 13/13 e 13/13 e 11/13 colonne.
+
+Movimento: periodo 7,50 → 13,0 s, quindi 3,5 s passano da 168° a 97° di fase e la risacca legge **avanzata, picco, ritiro** con circa 0,8 m di corsa della battigia invece di jitter incoerente. La continuità della lace è stata spostata dal gate sul tasso a una zattera di bolle la cui età corre sull'orologio del fronte: quel ritardo valeva 2,43 rad su due metri d'acqua e chiudeva la finestra proprio ai frammenti per cui esisteva.
+
+**Due cose aperte che ha dichiarato invece di nascondere.** L'estinzione del blu a 0,0205 porta la tinta p90 di `overhead` a 224,8 e il mare esterno a 218,9, oltre i 214,4 di qualunque fotografia. E ha causato una regressione sulle Wally: lo scafo passa da B/R 1,210 a **1,400**, perché l'env map è bakeata una volta dal mare e un mare più blu fa un clearcoat più blu. Va risolta nel round delle barche, che è già in coda.
+
+**Costo per frame**: sei inquadrature su dodici erano **già sopra 16,7 ms su HEAD** con lo strumento sincrono del builder, quindi il budget non è qualcosa che questo round ha rotto, e i 8,3-12,4 ms riportati dal round 11 non sono riproducibili là. La mia lettura con focus resta 60 fps.
+
 ## Ordine delle correzioni
 
 Sequenziale, perché tutti scrivono `index.html`: acqua → mid-scale della falesia → proporzioni e cerniera del relitto → riflessi, catena e scala delle Wally.
