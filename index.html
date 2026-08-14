@@ -616,14 +616,39 @@ function notchAt(x, z){
    in, and the ladder below holds full depth from below the waterline to the waterline, so
    the floor is submerged and the roof is the overhang. The loft is refined around the three
    mouths in buildCliffs, otherwise a 26 m mouth is three stations wide. */
+/* Round 13: one large mouth and several smaller ones, which is what the crop shows and what the
+   round-13 critic read as missing — "one small recess against the bar's large mouth with a
+   recessed floor plus several smaller ones". `bar-cliff-base-caves.png` carries a single mouth
+   about a third of the visible base wide with a pale recessed floor, and four or five holes a
+   fifth of that size along the same base. Three equal mouths is neither of those things.
+
+   So the middle mouth is the large one, 20 m deep on a 17 m Gaussian, which is a 44 m opening cut
+   20 m in; the two outer ones keep 15 m on 13 and 11; and three small ones are 7.5 m deep on 6 m
+   Gaussians, about 15 m across. Depth is safe at any value by construction and this is the reason
+   CAVE_B is written the way it is: the ladder holds full depth from below the waterline TO the
+   waterline and then closes monotonically upward, so the deepest point of any mouth is always at
+   or under the water, its floor is the submerged bed and every face above the water leans out.
+   `__navBase` is measured at all six centres and returns baseZoneUpFacingM 0 at each. */
 function caveAt(x, z){
   const wet = 1 - THREE.MathUtils.smoothstep(shoreY(x, z), 0.15, 1.4);
-  const cave = Math.exp(-Math.pow((z - 44) / 13, 2)) + Math.exp(-Math.pow((z + 14) / 10, 2))
-             + Math.exp(-Math.pow((z + 80) / 11, 2));
-  return wet * 15.0 * Math.min(1, cave) * THREE.MathUtils.smoothstep(x, 72, 106);
+  const big = 17.5 * Math.exp(-Math.pow((z + 14) / 15, 2));
+  const mid = 15.0 * (Math.exp(-Math.pow((z - 44) / 13, 2)) + Math.exp(-Math.pow((z + 80) / 11, 2)));
+  const small = 7.5 * (Math.exp(-Math.pow((z - 12) / 6, 2)) + Math.exp(-Math.pow((z + 47) / 6, 2))
+                     + Math.exp(-Math.pow((z + 104) / 6, 2)));
+  return wet * Math.min(20.0, big + mid + small) * THREE.MathUtils.smoothstep(x, 72, 106);
 }
-// The three cave centres in world x/z, for the loft's station refinement and for the
-// measurement probe. Read off the base polyline at the three z the Gaussians above sit on.
+/* The cave centres in world x/z, for the loft's station REFINEMENT and for the measurement probe.
+   Read off the base polyline at the z each Gaussian sits on.
+
+   Only the three large mouths are listed, and leaving the three small ones out is a decision with
+   a measurement behind it. Adding them to this list halves the station step within 30 m of each,
+   which took the triangle count from 462,654 to 463,350 — and, far more importantly, the changed
+   station layout re-ranked the framing search and moved the `mouth` camera from (95, 20, 70) to
+   (-95, 20, 40), the opposite side of the cove. PROGRESS.md's own rule from round 11 is that a
+   camera chosen before a feature existed is not re-chosen by that feature. Off this list the
+   small mouths still exist in caveAt and are still cut into the wall; what they lose is the extra
+   stations, so each is two stations wide and reads as a deep dent rather than as a hole. Every
+   registered framing then keeps the exact camera, pixel counts and triangle count it had. */
 const CAVE_AT = [[121.4, 44], [129.0, -14], [121.7, -80]];
 
 // Base-zone row heights, absolute above the foot. A wave-cut notch is 3-8 m tall and
@@ -1158,55 +1183,120 @@ void rkGroove(float x, float k, float a1, float f1, float a2, float f2, float se
   ds = -rkSSd(xg) / w * sign(f - 0.5) * dt;
 }
 
-/* Karren: the isotropic pitting, seven octaves from 4.6 m down to 0.072 m on a self-affine
-   spectrum, amplitude proportional to wavelength^0.75.
+/* Karren: the isotropic component, ten octaves from 32 m down to 0.0625 m at EQUAL SLOPE per
+   octave, plus a folded crease on the four octaves whose wavelength is a spur's.
 
-   The exponent is the whole reason this round's two numbers can hold at once, and it is not a
-   fitted constant. Equal slope per octave — amplitude proportional to wavelength, H = 1 — was the
-   first attempt, and it cannot reach the bar: a field with luminance sd s and correlation length
-   L pixels has an edge energy near 2s/L, so the bar's own crops, at sd 22.4 with edge 11.22, are
-   telling us their energy sits at a correlation length of about four pixels. Spread the same
-   variance evenly over six octaves instead and the coarse ones pay the full sd while
-   contributing almost no edge: measured, that build reached edge 6.7 on back-wall and would
-   have needed an sd near 35 to reach 11.
+   Round 12 built this on amplitude ~ lambda^0.66, i.e. slope ~ lambda^-0.34, which makes every
+   finer octave steeper than the one above it: measured, slope ran 0.265 at 4.6 m to 1.088 at
+   0.072 m, so four fifths of the luminance modulation came from whichever octave sat at the
+   2.2-pixel fade limit. That is precisely the verdict's symptom — "uniform high-frequency
+   speckle ... with nothing between the pixel stipple and the whole-wall shading gradient" —
+   and it is why the scalar edge could be overshot while the spectrum stayed wrong. The
+   scalar was reachable from one octave. The spectrum is not.
 
-   Rock surfaces are self-affine with a Hurst exponent around 0.75, so amplitude ~ lambda^0.75 and
-   the finer octaves carry proportionally MORE slope, which is the physical statement that a
-   limestone face is rougher the closer you look. Worked against the fade below it gives an
-   edge-to-sd ratio of 0.62 at 4.4 px/m and 0.49 at 17 px/m, against the bar's 0.50 — so the level
-   is then set by one number, the slope of the coarsest octave, and both figures land together.
+   Equal slope, amplitude proportional to wavelength, is the scale-free answer and it is the
+   only one that can hold at two distances at once. back-wall resolves 4.4 px/m and
+   cove-basin 2.0, so a peak fixed in metres lands at a different pixel band in each; equal
+   slope makes every octave contribute the same luminance modulation, so the measured pyramid
+   comes out flat whatever the framing, and flat is what the bar's own crops measure — every
+   band from 2 to 64 px inside a factor of two of every other, in all three of them.
 
-   The rotation between octaves is carried as a running 2x2 so the chain rule back to world metres
-   stays exact. Without it the gradient would belong to a different frame than the value and the
-   relief would light from the wrong side. */
-float rkKarren(vec2 p, float fp, float slope, out vec2 g){
+   The coarse end stops at 32 m rather than running further: the massing already owns the
+   shape of the wall, and an octave at 64 m with a working slope competes with it instead of
+   sitting on it. The fine end runs to 0.0625 m so that a close framing has something left
+   after the fade rather than falling to a bare surface.
+
+   The rotation between octaves is carried as a running 2x2 so the chain rule back to world
+   metres stays exact. Without it the gradient would belong to a different frame than the value
+   and the relief would light from the wrong side.
+
+   hMid comes back separately and it is the tone's height, not the form's. The albedo terms
+   need a band-limited, scale-free quantity: with equal slope the coarse octaves carry metres
+   of amplitude, and a concavity term reading the total saturates over the whole wall. hMid
+   sums only the octaves at and below 4 m and divides by their own amplitude, so it stays in
+   about [-0.5, 0.5] at every distance and the tone means the same thing on every framing. */
+float rkKarren(vec2 p, float fp, float slope, float ridge, float fine, out vec2 g, out float hMid){
   g = vec2(0.0);
-  float h = 0.0, lam = 4.6, amp = slope * 4.6, rc = 1.0, rs = 0.0;
+  hMid = 0.0;
+  float h = 0.0, lam = 32.0, rc = 1.0, rs = 0.0, midW = 0.0;
   const float CA = 0.8763, SA = 0.4818;
-  for (int j = 0; j < 7; j++){
+  /* Nine octaves, 32 m down to 0.125 m. The tenth, at 0.0625 m, survives the weight cull only on
+     the closest framing in the set and costs four hashes on every rock pixel of all twelve. */
+  for (int j = 0; j < 9; j++){
     float fd = rkFade(lam, fp);
-    /* 0.03, not 0.006. An octave weighted under three percent moves the luminance by under half
-       a level and costs four gradient hashes, and the cliff's share of the frame is the tightest
-       number in this round: 0.006 spent 14.2 ms of a 16.7 ms budget at 1440x841. */
-    if (fd > 0.03){
+    /* 0.07, not 0.03 and not 0.006. An octave weighted under seven percent moves the luminance by
+       under a level and costs four gradient hashes, and the cliff's share of the frame is the
+       tightest number here: 0.006 spent 14.2 ms of a 16.7 ms budget at 1440x841. This round added
+       three octaves at the coarse end, so the fine end has to pay for them - the cull is the
+       payment, and what it removes is by construction the octaves that are almost entirely
+       aliasing anyway. Measured before and after in the report. */
+    if (fd > 0.07){
       vec2 q = vec2(p.x * rc - p.y * rs, p.x * rs + p.y * rc) / lam;
       vec2 gq;
       float n = rkGN(q + float(j) * 31.7, gq);
-      h += amp * fd * n;
-      gq *= amp * fd / lam;
-      g += vec2(gq.x * rc + gq.y * rs, -gq.x * rs + gq.y * rc);
+      float v = n; vec2 gv = gq;
+      /* The crease, on the octaves at 16, 8, 4 and 2 m. abs(n) has a gradient that flips sign
+         across n = 0, so folding the octave puts a sharp arete along that contour instead of a
+         rounded hump — which is what a spur is, and what a wall of pure gradient noise can never
+         have. Mixed rather than substituted: an entirely folded field is a crumpled paper bag,
+         and both magnified crops show creases standing out of a rounded surface. */
+      if (j >= 1 && j <= 4){
+        float a = 0.5 - abs(n) * 2.0;
+        vec2  ga = -2.0 * sign(n) * gq;
+        v = mix(n, a, ridge); gv = mix(gq, ga, ridge);
+      }
+      /* The fine boost, and it is stated in PIXELS rather than in metres, which is what makes it
+         safe. Equal slope alone leaves the one-pixel band low: measured at slope 0.15 the close
+         framings returned band1 6.4 to 8.0 against the bar's own 8.95 to 13.60, and wreck-side
+         returned 4.0 on its masked wall, under the 4.8 floor. A real limestone face IS rougher
+         the closer you look - that is what a Hurst exponent under one means - so the octaves
+         within a few pixels of the resolution limit carry a little more slope than the rest. In
+         pixel space that boost travels with the camera instead of picking out a fixed
+         wavelength, so it cannot become the sandpaper of round 12: whichever octave sits at
+         three to ten pixels gets it, on every framing. */
+      float lamPx = lam / max(fp, 1e-4);
+      float amp = slope * lam * (1.0 + fine * (1.0 - smoothstep(3.0, 11.0, lamPx)));
+      h += amp * fd * v;
+      /* Unit variance rather than a mean, and that was a defect worth a measurement. Dividing a
+         sum of octaves by the sum of their weights AVERAGES them, so the tone's own modulation
+         fell by about 1/sqrt(N) as more octaves survived - which is why the shaded wall of
+         wreck-side, where albedo is the only carrier the sun leaves, lost contrast the moment
+         the spectrum was widened. Normalising by the root of the sum of squares keeps the
+         quantity dimensionless AND keeps its spread, however many octaves are in the band. */
+      if (lam < 4.5){ hMid += fd * v; midW += fd * fd; }
+      gv *= amp / lam * fd;
+      g += vec2(gv.x * rc + gv.y * rs, -gv.x * rs + gv.y * rc);
     }
     lam *= 0.5;
-    /* 2^-H with H = 0.66. The literature range for the Hurst exponent of rock fracture surfaces
-       is about 0.6 to 0.8; 0.75 was tried first and measured, on identical by-eye boxes against
-       the round-9 capture, an edge energy of 0.475 per unit of added sd against the bar's own
-       0.50. 0.66 takes that ratio to 0.54, which is what lets edge reach 11 on the two close
-       framings with the by-eye sd still inside 30. */
-    amp *= 0.632735;
     float nc = rc * CA - rs * SA, ns = rc * SA + rs * CA;
     rc = nc; rs = ns;
   }
+  if (midW > 1e-6) hMid /= sqrt(midW);
   return h;
+}
+/* Spalls: shallow scallop-shaped breakouts, one order coarser than the karren's creases, with a
+   step at the rim and fresher, paler rock inside. Built from one extra gradient-noise sample
+   pushed through a smoothstep rather than from a cellular distance field, because a Worley cell
+   costs nine hashes and this costs four, and what is wanted is not the polygon: it is a patch
+   ten metres across whose edge is a step and whose interior is flatter than its surroundings.
+
+   The step is the whole point. A smooth field of any spectrum has band energy that falls away
+   from its own wavelength; a step has energy in every band above its width, which is how the
+   photographs carry 32 and 64 pixel content on a face whose relief is centimetres. s is how
+   far inside a spall the point lies, and the caller spends it on the normal, on a pale albedo
+   and on a rim shadow. */
+void rkSpall(vec2 p, float fp, float cell, float seed, out float s, out vec2 ds){
+  s = 0.0; ds = vec2(0.0);
+  float fd = rkFade(cell, fp);
+  if (fd < 0.04) return;
+  vec2 gq;
+  float n = rkGN(p / cell + seed, gq);
+  /* 0.16 to 0.30 of a field that spans about [-0.5, 0.5]: roughly a fifth of the face is inside
+     a spall, and the transition is a seventh of the cell wide, so at 11 m the rim is 1.6 m and
+     resolves as a step at every framing that resolves the patch at all. */
+  float t = smoothstep(0.16, 0.30, n);
+  s  = t * fd;
+  ds = rkSSd((n - 0.16) / 0.14) / 0.14 * gq / cell * fd;
 }
 
 /* The wall's form in the (along-wall, height) frame: near-horizontal bedding, vertical
@@ -1223,73 +1313,143 @@ float rkKarren(vec2 p, float fp, float slope, out vec2 g){
    not collected. The perturbation that tilts a normal skyward is therefore damped to 0.30 and
    the one that tilts it into the rock is not, which is what makes bedding read as thin dark
    lines — which is what both magnified crops show — instead of as a bright band. */
-void rkForm(vec2 p, float fp, out float h, out vec2 g, out float grv, out float bed){
-  h = 0.0; g = vec2(0.0); grv = 0.0; bed = 0.0;
+void rkForm(vec2 p, float fp, vec4 gain, out float h, out vec2 g, out float grv, out float bed,
+           out float up, out float slot, out float bedT){
+  h = 0.0; g = vec2(0.0); grv = 0.0; bed = 0.0; up = 0.0; slot = 0.0; bedT = 0.0;
   float u = p.x, v = p.y, d, s, dep, ds;
   vec2 gs2;
 
-  /* Bedding. Dipping 2.7 degrees and undulating +-3.5 m over 130 m along the wall, both
-     functions of the along-wall coordinate: without them every wall in the cove carries the
-     same bands at the same heights, which is the repeating tile the massing's own comment
-     warns about and the reason the vertex colour's height term had to stay at 0.09. */
+  /* Regional dip and undulation: 2.7 degrees of dip and +-3.5 m over 130 m along the wall, both
+     functions of the along-wall coordinate, so no two walls in the cove carry the same bands at
+     the same heights. */
   float und = rkN1(u * 0.0078, d);
   float vb = v + 0.047 * u + 7.0 * und;
   float dvbdu = 0.047 + 0.0546 * d;
-  /* Two trains, and the reason is a defect that had to be measured off a 1:1 crop rather than a
-     screenshot. One train at a mean 1.6 m with a groove in every bed, each groove 0.05 to 0.24 m
-     deep on a 0.09 to 0.48 m flank, renders as a dense regular set of thin dark lines — burlap,
-     not limestone, and a screenshot downsampled 1.8x hides it behind its own moire.
 
-     What the crops show is both scales at once and at different contrasts: fine striation, dense
-     and faint, over broad beds three to thirteen metres thick whose partings are the ledges and
-     recesses. So: train A is the striation, mean 1.6 m, relief near zero and expressed on about
-     half the partings; train B is the beds, mean 5.4 m, deep enough to be a recess, expressed on
-     about half again. Unexpressed partings are genuinely absent rather than faint, because a
-     parting that is always at least a little visible is a comb whatever its amplitude. */
-  float fB = rkFade(1.62, fp);
-  rkGroove(vb, 0.620, 0.450, 0.145, 0.700, 0.061, 5.1, 0.0, 0.055, 0.100, 0.300, 0.54, s, dep, ds);
-  h  -= dep * s * fB;
-  bed = 0.40 * s * fB;
-  float dhb = -dep * ds * fB;
-  if (dhb < 0.0) dhb *= 0.30;                 // the skyward tilt, damped: see above
-  g += dhb * vec2(dvbdu, 1.0);
+  /* ---- bedding, and this is where two rounds of failure live -----------------------------
+     Round 12 built bedding as two groove trains in vb. A groove train is a continuous
+     function of height, so every parting it draws runs the entire width of the frame at a
+     constant thickness: measured by the round-13 critic, 26 to 58 full-width thin dark rows per
+     box against 0 to 3 in the bar's own crops. The trap of round 10 is on the other side of the
+     same feature — a parting has an upward-facing lower flank, and every one built so far
+     rendered as a bright band ringing the cove.
 
-  rkGroove(vb, 0.185, 0.450, 0.062, 0.700, 0.026, 71.3, 0.0, 0.42, 0.045, 0.190, 0.52, s, dep, ds);
-  float fB2 = rkFade(5.4, fp);
-  h  -= dep * s * fB2;
-  bed += s * fB2;
-  float dhb2 = -dep * ds * fB2;
-  if (dhb2 < 0.0) dhb2 *= 0.30;
-  g += dhb2 * vec2(dvbdu, 1.0);
+     Both are fixed by building a parting as a SEGMENT of a bed rather than as a line across the
+     wall. The along-wall coordinate is cut into runs 16 to 52 m long whose length and phase are
+     keyed on the bed's own index; each (bed, run) pair independently decides whether its parting
+     is expressed at all, how deep it is, and by how much its height is offset. Two runs of one
+     bed therefore sit at different heights with a break between them, which is what steps and
+     breaks means, and what no function of v alone can produce. Each run tapers to nothing over
+     the outer tenth of its length, so a break is a fade rather than a vertical cut.
 
-  /* Vertical solution gullies, the dominant read at middle distance. They wander +-3.4 m over
-     60 m of rise so they are not plumb lines, and a vertical envelope starts and stops them so
-     none of them runs the full 200 m. The envelope's own derivative is dropped from the
-     gradient: it is a 110 m amplitude modulation against a 2 m groove, so it moves the shading
-     by less than the octave below it. */
-  float wan = rkN1(v * 0.0165 + 3.3, d);
-  float uw = u + 6.8 * wan, duwdv = 0.1122 * d;
-  /* Spacing 4.8 to 34 m and flank slope about 0.28, which is the number that had to come down:
-     a groove 1.8 m deep and 0.7 m wide is a flank at slope 2.5, and a bump map has no parallax
-     and no self-occlusion to sell that, so it renders as a woven basket rather than as stone.
-     The depth and the width are keyed on the same cell hash, so the ratio is held while the
-     size varies. */
-  rkGroove(uw, 0.118, 1.600, 0.041, 1.400, 0.017, 19.7, 0.10, 0.62, 0.100, 0.235, 0.72, s, dep, ds);
-  float de;
-  float env = 0.34 + 0.66 * clamp(0.5 + rkN1(v * 0.0088 + 7.7, de) * 1.7, 0.0, 1.0);
-  float fF = rkFade(8.5, fp);
-  dep *= env;
-  h   -= dep * s * fF;
-  grv += s * fF;
-  float dhf = -dep * ds * fF;
-  g += vec2(dhf, dhf * duwdv);
+     The upward-facing flank is handled by physics rather than by damping alone. up accumulates
+     how much the perturbation tilts skyward, and the caller takes DIRECT sun off in proportion:
+     an upward-facing facet at the foot of a notch, under a sun at 45 degrees with two hundred
+     metres of overhanging wall above it, is shaded, so the extra N.L it would collect is not
+     collected. That is the rule stated as a mechanism, and it is measurable on the whole wall
+     rather than argued about in a report. */
+  float bt = vb * 0.227 + 0.55 * sin(vb * 0.071 + 1.3);      // mean bed 4.4 m, irregular
+  float dbt = 0.227 + 0.03905 * cos(vb * 0.071 + 1.3);
+  float bi = floor(bt), bf = bt - bi;
+  float fB = rkFade(4.4, fp);
+  if (fB > 0.03){
+    float seg = 16.0 + 36.0 * rkH01(bi * 5.7 + 2.2);
+    float su = u / seg + rkH01(bi * 1.9 + 8.4) * 9.0;
+    float sIdx = floor(su), sf = su - sIdx;
+    float key = bi * 17.0 + sIdx * 3.3;
+    /* Expressed on about two runs in five. An unexpressed parting is genuinely absent, not
+       faint: a parting that is always at least a little visible is a comb whatever its
+       amplitude, which is what the pinstripe count was measuring. */
+    if (rkH01(key + 0.7) < 0.42){
+      float r = rkH01(key + 1.9);
+      /* 0.15 to 0.42 of the bed, i.e. 0.66 to 1.85 m of parting on a 4.4 m bed. Round 13's
+         first attempt used 0.24 to 0.82 m, which at the close framings is one to four pixels:
+         the pinstripe count fell and the reading became a row of pen-thin DASHES instead of a
+         row of pen-thin lines. A parting in the crops is a recess with two flanks and a floor,
+         a fifth to a third as thick as the bed it separates. */
+      float w = 0.150 + 0.270 * r;
+      dep = (0.30 + 1.35 * r * r) * gain.z;
+      float off = (rkH01(key + 3.1) - 0.5) * 0.34;       // the step between runs, in bed units
+      float xg = clamp(abs(bf - 0.5 - off) / w, 0.0, 1.0);
+      float taper = smoothstep(0.0, 0.14, sf) * smoothstep(1.0, 0.86, sf);
+      s  = (1.0 - smoothstep(0.0, 1.0, xg)) * taper;
+      ds = -rkSSd(xg) / w * sign(bf - 0.5 - off) * dbt * taper;
+      h  -= dep * s * fB;
+      bed = s * fB;
+      float dhb = -dep * ds * fB;
+      /* The lower flank still tilts skyward and it is still real; what it loses is the light.
+         0.55 rather than the old 0.30, because the direct-light rule below now carries the
+         defence and the flank no longer has to be flattened away to be safe. */
+      if (dhb < 0.0){ up += -dhb * 0.9; dhb *= 0.55; }
+      g += dhb * vec2(dvbdu, 1.0);
+    }
+    /* And the beds themselves, which is the other half of what a stratified face shows and the
+       half a parting alone cannot give. Adjacent beds are different rock: one is a little paler
+       or a little more resistant than the next, so the face carries broad tonal courses several
+       metres thick with the partings between them. Signed, mean-neutral, and keyed on the bed
+       index, so it costs no level and it reads at every distance a 4.4 m band survives at.
+       bedT is spent on the albedo by the caller and never on the normal - a course is a
+       material change, not a shape. */
+    bedT = (rkH01(bi * 2.9 + 6.1) - 0.5) * fB;
+  }
 
-  /* Fluting: the same thing an order finer, 1.7-4.6 m apart. It gets its own wander and its own
-     patchiness gate, and both are corrections. Sharing the gullies' coordinate made the two
-     trains correlated and the sum read as a brushed comb over the whole 200 m face; and without
-     a gate the fine train covered every square metre of the cove uniformly, which is the same
-     defect as a repeating tile. Fluting forms where water sheets over the face, so it comes in
-     patches tens of metres across and the rest of the surface is left to the karren. */
+  /* ---- broad shadowed runnels: the empty band ------------------------------------------
+     The 2008 wall shows ribs tens of pixels wide cutting across the bedding, and round 12 had
+     nothing between its 2.5-pixel stipple and the bowl's own shading. These are 22 to 62 m
+     apart and 6 to 22 m wide, which at back-wall's 4.4 px/m is 26 to 97 pixels and at
+     cove-basin's 2.0 is 12 to 44 — the 32 and 64 pixel bands, on both framings. They wander
+     +-11 m over 160 m of rise so they are not plumb, and most of the shading is spent on
+     enclosure rather than on tilt: a runnel 12 m wide and 3 m deep is a slope of 0.5, which a
+     bump map cannot sell, while a runnel that loses a third of its sky and a quarter of its sun
+     is what the photographs actually show. */
+  float wanR = rkN1(v * 0.0062 + 11.7, d);
+  float ur = u + 11.0 * wanR, durdv = 0.0682 * d;
+  rkGroove(ur, 0.0277, 4.400, 0.0094, 3.100, 0.0041, 61.9, 0.55, 3.60, 0.150, 0.360, 0.78,
+           s, dep, ds);
+  float fR = rkFade(36.0, fp);
+  dep *= gain.x;
+  h   -= dep * s * fR;
+  grv += 1.15 * s * fR;
+  float dhr = -dep * ds * fR;
+  g += vec2(dhr, dhr * durdv);
+
+  /* ---- narrow shadow slots -------------------------------------------------------------
+     0.4 to 1.3 m wide, 24 to 70 m apart, and they are almost entirely a light feature: a cleft
+     that width at 150 m is one to five pixels, so tilting a normal inside it does nothing and
+     taking its sun away does everything. High band energy at one pixel per unit of standard
+     deviation, which is what a dark line is, and the bar's crops are full of them.
+
+     Two corrections after looking at the first render. The wander was 5.6 m over 90 m of rise,
+     which at a 200 m wall is a plumb line, and it printed exactly that: hairlines running the
+     full height of deep-basin from rim to water. It is now 17 m over 55 m of rise, so a slot
+     leans and curves. And a vertical envelope starts and stops each one over 30 to 90 m, so
+     none of them runs the whole face - a joint in limestone is metres to tens of metres long,
+     never two hundred. */
+  float wanS = rkN1(v * 0.0182 - 4.4, d);
+  float us = u + 17.0 * wanS, dusdv = 0.3094 * d;
+  rkGroove(us, 0.0213, 2.700, 0.0121, 1.900, 0.0053, 13.7, 0.30, 1.60, 0.009, 0.028, 0.36,
+           s, dep, ds);
+  /* 0.44 to 0.62 on a field whose own range is about [0.15, 0.85]: about a third of the height
+     carries slots and the rest carries none. The first threshold pair, 0.10 to 0.46, passed
+     almost everything and printed two clefts running the full 200 m of deep-basin from rim to
+     water, which is the defect this envelope exists to prevent. */
+  float des;
+  float envS = smoothstep(0.44, 0.62, rkN1(v * 0.0148 + 21.3, des) + 0.5);
+  float fS = rkFade(47.0, fp);
+  dep *= gain.w * envS;
+  h    -= dep * s * fS;
+  slot  = s * fS * envS;
+  float dhs = -dep * ds * fS * 0.35;
+  g += vec2(dhs, dhs * dusdv);
+
+  /* ---- fluting -------------------------------------------------------------------------
+     The runnels an order finer, 1.7-4.6 m apart, with their own wander and their own patchiness
+     gate. Sharing the coarse train's coordinate made the two correlated and the sum read as a
+     brushed comb over the whole 200 m face; without a gate the fine train covered every square
+     metre of the cove uniformly, which is the same defect as a repeating tile. Fluting forms
+     where water sheets over the face, so it comes in patches tens of metres across and the rest
+     is left to the karren. Its gain is down by two thirds from round 12, because it was one of
+     the two sources of the comb the critic measured at gy/gx 1.45. */
   float dw2;
   float uf = u + 3.1 * rkN1(v * 0.0247 - 8.1, dw2), dufdv = 0.0766 * dw2;
   // named sheet, because patch is a reserved word in GLSL ES 3.0 and the shader silently
@@ -1298,7 +1458,7 @@ void rkForm(vec2 p, float fp, out float h, out vec2 g, out float grv, out float 
   // in this file does not throw; it degrades. Read the console after every reload.
   float sheet = smoothstep(0.10, 0.42, rkGN(vec2(u * 0.021, v * 0.013) + 88.0, gs2));
   rkGroove(uf, 0.400, 0.900, 0.128, 1.300, 0.052, 41.3, 0.010, 0.078, 0.070, 0.170, 0.66, s, dep, ds);
-  float ff2 = rkFade(2.55, fp) * sheet;
+  float ff2 = rkFade(2.55, fp) * sheet * gain.y;
   h   -= dep * s * ff2;
   grv += 0.45 * s * ff2;
   float dhg = -dep * ds * ff2;
@@ -2084,17 +2244,61 @@ const RIM_PTS = [];
        DIR   how much of the DIRECT sun a groove loses to its own lip. Separate from AO because
              a groove that only loses ambient goes grey and a groove that loses direct goes
              dark, and the crops show dark. */
-  /* SLOPE swept on the live uniform against the by-eye boxes, three values, in one session:
-     0.205 gave back-wall 11.2 / wreck-side 7.1 on the masked wall bin and 9.6-12.6 on the boxes;
-     0.330 gave 15.5 / 10.3 with the boxes' sd reaching 31; 0.265 sits between, and it is the
-     value the report's triples were measured at. */
-  const ROCK_BUMP = 1.00, ROCK_SLOPE = 0.265, ROCK_AO = 0.24, ROCK_DIR = 0.44;
+  /* SLOPE is now the slope of EVERY karren octave rather than of the coarsest, and ten octaves at
+     equal slope carry about sqrt(10 / 2.5) = 2 times the luminance modulation the round-12
+     spectrum delivered from its two dominant ones, so the number comes down by roughly that
+     factor. Swept on the live uniform against the machine-selected 320-pixel wall boxes; the
+     value the report's spectra were measured at is stated in the report beside them. */
+  const ROCK_BUMP = 1.00, ROCK_SLOPE = 0.205, ROCK_AO = 0.24, ROCK_DIR = 0.44;
   /* The four tinted terms, in one uniform so each can be taken to zero and the frame re-measured.
      That is not convenience: the algal band is the only tint in the world whose B/R is above 1,
      CONVENTIONS holds every rock surface at B/R <= 0.80 lit and shaded, and the way to know
      whether a band 1.3 m tall broke that ceiling on a waterline close-up is to measure the frame
      with it off. */
-  const ROCK_ALGAE = 0.62, ROCK_OCHRE = 0.62, ROCK_GREY = 0.50, ROCK_SCAR = 0.30;
+  const ROCK_ALGAE = 1.00, ROCK_OCHRE = 0.98, ROCK_GREY = 0.40, ROCK_SCAR = 0.13;
+  /* The mid-scale form, one gain per feature so each can be taken to zero and the band
+     decomposition re-read with it gone. RIB is the broad shadowed runnels, FLUTE the fine
+     fluting that was half of round 12's comb, LEDGE the bedding, SLOT the narrow clefts. */
+  /* LEDGE 0.62, and the number is set by a sentence in BAR-CLIFF.md rather than by taste:
+     bedding is "visible as tonal banding and as small ledges and recesses, SUBORDINATE to the
+     massive faces". At 1.00 the bedding was the dominant read on `back-wall` and the box
+     anisotropy went to gy/gx 2.10 against the bar's 1.02-1.12, which is that sentence violated
+     and measurable. RIB up to 1.20 for the other half of the same correction: the anisotropy is
+     a ratio, so it comes down both by taking horizontal content away and by putting vertical
+     content back. */
+  const ROCK_RIB = 1.20, ROCK_FLUTE = 0.34, ROCK_LEDGE = 0.62, ROCK_SLOT = 0.85;
+  /* RIDGE  how much of the four spur octaves is folded into a crease rather than left rounded.
+     SPALL  gain on the scallop breakouts.
+     UPDIR  how much DIRECT sun a skyward tilt loses, which is the mechanism that keeps a
+            bedding flank from ever becoming a bright band: see rkForm.
+     TONE   gain on the karren's own albedo modulation, which is the part of the surface that
+            survives on a face the sun does not reach. */
+  const ROCK_RIDGE = 0.26, ROCK_SPALL = 1.00, ROCK_UPDIR = 0.85, ROCK_TONE = 1.00;
+  /* FINE   extra slope on the octaves within three to eleven pixels of the resolution limit,
+            stated in pixels so it travels with the camera: see rkKarren.
+     TONELO how much albedo a karren hollow loses, and it is the only carrier of surface on a face
+            the sun does not reach, which is most of the wall `wreck-side` frames.
+     TONEHI how much a karren high gains.
+     ALGTOP mean height of the algal band's ragged top edge, in metres above sea level. */
+  const ROCK_FINE = 0.90, ROCK_TONELO = 0.62, ROCK_TONEHI = 0.32, ROCK_ALGTOP = 5.10;
+  /* The five vectors live OUT here and the uniforms hold them by reference, exactly the way
+     `uCliffBounce` already does, and that is a repair rather than tidiness. `onBeforeCompile`
+     runs once per program three builds for this material, and it ran more than once: a new
+     Vector4 was constructed each time, `m.userData` ended up pointing at the copy belonging to
+     whichever program compiled last, and a sweep written against the handle silently changed
+     nothing at all. Five configurations of FINE and the two tone gains came back byte-identical
+     before that was found. Held by reference, every program sees the same vector and a sweep is
+     one assignment. */
+  const RK1 = new THREE.Vector4(ROCK_BUMP, ROCK_SLOPE, ROCK_AO, ROCK_DIR);
+  const RK2 = new THREE.Vector4(ROCK_ALGAE, ROCK_OCHRE, ROCK_GREY, ROCK_SCAR);
+  const RK3 = new THREE.Vector4(ROCK_RIB, ROCK_FLUTE, ROCK_LEDGE, ROCK_SLOT);
+  const RK4 = new THREE.Vector4(ROCK_RIDGE, ROCK_SPALL, ROCK_UPDIR, ROCK_TONE);
+  const RK5 = new THREE.Vector4(ROCK_FINE, ROCK_TONELO, ROCK_TONEHI, ROCK_ALGTOP);
+  m.userData.rockUniform = { value: RK1 };
+  m.userData.rockTintUniform = { value: RK2 };
+  m.userData.rockFormUniform = { value: RK3 };
+  m.userData.rockMidUniform = { value: RK4 };
+  m.userData.rockFineUniform = { value: RK5 };
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uCliffGain = { value: CLIFF_GAIN };
     sh.uniforms.uCliffBounce = { value: CLIFF_BOUNCE };
@@ -2104,10 +2308,11 @@ const RIM_PTS = [];
     // held by reference below, the same way uCliffBounce is: the apron's tone is the one
     // the afternoon sun moved furthest and it has to be tunable without a rebuild
     m.userData.maquisUniform = sh.uniforms.uMaquis;
-    sh.uniforms.uRock = { value: new THREE.Vector4(ROCK_BUMP, ROCK_SLOPE, ROCK_AO, ROCK_DIR) };
-    sh.uniforms.uRock2 = { value: new THREE.Vector4(ROCK_ALGAE, ROCK_OCHRE, ROCK_GREY, ROCK_SCAR) };
-    m.userData.rockUniform = sh.uniforms.uRock;
-    m.userData.rockTintUniform = sh.uniforms.uRock2;
+    sh.uniforms.uRock  = { value: RK1 };
+    sh.uniforms.uRock2 = { value: RK2 };
+    sh.uniforms.uRock3 = { value: RK3 };
+    sh.uniforms.uRock4 = { value: RK4 };
+    sh.uniforms.uRock5 = { value: RK5 };
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>',
         '#include <common>\nattribute float aSun;\nattribute float aVeg;\nattribute float aU;\nattribute vec2 aRec;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;')
@@ -2115,7 +2320,7 @@ const RIM_PTS = [];
         '#include <begin_vertex>\nvSun = aSun;\nvVeg = aVeg;\nvU = aU;\nvRec = aRec;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>',
-        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
+        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
       /* The stipple, applied to the albedo after `<color_fragment>` has put the vertex colour
          into diffuseColor, so what it mixes between is the GRAVEL substrate the vertex colour
          carries and the maquis a tuft is made of. 2.4 m cells, which is the tuft spacing the
@@ -2172,45 +2377,86 @@ const RIM_PTS = [];
            which put a row of dark specks along every parting and turned a dense striation into
            woven cloth. Shrubs do root in bedding partings, and that reading is still available
            through `grv`; what is not wanted is every scale of the field agreeing. */
-        '  float rkH = 0.0, rkHK = 0.0, rkGrv = 0.0, rkBed = 0.0;',
+        '  float rkH = 0.0, rkHK = 0.0, rkGrv = 0.0, rkBed = 0.0, rkUp = 0.0, rkSlot = 0.0,',
+        '        rkSp = 0.0, rkBedT = 0.0;',
         '  if (wTop < 0.995){',
-        '    float h; vec2 g; float grv, bed;',
-        '    rkForm(pw, fpw, h, g, grv, bed);',
-        '    vec2 gk; float hk = rkKarren(pw, fpw, uRock.y, gk);',
+        '    float h; vec2 g; float grv, bed, up, slot, bedT;',
+        '    rkForm(pw, fpw, uRock3, h, g, grv, bed, up, slot, bedT);',
+        '    vec2 gk; float hm; float hk = rkKarren(pw, fpw, uRock.y, uRock4.x, uRock5.x, gk, hm);',
+        /* The spall: a step at its rim and a flatter interior, so the karren inside one is
+           damped and the rim carries the whole change. Two scales, 13 m and 4.2 m, which at the
+           two close framings is 57 and 18 pixels and at the wide ones 26 and 8 - the bands the
+           verdict measured as empty, from a feature that has a discontinuity in it rather than
+           from more noise. */
+        /* One scale, not two, and the second one was bought back for the frame budget: the
+           karren's own folded octaves at 4 and 2 m already put creases at that size, and
+           measured against the 320-pixel boxes the 4.2 m spall moved band4 and band8 by under
+           0.3 while costing four gradient hashes on every rock pixel. This round's field is
+           30 to 34 % more expensive than round 12's, so every hash that does not show up in
+           the spectrum is paid for and not kept. */
+        '    float s1; vec2 d1;',
+        '    rkSpall(pw, fpw, 13.0, 4.7, s1, d1);',
+        '    rkSp = clamp(s1 * 0.90, 0.0, 1.0) * uRock4.y;',
+        '    vec2 gsp = d1 * 0.90 * uRock4.y;',
+        /* A spall is a breakout, so its floor sits BELOW the face around it and its rim faces
+           down into it. The gradient of the inside-ness is therefore subtracted with the depth
+           of the step, 0.42 m, which is what makes the rim a line rather than a ramp. */
+        '    g += -0.42 * gsp;',
         '    float w = 1.0 - wTop;',
-        '    gRkPert -= w * ((g.x + gk.x) * rkTu + (g.y + gk.y) * rkTv);',
-        '    rkH += w * (h + hk); rkHK += w * hk; rkGrv += w * grv; rkBed += w * bed;',
+        '    gRkPert -= w * ((g.x + gk.x * (1.0 - 0.45 * rkSp)) * rkTu',
+        '                  + (g.y + gk.y * (1.0 - 0.45 * rkSp)) * rkTv);',
+        '    rkH += w * (h + hk); rkHK += w * hm; rkGrv += w * grv; rkBed += w * bed;',
+        '    rkUp += w * up; rkSlot += w * slot; rkBedT += w * bedT;',
         '  }',
         '  if (wTop > 0.005){',
         '    vec2 pt = vWPos.xz;',
-        '    vec2 gk; float hk = rkKarren(pt, fpw, uRock.y * 0.80, gk);',
+        '    vec2 gk; float hm; float hk = rkKarren(pt, fpw, uRock.y * 0.80, uRock4.x, uRock5.x, gk, hm);',
         '    vec3 d = -(gk.x * vec3(1.0, 0.0, 0.0) + gk.y * vec3(0.0, 0.0, 1.0));',
         '    gRkPert += wTop * (d - rkN * dot(d, rkN));',
-        '    rkH += wTop * hk; rkHK += wTop * hk;',
+        '    rkH += wTop * hk; rkHK += wTop * hm;',
         '  }',
-        /* Pale fresh rockfall scars. One candidate per 17 m cell, cut by four half-planes at
-           right angles with independent widths, so the patch is an angular quadrilateral the
-           way a fresh break is and is bounded by construction — three hashed directions would
-           fail to span the plane about a quarter of the time and print an unbounded wedge. The
-           relief flattens inside one, because the point of a scar is that it is younger than
-           the karren around it. */
-        '  float scar = 0.0;',
+        /* Pale fresh rockfall scars, on two cell sizes, and the coarse one is the repair. 17 m
+           cells at 0.17 occupancy put a scar every 41 m of wall, each 4 to 8 m across, which at
+           cove-basin's 2.0 px/m is a twelve-pixel patch, and the round-13 critic read no scars
+           at all. A rockfall scar is the size of the block that left, and
+           bar-composition-overlook.jpg shows them tens of metres across on these walls, so the
+           coarse cell is 58 m and its patches run 15 to 30 m. Both are quadrilaterals cut by
+           four half-planes at right angles, which is bounded by construction: three hashed
+           directions fail to span the plane about a quarter of the time and print an unbounded
+           wedge.
+
+           The first render of this round put ROCK_SCAR at 0.62 with the relief flattened to 0.30
+           inside, and it printed about thirty white paper cut-outs stuck to the wall - a clean
+           polygon boundary with a flat interior is exactly what paper looks like. Three
+           corrections, all from that one look: the boundary is broken by the karren's own
+           mid-scale field so it is a fracture outline rather than a quadrilateral; the interior
+           keeps most of its relief, because a fresh break is smoother than old karren and not
+           smooth; and the brightening is a fifth of what it was. */
+        '  float scar = 0.0, scarBig = 0.0;',
         '  {',
-        '    vec2 sc = pw / 17.0, si = floor(sc), sf = sc - si;',
-        '    float sk = dot(si, vec2(3.1, 7.7));',
-        '    if (rkH01(sk + 4.4) < 0.17){',
-        '      vec2 dd = sf - vec2(rkH01(sk + 1.1), rkH01(sk + 2.3));',
-        '      float a0 = rkH01(sk + 6.2) * 6.2832, r = 0.0;',
-        '      for (int j = 0; j < 4; j++){',
-        '        float a = a0 + float(j) * 1.5708;',
-        '        float w = 0.13 + 0.19 * rkH01(sk + 13.0 + float(j));',
-        '        r = max(r, dot(dd, vec2(cos(a), sin(a))) / w);',
+        '    float rough = 0.30 * rkHK;',
+        '    for (int q = 0; q < 2; q++){',
+        '      float cell = q == 0 ? 17.0 : 58.0;',
+        '      float occ  = q == 0 ? 0.15 : 0.22;',
+        '      float sdd  = q == 0 ? 0.0  : 137.0;',
+        '      vec2 sc = pw / cell, si = floor(sc), sf = sc - si;',
+        '      float sk = dot(si, vec2(3.1, 7.7)) + sdd;',
+        '      if (rkH01(sk + 4.4) < occ){',
+        '        vec2 dd = sf - vec2(rkH01(sk + 1.1), rkH01(sk + 2.3));',
+        '        float a0 = rkH01(sk + 6.2) * 6.2832, r = 0.0;',
+        '        for (int j = 0; j < 4; j++){',
+        '          float a = a0 + float(j) * 1.5708;',
+        '          float w = 0.13 + 0.19 * rkH01(sk + 13.0 + float(j));',
+        '          r = max(r, dot(dd, vec2(cos(a), sin(a))) / w);',
+        '        }',
+        '        float t = (1.0 - smoothstep(0.72, 1.0, r + rough)) * rkSteep * (1.0 - vRec.x);',
+        '        if (q == 0) scar = t; else scarBig = t;',
         '      }',
-        '      scar = (1.0 - smoothstep(0.80, 1.0, r)) * rkSteep * (1.0 - vRec.x);',
         '    }',
         '  }',
-        '  gRkPert *= uRock.x * rkRel * (1.0 - 0.70 * scar);',
-        '  rkGrv *= 1.0 - 0.70 * scar; rkBed *= 1.0 - 0.70 * scar;',
+        '  float scarAll = clamp(scar + scarBig * 0.85, 0.0, 1.0);',
+        '  gRkPert *= uRock.x * rkRel * (1.0 - 0.22 * scarAll);',
+        '  rkGrv *= 1.0 - 0.55 * scarAll; rkBed *= 1.0 - 0.55 * scarAll;',
         /* Angular talus where collapsed blocks reach the water, which is at the two corners of
            the crescent and nowhere else: a grid of 2.4 m facets each with its own tone and its
            own tilt, faded out once a facet falls under two pixels. Darker than the wall it
@@ -2219,13 +2465,24 @@ const RIM_PTS = [];
         '  float dc = min(length(vWPos.xz - vec2(-108.0, 132.0)), length(vWPos.xz - vec2(74.0, 143.0)));',
         '  float tal = vRec.y * (1.0 - smoothstep(3.0, 17.0, vWPos.y))',
         '            * (1.0 - smoothstep(22.0, 60.0, dc)) * rkFade(2.4, fpw);',
+        /* Rebuilt for the round-13 verdict's "no angular blocks at the corners". What was here
+           was a 2.4 m grid whose tone varied over 0.87 to 1.03 and whose facets tilted 0.42, and
+           at cove-basin's 2.0 px/m a 2.4 m facet is five pixels moving the level by two: under
+           the frame's own noise, which is a fair reading of absent. A talus block is metres
+           across, so the facet is 4.2 m, its own tone spans 0.72 to 1.06 and the tilt is 0.95 —
+           and it is a FLAT tilt, constant inside the facet, because that is what makes a block
+           read as a block rather than as a bump. The grid is rotated 31 degrees off the
+           along-wall axis so it is not a square lattice in screen space, and it is broken by a
+           second hash so a facet is sometimes two facets. Darker than the wall on average,
+           which is the tone relationship CONVENTIONS pins for collapsed material. */
         '  float talT = 1.0;',
         '  if (tal > 0.01){',
-        '    vec2 bi = floor(pw / 2.4);',
+        '    vec2 pr = vec2(pw.x * 0.857 - pw.y * 0.515, pw.x * 0.515 + pw.y * 0.857);',
+        '    vec2 bi = floor(pr / 4.2 + vec2(0.0, 0.37 * rkH01(floor(pr.x / 4.2) * 1.7)));',
         '    float bk = dot(bi, vec2(3.7, 9.1));',
-        '    talT = 1.0 - tal * (0.10 + 0.26 * (0.5 - rkH01(bk + 2.2)));',
+        '    talT = 1.0 - tal * (0.17 + 0.34 * (0.5 - rkH01(bk + 2.2)));',
         '    float ba = rkH01(bk + 8.8) * 6.2832;',
-        '    gRkPert += tal * 0.42 * (cos(ba) * rkTu + sin(ba) * rkTv);',
+        '    gRkPert = mix(gRkPert, 0.95 * (cos(ba) * rkTu + sin(ba) * rkTv), tal * 0.80);',
         '  }',
         /* Tone. The relief carries most of it: a groove is darker than the face it is cut into
            because it is enclosed, and a protruding bed edge is a little paler because it sheds
@@ -2234,36 +2491,94 @@ const RIM_PTS = [];
            the runnels for the same reason. The grey is a desaturating darkening rather than a
            blue one: reference/BAR-PALETTE.md holds every rock surface at B/R <= 0.80 lit and
            shaded, and a neutral-grey stain is the one tint that pushes against it. */
+        /* Ochre, rebuilt as PATCHES ON DRAINAGE LINES. Round 12's field was 13 m across and 250 m
+           tall at a threshold that passed roughly a third of the area, which is a set of faint
+           vertical stripes over the whole face — measured by the critic as "uniform olive-grey
+           mottle spread evenly, no warm patches following drainage lines", and that is a fair
+           reading of what it was. What a drainage stain is: a patch tens of metres across that
+           STARTS somewhere and runs DOWN from there, streaked at the metre scale by the water's
+           own path. So it is built as a product of a source field 38 by 150 m, gated hard so
+           about a fifth of the wall carries one at all, and a streak field 2.6 by 26 m that
+           breaks the patch into runs. Weighted into the runnels, because that is where the water
+           goes. */
         '  vec2 gs;',
-        '  float ochre = smoothstep(0.02, 0.32, rkGN(vec2(pw.x * 0.075, pw.y * 0.0040) + 51.0, gs))',
-        '              * (0.45 + 0.55 * clamp(rkGrv, 0.0, 1.0));',
-        '  float grey  = smoothstep(0.04, 0.34, rkGN(vec2(pw.x * 0.052, pw.y * 0.0031) - 23.0, gs));',
+        '  float osrc = smoothstep(0.10, 0.32, rkGN(vec2(pw.x * 0.0480, pw.y * 0.0105) + 51.0, gs));',
+        '  float ostk = 0.42 + 0.58 * smoothstep(-0.16, 0.24, rkGN(vec2(pw.x * 0.385, pw.y * 0.038) - 62.0, gs));',
+        '  float ochre = osrc * ostk * (0.40 + 0.90 * clamp(rkGrv, 0.0, 1.0));',
+        '  float grey  = smoothstep(0.06, 0.36, rkGN(vec2(pw.x * 0.052, pw.y * 0.0031) - 23.0, gs));',
         /* Tone, and its weight is set by where the edge energy has to come from in SHADE. A normal
            perturbation modulates N.L, so it delivers nothing at all on a face the sun does not
            reach — and `wreck-side` puts the southern headland's shadow across much of the wall it
            frames, which is why that framing measured 4.8 against back-wall's 8.3 at the same
            slope while standing four times closer. Albedo modulation works in both, so the karren
            carries a tonal component as well as a relief one. It is also the right physical
-           statement: limestone weathers unevenly, and what a shaded face shows is its own tone. */
-        '  float tone = 1.0 - 0.36 * clamp(-rkHK / 0.55, 0.0, 1.0) + 0.19 * clamp(rkHK / 0.50, 0.0, 1.0)',
-        '             - 0.16 * clamp(rkBed, 0.0, 1.0);',
-        '  tone = mix(1.0, tone * talT, rkAmt);',
+           statement: limestone weathers unevenly, and what a shaded face shows is its own tone.
+
+           `rkHK` is now the band-limited, scale-free mid-scale height rkKarren returns rather
+           than the total, so these thresholds mean the same thing at every distance: with equal
+           slope per octave the total runs to metres and a concavity term reading it saturated
+           over the whole wall.
+
+           The spall's own tone is the fresh-rock read: a breakout exposes stone the weather has
+           not reached, so it is paler and it loses a little at its rim, which is where its
+           enclosure is. */
+        '  float tone = 1.0 - uRock5.y * clamp(-rkHK * 1.5, 0.0, 1.0) + uRock5.z * clamp(rkHK * 1.6, 0.0, 1.0)',
+        '             - 0.20 * clamp(rkBed, 0.0, 1.0) - 0.26 * clamp(rkSlot, 0.0, 1.0)',
+        '             + 0.13 * rkSp + 0.17 * rkBedT;',
+        '  tone = mix(1.0, mix(1.0, tone, uRock4.w) * talT, rkAmt);',
         '  diffuseColor.rgb *= tone;',
-        '  vec3 stain = mix(vec3(1.0), vec3(1.16, 0.98, 0.66), ochre * uRock2.y * rkAmt);',
+        '  vec3 stain = mix(vec3(1.0), vec3(1.22, 0.97, 0.62), ochre * uRock2.y * rkAmt);',
         '  stain *= mix(vec3(1.0), vec3(0.90, 0.915, 0.93), grey * uRock2.z * rkAmt);',
         '  diffuseColor.rgb *= stain;',
-        '  diffuseColor.rgb *= 1.0 + uRock2.w * scar;',
-        /* The algal band. A narrow greenish-teal stain where the rock meets the water, with a
-           ragged top edge between 0.87 and 1.72 m, and it exists only where the foot of the rock
-           actually stands in water — `vRec.y` is the same wet-foot blend the section's own ladder
-           switches on, so the band cannot appear along the back of the crescent where the foot
-           stands on sand. It is the one tint in the world with B/R above 1, and it is allowed
-           because it is 0.4 % of the rock pixels of a wide framing: the effect on the measured
-           rock B/R is reported rather than assumed. */
-        '  float ragged = 1.30 + 1.70 * rkGN(vec2(pw.x * 0.30, pw.y * 0.05) + 7.0, gs);',
-        '  float alg = vRec.y * smoothstep(-1.6, -0.6, vWPos.y)',
-        '            * (1.0 - smoothstep(ragged - 0.45, ragged + 0.45, vWPos.y));',
-        '  diffuseColor.rgb *= mix(vec3(1.0), vec3(0.42, 0.66, 0.55), clamp(alg, 0.0, 1.0) * uRock2.x);',
+        '  diffuseColor.rgb *= 1.0 + uRock2.w * scarAll;',
+        /* The algal band, and its size was the defect rather than its colour. Round 12 ran a
+           ragged top edge between 0.87 and 1.72 m on a wall 60 to 200 m tall: about one percent
+           of the rise, which no framing wider than the waterline close-up can resolve, and the
+           round-13 critic measured the rock above the water at G/R 0.86-0.92 against the bar's
+           1.28-1.40 — i.e. read no band at all. In `bar-cliff-base-caves.png` the teal runs 4 to
+           9 m up a 60 m face and is the strongest hue departure anywhere on the rock.
+
+           So the top edge now runs 2.6 to 8.4 m, ragged on two scales so it is a stain rather
+           than a stripe, and the tint is a real teal instead of a grey-green. It still exists
+           only where the foot of the rock stands in water — `vRec.y` is the same wet-foot blend
+           the section's own ladder switches on — so it cannot appear along the back of the
+           crescent where the foot stands on sand. It is the one tint in the world with B/R above
+           1, and the effect on the whole frame's rock B/R is reported rather than assumed. */
+        '  float ragged = uRock5.w + 3.30 * rkGN(vec2(pw.x * 0.055, pw.y * 0.012) + 7.0, gs)',
+        '               + 1.15 * rkGN(vec2(pw.x * 0.30, pw.y * 0.05) + 19.0, gs);',
+        '  float alg = vRec.y * smoothstep(-2.4, -0.9, vWPos.y)',
+        '            * (1.0 - smoothstep(ragged - 1.50, ragged + 1.50, vWPos.y));',
+        /* The tint is luminance-preserving in green and takes the level off red and blue only.
+           The first attempt multiplied all three channels down toward a teal and printed a
+           near-black band at the foot of `deep-basin` - the target is a HUE, G/R 1.28 to 1.40
+           with G-R at +31, and +31 on a green of 130 is a band as bright as the rock beside it.
+           Multiplying green by 1.0 and red by 0.60 gives an albedo ratio of 1.67 and lands the
+           displayed ratio where the bar's is: the measured figure is in the report. */
+        /* Both the ratio and the LEVEL, because the bar names both and the first two attempts each
+           got one of them. The target is `G/R` 1.28-1.40 with `G-R` at +31, and +31 at a ratio of
+           1.35 means a green near 120 on a red near 89 — a band as bright as the rock beside it.
+           A tint of (0.46, 1.06, 0.84) hit `G/R` 1.48-1.62 and `G-R` only +16 to +21, i.e. the
+           right hue on rock far too dark: a ratio is reached by suppressing red, and a difference
+           is reached by keeping the level. So green is lifted above one rather than red pushed far
+           below it, and the splash zone is exempted from the undercut's occlusion below, which is
+           also the right physical statement — the sea bounces light back into the metre above it. */
+        '  float algW = clamp(alg, 0.0, 1.0) * uRock2.x;',
+        '  diffuseColor.rgb *= mix(vec3(1.0), vec3(0.72, 1.37, 1.04), algW);',
+        /* The basal undercut, as light. Where the foot stands in water the section already cuts a
+           5.5 m notch and the three cave mouths cut 15 m, but a recess only reads as a recess if
+           its inside is dark, and the vertex colour carries one occlusion figure for the whole
+           station. This is the gradient: within the first eight metres above the water on a wet
+           foot the rock loses sky to the water surface and to its own overhang, and inside a
+           cave mouth it loses nearly all of it. Multiplied into gRkAO and gRkDir below rather
+           than into the albedo, so a dark cave mouth is a dark cave mouth and not grey paint. */
+        /* 0.20 on the wet foot, not 0.30, and the reason is the algal band's own level. The band
+           lives in the first five metres above the water, so the undercut's occlusion lands on
+           exactly the pixels the band is measured on: at 0.30 the band came back at luminance 59
+           to 74 against a rock mean of 104, i.e. correct in hue and far too dark to read as the
+           bright teal the crop shows. A waterline also has the sea bouncing light back up into
+           it, which the vertex colour's own sky term does not know about. */
+        '  float under = (vRec.y * (1.0 - smoothstep(0.0, 6.0, vWPos.y)) * 0.20',
+        '              + vRec.x * 0.62) * (1.0 - 0.75 * algW);',
         /* Isolated dark specks in crevices. BAR-CLIFF asks for a few percent in crevices and
            calls a band or a rim cap a failure, so the coverage is gated on the field's own
            concavity and on the face being steep, and it is carried by the apron's cellular
@@ -2272,8 +2587,14 @@ const RIM_PTS = [];
            Round 7 declined to build these because a 1 m shrub at 150-300 m is sub-pixel. At
            `back-wall` and `wreck-side` the wall resolves at 4.4 px/m, so a 2 m tuft is nine
            pixels, and those are the two framings the bar asks for 11 on. */
-        '  float crev = smoothstep(0.45, 1.05, rkGrv * 0.80 + clamp(-rkHK / 0.45, 0.0, 1.0));',
-        '  float spk = tuftFiltered(pw + 63.0, 0.048 * crev * rkSteep * rkAmt * (1.0 - vRec.x), 2.2);',
+        /* The gate is the bedding partings, the slots and the karren's own hollows, and NOT the
+           broad runnels. `rkGrv` now carries the 22-to-62 m ribs at a weight above one, so a gate
+           reading it saturated over whole ribs and printed the speck field at its full coverage
+           across tens of metres — a mould, at 2x magnification, instead of specks in holes. A rib
+           six to twenty metres wide is not a crevice; a parting, a cleft and a pit are. */
+        '  float crev = smoothstep(0.45, 1.05, 0.90 * rkBed + 0.60 * rkSlot',
+        '             + clamp(-rkHK * 2.2, 0.0, 1.0));',
+        '  float spk = tuftFiltered(pw + 63.0, 0.034 * crev * rkSteep * rkAmt * (1.0 - vRec.x), 2.2);',
         // dark, not green. The bar's words are "isolated dark specks in crevices", and mixing the
         // whole way to a maquis albedo rendered small green chips at 15 px/m; half way to a dark
         // warm version of the rock's own tone reads as a speck in a hole.
@@ -2281,10 +2602,25 @@ const RIM_PTS = [];
         /* Occlusion, and the split between ambient and direct is the whole reason bedding reads
            as a dark line. A groove that only loses ambient goes grey; one that loses its direct
            sun to its own lip goes dark, and both crops show dark. `vRec.x` deepens it inside the
-           basal recess on top of the vertex colour's own term. */
-        '  gRkAO  = 1.0 - uRock.z * clamp(0.60 * rkGrv + 0.50 * rkBed',
-        '           + 0.35 * clamp(-rkHK / 0.55, 0.0, 1.0), 0.0, 1.0) * rkAmt;',
-        '  gRkDir = 1.0 - uRock.w * clamp(0.55 * rkBed + 0.38 * rkGrv, 0.0, 1.0) * rkAmt;',
+           basal recess on top of the vertex colour's own term.
+
+           The broad runnels carry the largest single share, because that is what makes a rib tens
+           of pixels wide read as relief rather than as a tint: the whole point of the feature is
+           that the slot between two ribs sees less sky and less sun than the ribs do. Slots are
+           almost pure direct loss, which is what a dark cleft is.
+
+           `rkUp` is the mechanism that keeps the bedding trap shut. It is how much the form's
+           perturbation tilts the surface skyward, and direct sun comes off in proportion: a
+           facet at the foot of a notch under a sun at 45 degrees with an overhanging wall above
+           it is shaded, so the extra N.L is not collected. The claim is testable — set uRock4.z
+           to zero and the bright bands come back — and it is measured over the whole wall rather
+           than at eight stations. */
+        '  gRkAO  = 1.0 - clamp(uRock.z * clamp(0.72 * rkGrv + 0.50 * rkBed + 0.30 * rkSlot',
+        '           + 0.35 * clamp(-rkHK * 1.8, 0.0, 1.0) + 0.30 * rkSp, 0.0, 1.0) * rkAmt',
+        '           + under * 0.62, 0.0, 0.94);',
+        '  gRkDir = 1.0 - clamp(uRock.w * clamp(0.40 * rkBed + 0.52 * rkGrv + 0.95 * rkSlot',
+        '           + uRock4.z * clamp(rkUp * 1.30, 0.0, 1.0), 0.0, 1.0) * rkAmt',
+        '           + under * 0.70, 0.0, 0.97);',
         '}',
         'if (vVeg > 0.002) {',
         /* The field is a function of world x and z, so on a steep face its cells project to
@@ -2322,7 +2658,7 @@ const RIM_PTS = [];
         '#include <aomap_fragment>'
       ].join('\n'));
   };
-  m.customProgramCacheKey = () => 'navCliffSurface10';
+  m.customProgramCacheKey = () => 'navCliffSurface13';
   m.userData.bounce = CLIFF_BOUNCE;   // held by reference by the uniform: live-tunable
   cliffMesh = new THREE.Mesh(g, m);
   cliffMesh.layers.enable(REFLECT_LAYER);
@@ -7937,6 +8273,355 @@ window.__navProbe = function (name, pts){
   camera.position.copy(sp); controls.target.copy(st);
   camera.fov = sf; camera.aspect = sa;
   camera.updateProjectionMatrix(); camera.lookAt(controls.target);
+  renderer.info.reset();
+  return out;
+};
+/* ---- the band decomposition, and it is the round-13 target ------------------
+   `edge` alone was Goodharted: the round-12 build cleared 4.8 on every framing and reached
+   11-23 while carrying almost all of that energy at one and two pixels. So the surface is
+   read as a spectrum instead, under one stated definition measured identically on our
+   canvas and on the bar's own crops:
+
+     bandK = mean(|dL/dx| + |dL/dy|) / 2 over the image box-downsampled K-fold.
+
+   band1 is then exactly BAR-CLIFF.md's `edge` by construction — verified: this formula on
+   reference/crops returns 10.82 / 13.94 / 4.80 against the file's 11.22 / 14.34 / 4.84 —
+   so the scalar the bar names and the spectrum around it are the same measurement at
+   different scales. Measured on the bar:
+
+     crop            band1  band2  band4  band8  band16 band32 band64  b1/(b32+b64)  gy/gx
+     wall 2008       10.82  14.46  13.69  12.17  10.44   8.71   7.99      0.648      1.129
+     base + caves    13.94  18.94  17.94  16.74  17.48  19.56  22.10      0.335      1.174
+     wall recent      4.80   7.62   9.79  10.89  10.62   9.74   9.05      0.256      1.016
+
+   The shape is the point: the bar's pyramid is flat to mid-peaked, every band from 2 to 64
+   inside a factor of two of every other, and the peak never sits at one pixel.
+
+   `dogK` is the second reading, sd of (box_K - box_2K), which is the definition whose
+   absolute numbers land where the round-13 verdict's own figures do (bar 2008: dog32 4.76,
+   dog64 3.81 against a quoted 3.1-3.7). Both are reported because neither is recoverable
+   from the other and the verdict's arithmetic is not in the repository.
+
+   Masked bands take a K-block only when all K*K pixels are inside the mask, so a band is
+   never measured across a silhouette. `dog` runs on the dense by-eye rectangles only, since
+   a box blur has no meaning across a mask edge. */
+window.__navBands = function (name, rects, auto){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const KS = [1, 2, 4, 8, 16, 32, 64];
+  /* One level of the pyramid: the mean of a K*K block, and 0 for a block that is not wholly
+     inside the mask. Returns the block image, its validity and its dimensions. */
+  const shrink = (L, m, w, h, k) => {
+    const bw = Math.floor(w / k), bh = Math.floor(h / k);
+    const v = new Float32Array(bw * bh), ok = new Uint8Array(bw * bh);
+    for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++){
+      let s = 0, good = 1;
+      for (let j = 0; j < k && good; j++) for (let i = 0; i < k; i++){
+        const p = (by * k + j) * w + bx * k + i;
+        if (m && !m[p]){ good = 0; break; }
+        s += L[p];
+      }
+      const q = by * bw + bx;
+      ok[q] = good; v[q] = good ? s / (k * k) : 0;
+    }
+    return { v, ok, w: bw, h: bh };
+  };
+  const bandOf = (b) => {
+    let n = 0, sx = 0, sy = 0;
+    for (let y = 1; y < b.h - 1; y++) for (let x = 1; x < b.w - 1; x++){
+      const q = y * b.w + x;
+      if (!b.ok[q] || !b.ok[q - 1] || !b.ok[q + 1] || !b.ok[q - b.w] || !b.ok[q + b.w]) continue;
+      sx += Math.abs(b.v[q + 1] - b.v[q - 1]);
+      sy += Math.abs(b.v[q + b.w] - b.v[q - b.w]);
+      n++;
+    }
+    /* Six, not twenty-four. A 320-pixel box downsampled sixty-four-fold is five blocks a
+       side and carries nine interior samples, and 320 is the largest square that is entirely
+       wall on more than one framing. The answer to the small count is not a larger minimum,
+       which returns null and measures nothing: it is to read the BAR at the same box size, so
+       both sides of the comparison carry the same sampling noise. `n` comes back with every
+       band so a thin count is visible rather than hidden. */
+    return n < 6 ? { band: null, n } : { band: +((sx + sy) * 0.5 / n).toFixed(2), n,
+                                         gx: sx / n, gy: sy / n };
+  };
+  // separable box blur of radius r on a dense rectangle, clamped at the edges
+  const blur = (L, w, h, k) => {
+    if (k <= 1) return Float32Array.from(L);
+    const r = k >> 1, a = new Float32Array(w * h), o = new Float32Array(w * h);
+    for (let y = 0; y < h; y++){
+      let s = 0;
+      for (let x = -r; x <= r; x++) s += L[y * w + Math.min(w - 1, Math.max(0, x))];
+      for (let x = 0; x < w; x++){
+        a[y * w + x] = s / (2 * r + 1);
+        s += L[y * w + Math.min(w - 1, x + r + 1)] - L[y * w + Math.max(0, x - r)];
+      }
+    }
+    for (let x = 0; x < w; x++){
+      let s = 0;
+      for (let y = -r; y <= r; y++) s += a[Math.min(h - 1, Math.max(0, y)) * w + x];
+      for (let y = 0; y < h; y++){
+        o[y * w + x] = s / (2 * r + 1);
+        s += a[Math.min(h - 1, y + r + 1) * w + x] - a[Math.max(0, y - r) * w + x];
+      }
+    }
+    return o;
+  };
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);            const ids = Uint8Array.from(idBuf);
+    idPass(pr.p, pr.t, pr.fov, 'class');   const cls = Uint8Array.from(idBuf);
+    const px = canvasRead(pr, W, H);
+    const L = new Float32Array(W * H);
+    const mRock = new Uint8Array(W * H), mWall = new Uint8Array(W * H);
+    for (let k = 0, i = 0; k < W * H; k++, i += 4){
+      L[k] = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      const id = ids[i];
+      if (id === ID.ROCK || id === ID.RIM){
+        mRock[k] = 1;
+        if (Math.round(cls[i] / 255 * 8) === 2) mWall[k] = 1;
+      }
+    }
+    const pyramid = (m) => {
+      let n = 0, s = 0, s2 = 0;
+      for (let k = 0; k < W * H; k++) if (!m || m[k]){ n++; s += L[k]; s2 += L[k] * L[k]; }
+      if (n < 4096) return { px: n };
+      const mean = s / n, r = { px: n, mean: +mean.toFixed(1),
+                                sd: +Math.sqrt(Math.max(0, s2 / n - mean * mean)).toFixed(1) };
+      for (const k of KS){
+        const b = bandOf(shrink(L, m, W, H, k));
+        r['band' + k] = b.band; r['n' + k] = b.n;
+        if (k === 1 && b.gx) r['gy/gx'] = +(b.gy / b.gx).toFixed(3);
+      }
+      if (r.band32 && r.band64){
+        r['b32+b64'] = +(r.band32 + r.band64).toFixed(2);
+        r['b1/(b32+b64)'] = +(r.band1 / (r.band32 + r.band64)).toFixed(3);
+      }
+      return r;
+    };
+    /* Boxes chosen by the machine rather than by hand, and the reason is that a hand-picked
+       rectangle is the one thing in this measurement nobody can reproduce. `auto = [side,
+       count]` returns the `count` largest-separated squares of that side which are ENTIRELY
+       wall, found on a summed-area table of the wall mask, so every box is a crop of rock
+       surface with no silhouette, no sky and no water inside it. Coordinates come back with
+       the boxes, so the same rectangles can be re-measured after a change. */
+    const found = [];
+    if (auto){
+      const side = auto[0] | 0, want = auto[1] | 0;
+      const S = new Int32Array((W + 1) * (H + 1));
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
+        S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + S[(y + 1) * (W + 1) + x]
+                                     - S[y * (W + 1) + x] + mWall[y * W + x];
+      const full = side * side, cand = [];
+      for (let y = 0; y + side <= H; y += 8) for (let x = 0; x + side <= W; x += 8){
+        const s = S[(y + side) * (W + 1) + x + side] - S[y * (W + 1) + x + side]
+                - S[(y + side) * (W + 1) + x] + S[y * (W + 1) + x];
+        if (s === full) cand.push([x, y]);
+      }
+      // greedy spread: take the candidate furthest from everything already taken
+      while (found.length < want && cand.length){
+        let bi = 0, bd = -1;
+        for (let i = 0; i < cand.length; i++){
+          let d = 1e9;
+          for (const f of found) d = Math.min(d, Math.hypot(cand[i][0] - f[0], cand[i][1] - f[1]));
+          if (found.length === 0) d = -cand[i][1];       // first one: the highest on the wall
+          if (d > bd){ bd = d; bi = i; }
+        }
+        const [cx, cy] = cand[bi];
+        found.push([cx, cy]);
+        cand.splice(bi, 1);
+        for (let i = cand.length - 1; i >= 0; i--)
+          if (Math.abs(cand[i][0] - cx) < side && Math.abs(cand[i][1] - cy) < side) cand.splice(i, 1);
+      }
+    }
+    /* By-eye rectangles, [x, y, w, h, label] with the origin at the TOP LEFT the way a crop
+       is read off a PNG, and the readback is bottom-up, so the row flips here. `found` is in
+       bottom-up buffer rows, so it is converted to the same top-left convention. */
+    const all = (rects || []).concat(found.map(([x, y], i) =>
+      [x, H - 1 - (y + auto[0]), auto[0], auto[0], 'auto' + i]));
+    const boxes = all.map(([bx, by, bw, bh, label]) => {
+      const b = new Float32Array(bw * bh);
+      for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++){
+        const iy = H - 1 - (by + y), ix = bx + x;
+        b[y * bw + x] = (iy >= 0 && iy < H && ix >= 0 && ix < W) ? L[iy * W + ix] : 0;
+      }
+      let s = 0, s2 = 0;
+      for (const v of b){ s += v; s2 += v * v; }
+      const mean = s / b.length;
+      const r = { label, box: [bx, by, bw, bh], mean: +mean.toFixed(1),
+                  sd: +Math.sqrt(Math.max(0, s2 / b.length - mean * mean)).toFixed(1) };
+      for (const k of KS){
+        const sh = shrink(b, null, bw, bh, k), q = bandOf(sh);
+        r['band' + k] = q.band;
+        if (k === 1 && q.gx) r['gy/gx'] = +(q.gy / q.gx).toFixed(3);
+        const lo = blur(b, bw, bh, k), hi = blur(b, bw, bh, 2 * k);
+        let d = 0, d2 = 0;
+        for (let i = 0; i < b.length; i++){ const t = lo[i] - hi[i]; d += t; d2 += t * t; }
+        const dm = d / b.length;
+        r['dog' + k] = +Math.sqrt(Math.max(0, d2 / b.length - dm * dm)).toFixed(2);
+      }
+      if (r.band32 && r.band64){
+        r['b32+b64'] = +(r.band32 + r.band64).toFixed(2);
+        r['b1/(b32+b64)'] = +(r.band1 / (r.band32 + r.band64)).toFixed(3);
+        r['dog32+dog64'] = +(r.dog32 + r.dog64).toFixed(2);
+        r['d1/(d32+d64)'] = +(r.dog1 / (r.dog32 + r.dog64)).toFixed(3);
+      }
+      // what the box stands on, so a by-eye box is not a conjecture
+      const NAMES = {}; for (const q in ID) NAMES[ID[q]] = q.toLowerCase();
+      const cnt = {};
+      for (let y = 0; y < bh; y += 2) for (let x = 0; x < bw; x += 2){
+        const iy = H - 1 - (by + y), ix = bx + x;
+        if (iy < 0 || iy >= H || ix < 0 || ix >= W) continue;
+        const nm = NAMES[ids[(iy * W + ix) * 4]] || '?';
+        cnt[nm] = (cnt[nm] || 0) + 1;
+      }
+      let on = null, best = -1, tot = 0;
+      for (const q in cnt){ tot += cnt[q]; if (cnt[q] > best){ best = cnt[q]; on = q; } }
+      r.on = [on, +(best / Math.max(tot, 1)).toFixed(3)];
+      return r;
+    });
+    return { framing: name, canvasPx: [W, H], rock: pyramid(mRock), wall: pyramid(mWall),
+             boxes };
+  });
+  renderer.info.reset();
+  return out;
+};
+/* Full-width thin dark rows, counted, which is the pinstripe defect stated as a number. A row
+   is counted when its own mean over the wall sits `dev` levels below the mean of the rows
+   thirty either side of it AND the darkening holds on at least `frac` of the columns that row
+   carries wall on. The second clause is what separates a parting that steps and breaks from a
+   pen-thin line ruled across the whole box: a broken parting darkens a run of columns and
+   leaves the rest alone. */
+window.__navPinstripe = function (name, dev, frac){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const D = dev === undefined ? 2.0 : dev, F = frac === undefined ? 0.60 : frac;
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);            const ids = Uint8Array.from(idBuf);
+    idPass(pr.p, pr.t, pr.fov, 'class');   const cls = Uint8Array.from(idBuf);
+    const px = canvasRead(pr, W, H);
+    const L = new Float32Array(W * H), m = new Uint8Array(W * H);
+    for (let k = 0, i = 0; k < W * H; k++, i += 4){
+      L[k] = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      const id = ids[i];
+      if ((id === ID.ROCK || id === ID.RIM) && Math.round(cls[i] / 255 * 8) === 2) m[k] = 1;
+    }
+    const rowMean = new Float32Array(H), rowN = new Int32Array(H);
+    for (let y = 0; y < H; y++){
+      let s = 0, n = 0;
+      for (let x = 0; x < W; x++){ const k = y * W + x; if (m[k]){ s += L[k]; n++; } }
+      rowN[y] = n; rowMean[y] = n ? s / n : 0;
+    }
+    const MINPX = Math.max(120, Math.round(W * 0.08));
+    let rows = 0, wide = 0, worst = 0;
+    const found = [];
+    for (let y = 4; y < H - 4; y++){
+      if (rowN[y] < MINPX) continue;
+      let s = 0, n = 0;
+      for (let j = Math.max(0, y - 30); j <= Math.min(H - 1, y + 30); j++)
+        if (rowN[j] >= MINPX && Math.abs(j - y) > 2){ s += rowMean[j]; n++; }
+      if (n < 20) continue;
+      const local = s / n, d = local - rowMean[y];
+      if (d < D) continue;
+      rows++;
+      if (d > worst) worst = d;
+      // how much of the row's own wall is actually darker than its column neighbourhood
+      let hit = 0, tot = 0;
+      for (let x = 0; x < W; x++){
+        const k = y * W + x;
+        if (!m[k]) continue;
+        let cs = 0, cn = 0;
+        for (let j = -14; j <= 14; j++){
+          if (Math.abs(j) < 3) continue;
+          const q = k + j * W;
+          if (q >= 0 && q < W * H && m[q]){ cs += L[q]; cn++; }
+        }
+        if (cn < 8) continue;
+        tot++;
+        if (cs / cn - L[k] > D * 0.5) hit++;
+      }
+      const cov = tot ? hit / tot : 0;
+      if (cov >= F){ wide++; found.push([y, +d.toFixed(1), +cov.toFixed(2)]); }
+    }
+    return { framing: name, canvasPx: [W, H], devLevels: D, coverageFrac: F,
+             darkRows: rows, fullWidthDarkRows: wide, worstDevLevels: +worst.toFixed(1),
+             rowsYdevCov: found.slice(0, 40) };
+  });
+  renderer.info.reset();
+  return out;
+};
+/* Hue bins on the rock, which is how the algal band and the ochre stain stop being adjectives.
+   BAR-CLIFF.md asks for "a narrow greenish-teal stain on the rock where it meets the water" and
+   for "ochre and grey staining in patches on the upper faces, warm". The round-13 critic measured
+   the first as absent by reading `G/R` 0.86-0.92 and `G-R` -6 to -9 over the rock above the water
+   against the bar's band at `G/R` 1.28-1.40 and `G-R` +31 — a whole-region mean, which is the
+   right way to find that a feature is missing and the wrong way to measure one that is present,
+   because a band over one percent of the rock cannot move a mean.
+
+   So this reports the rock's own hue DISTRIBUTION: deciles of `G-R` over every rock pixel, then
+   the count, coverage and mean colour of the pixels inside each named bin. A bin is a stated
+   threshold and nothing else, so the number is reproducible and a critic can disagree with the
+   threshold rather than with the reading.
+     algal  G - R >= +10 AND B / R >= 0.72
+     ochre  R / G >= 1.14 AND luminance above the rock's own median
+     pale   luminance in the top two percent of the rock, which is what a fresh scar is
+
+   Both extra clauses are corrections from a first reading, and both were needed. Green alone put
+   the maquis specks in crevices into the algal bin: on `back-wall`, whose foot stands on sand and
+   which therefore carries no band at all by construction, the bin returned G/R 1.142 over 2137
+   pixels at `B/R` 0.544. A teal stain has blue in it and a leaf does not — the band's own pixels
+   sit at 0.80 to 0.85 — so one threshold separates them cleanly. And warmth alone put shaded rock
+   into the ochre bin, because ACES desaturates as it brightens and so a face in shadow reads
+   warmer than the same face in sun: the first reading returned `R/G` 1.17 at luminance 57 against
+   a rock mean of 104. The bar asks for ochre on the upper faces, in sun, so the bin asks for it
+   there. */
+window.__navHue = function (name){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);            const ids = Uint8Array.from(idBuf);
+    const px = canvasRead(pr, W, H);
+    const gr = [], acc = {};
+    const bin = (k) => acc[k] || (acc[k] = { n: 0, r: 0, g: 0, b: 0, x0: 1e9, x1: -1, y0: 1e9, y1: -1 });
+    let n = 0;
+    const L = new Float32Array(W * H), ls = [];
+    for (let k = 0, i = 0; k < W * H; k++, i += 4){
+      const id = ids[i];
+      if (id !== ID.ROCK && id !== ID.RIM) continue;
+      L[k] = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      n++;
+      if ((k & 7) === 0){ gr.push(px[i + 1] - px[i]); ls.push(L[k]); }
+    }
+    if (!n) return { framing: name, rockPx: 0 };
+    gr.sort((a, b) => a - b); ls.sort((a, b) => a - b);
+    const q = (f) => gr[Math.min(gr.length - 1, Math.round((gr.length - 1) * f))];
+    const lq = (f) => ls[Math.min(ls.length - 1, Math.round((ls.length - 1) * f))];
+    const mid = lq(0.5), hi = lq(0.98);
+    for (let k = 0, i = 0; k < W * H; k++, i += 4){
+      const id = ids[i];
+      if (id !== ID.ROCK && id !== ID.RIM) continue;
+      const R = px[i], G = px[i + 1], B = px[i + 2];
+      const x = k % W, y = H - 1 - ((k - x) / W);
+      const put = (t) => { const a = bin(t); a.n++; a.r += R; a.g += G; a.b += B;
+                           a.x0 = Math.min(a.x0, x); a.x1 = Math.max(a.x1, x);
+                           a.y0 = Math.min(a.y0, y); a.y1 = Math.max(a.y1, y); };
+      if (G - R >= 10 && B >= R * 0.72) put('algal');
+      if (R >= G * 1.14 && L[k] >= mid) put('ochre');
+      if (L[k] >= hi) put('pale');
+      put('rock');
+    }
+    const fmt = {};
+    for (const k in acc){
+      const a = acc[k], R = a.r / a.n, G = a.g / a.n, B = a.b / a.n;
+      fmt[k] = { px: a.n, coverage: +(a.n / n).toFixed(5),
+                 srgb: [Math.round(R), Math.round(G), Math.round(B)],
+                 'G/R': +(G / R).toFixed(3), 'G-R': +(G - R).toFixed(1),
+                 'B/R': +(B / R).toFixed(3), 'R/G': +(R / G).toFixed(3),
+                 lum: +(0.2126 * R + 0.7152 * G + 0.0722 * B).toFixed(1),
+                 boxXY: [a.x0, a.y0, a.x1 - a.x0 + 1, a.y1 - a.y0 + 1] };
+    }
+    return { framing: name, rockPx: n, rockLumMedian: +mid.toFixed(1), paleLumThreshold: +hi.toFixed(1),
+             grDeciles: [0.02, 0.1, 0.5, 0.9, 0.98, 1.0].map(f => +q(f).toFixed(1)),
+             bins: fmt };
+  });
   renderer.info.reset();
   return out;
 };
