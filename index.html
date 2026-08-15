@@ -8,7 +8,7 @@
 
 <style>
   html,body{margin:0;padding:0;height:100%;background:#0b1620;overflow:hidden}
-  canvas{display:block;width:100%;height:100%}
+  canvas{display:block;width:100%;height:100%;outline:none}
 </style>
 <script type="importmap">
 {
@@ -20,7 +20,14 @@
 </script>
 </head>
 <body>
-<canvas id="c"></canvas>
+<!-- tabindex, so the drawing surface can hold the keyboard focus at all. Every fly control
+     listens on `window`, and a window only receives key events while its own document has
+     focus: embedded in an iframe - which is how this page is read - the host document keeps
+     focus after load and not one key reaches the camera until something inside the frame is
+     focused. A canvas with no tabindex is not focusable, so nothing here could take it. -1
+     rather than 0 because the canvas must not enter the tab order in front of the panel's
+     sliders; it is focused programmatically on the first pointerdown instead. -->
+<canvas id="c" tabindex="-1"></canvas>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -1851,6 +1858,41 @@ const RIM_PTS = [];
        mouth carries seven to nine stations and its jambs stand up as jambs. */
     let cave = 1e9;
     for (const c of CAVE_AT) cave = Math.min(cave, Math.hypot(cx - c[0], cz - c[1]));
+    /* ---- round 20: a third refinement was built here, measured, and REMOVED -------------
+       The standing verdict is "a regular repeating sawtooth at the wall/sand junction", and
+       the standing diagnosis was that it is this station spacing at the crescent's corners.
+       That diagnosis is now falsified by a controlled experiment rather than argued with.
+
+       A term `* (1 - 0.42 * cres)`, gated on `shoreY` above 0.05 - which is exactly "the
+       foot of the rock stands on dry sand" - was added here and the crescent went from 83
+       station pairs at 3.77 m mean spacing to 119 at 2.63 m: 43 % more stations, 30 % off
+       the mean spacing, for **2,088 triangles** - 18,038 -> 20,126 on the cliff, which is
+       +11.6 % of the cliff and +0.44 % of the frame's 469,409. Measured
+       either side, at 1440 px, on `back-wall`, `cove-basin` and `shore-band`:
+
+       - the rock/sand id boundary is **identical to four decimal places** on all three. That
+         edge is the apron's toe, and the toe is where the BEACH mesh's surface passes the
+         cliff's - the cliff's skirt rows are tucked inland and buried under it by
+         construction - so no station count on this loft can move it.
+       - the apron/wall class boundary, which IS this loft's own edge, moved by under 1 %:
+         trend-free curvature RMS 8.86 -> 8.96 px on `back-wall`, 6.68 -> 7.80 on
+         `cove-basin`, 8.55 -> 8.60 on `shore-band`.
+
+       The reason is in `__navLoft`: the chord error this spacing commits is **3.4 cm RMS and
+       9.1 cm at worst**, and at `back-wall`'s 5 px per metre that is 0.17 px. No tessellation
+       artefact at this junction can be larger than its own chord error, so there was nothing
+       here for triangles to buy.
+
+       What the periodogram actually finds at that edge is a single regular wave of period
+       269-273 px on `back-wall` and 271 on `cove-basin` - about 55 to 67 m of world - at
+       21.5 px of amplitude and 3.1 times the median. That is `talusAt`'s own
+       `0.66 + 0.34 * sm(x * 0.055 + 1.7)` term, whose two sinusoids have periods of 114 m
+       and 66.7 m: a deliberate undulation in the apron's top edge, regular and repeating
+       because it is two sines. If the verdict is to be answered, it is answered there, in
+       one line of `talusAt`, and not with triangles - and it is a change to the apron's
+       shape that moves its tone and base-zone measurements, so it is a decision rather than
+       a polish item. Recorded here so the third builder does not spend the round the first
+       two did. */
     const fine = (1 - 0.62 * Math.exp(-Math.pow(corner / 62, 2)))
                * (1 - 0.52 * Math.exp(-Math.pow(cave / 30, 2)));
     const step = Math.max(5.5 * fine, 0.055 * mid * fine);
@@ -2473,8 +2515,18 @@ const RIM_PTS = [];
      the flag pointing at whichever program compiled last. */
   const RKLOD = { value: 1.0 };
   m.userData.rockLodUniform = RKLOD;
+  /* Measurement gate on the angular talus at the crescent's corners, shared by reference for
+     the reason RKLOD is. Round 13 built those facets and then could not verify them: every
+     sample box it could place straddled the sand, 61 % rock at best, so "is the talus visible"
+     never became a number and a blind critic read it as absent. At 1.0 this is an exact no-op
+     - `1.0 * x` is `x` in IEEE, so the regression either side of this round is unchanged - and
+     at 0.0 the facets are gone. `__navTalus` renders one framing at both values and reports
+     what the feature is worth in displayed levels, which is a measurement a box cannot dodge. */
+  const TALVIS = { value: 1.0 };
+  m.userData.talusVisUniform = TALVIS;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uRockLod = RKLOD;
+    sh.uniforms.uTalVis = TALVIS;
     sh.uniforms.uCliffGain = { value: CLIFF_GAIN };
     sh.uniforms.uCliffBounce = { value: CLIFF_BOUNCE };
     // linear albedo of a closed maquis tuft, the same vector the apron's substrate is graded
@@ -2495,7 +2547,7 @@ const RIM_PTS = [];
         '#include <begin_vertex>\nvSun = aSun;\nvVeg = aVeg;\nvU = aU;\nvRec = aRec;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>',
-        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nvec3 gRkN;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
+        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nuniform float uTalVis;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nvec3 gRkN;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
       /* The stipple, applied to the albedo after `<color_fragment>` has put the vertex colour
          into diffuseColor, so what it mixes between is the GRAVEL substrate the vertex colour
          carries and the maquis a tuft is made of. 2.4 m cells, which is the tuft spacing the
@@ -2652,7 +2704,7 @@ const RIM_PTS = [];
            stands against, which is the tone relationship CONVENTIONS pins for collapsed
            material. */
         '  float dc = min(length(vWPos.xz - vec2(-108.0, 132.0)), length(vWPos.xz - vec2(74.0, 143.0)));',
-        '  float tal = vRec.y * (1.0 - smoothstep(3.0, 17.0, vWPos.y))',
+        '  float tal = uTalVis * vRec.y * (1.0 - smoothstep(3.0, 17.0, vWPos.y))',
         '            * (1.0 - smoothstep(22.0, 60.0, dc)) * rkFade(2.4, fpw);',
         /* Rebuilt for the round-13 verdict's "no angular blocks at the corners". What was here
            was a 2.4 m grid whose tone varied over 0.87 to 1.03 and whose facets tilted 0.42, and
@@ -2912,7 +2964,9 @@ const seaFloorMat = new THREE.ShaderMaterial({
     uSkyIrr: { value: SKY_IRR }, uHaze: { value: new THREE.Color().copy(HAZE) },
     // the same water the surface shader carries; a second copy of these numbers that
     // disagreed with it would print a seam where the water mesh discards against the bed
-    uFogD: { value: 0.00019 }, uExt: { value: new THREE.Vector3(0.455, 0.118, 0.0205) },
+    // green tracks the surface shader's own 0.126 from round 20, for the reason stated
+    // above: this is the same water and a second copy that disagreed would print a seam
+    uFogD: { value: 0.00019 }, uExt: { value: new THREE.Vector3(0.455, 0.126, 0.0205) },
     uBounce: { value: BOUNCE }, uPixScale: { value: 0.001 },
     /* Limestone bounce on the dry beach, applied only where the sun is blocked.
        Shaded sand was rendering at sRGB (0.53, 0.60, 0.68) — blue-grey — because the
@@ -3446,9 +3500,40 @@ const waterMat = new THREE.ShaderMaterial({
        lands the deep basin inside that. Total scattering comes down again to 0.150, which is
        where it started, because it buys nothing that blue extinction does not buy better: the
        milk is smooth, so every point of it dilutes the bed's own texture. */
-    uExt:   { value: new THREE.Vector3(0.455, 0.118, 0.0205) },  // extinction, 1/m
+    /* Fifth pass, round 20, and it repairs the one thing round 12 declared open: at
+       (0.455, 0.118, 0.0205) with backscatter (0.0250, 0.0300, 0.0190) the deep basin came
+       out blue-violet. Measured on `__navWaterHue`, which round 20 built because the numbers
+       above were computed by hand once and no later round could tell whether they had moved:
+       `overhead`'s water reached hue p90 225.0 and its deep bin 225.6, `mouth`'s and
+       `deep-basin`'s 220.0, against 214.4 for the bluest water in any reference photograph
+       including the graded ones. The palette's own shallow foreground, sRGB (106, 189, 231),
+       is hue 200.2.
+
+       Which knob, and why not the obvious one. In a semi-infinite column the water's own
+       colour is b_b / (a + b_b) per channel, so the deep hue is fixed by three ratios and
+       nothing else: (0.052, 0.203, 0.481) gives 240 - 60 (G-R)/(B-R) = 218.9, which is the
+       outer-sea figure round 12 reported, to a tenth. Only two of those can move it - green
+       up or blue down - and they can move it through either extinction or backscatter.
+       Extinction is the wrong one: the SHELF's colour is bed light through exp(-2 a d), so
+       raising blue extinction to 0.045 does bring the deep bin to 210.9 and takes the shelf
+       down with it, hue 195.9 -> 192.5 and value 76.0 -> 73.7. That is round 12's ladder
+       being spent to buy the tail. Backscatter is almost invisible to the shelf, because
+       over 4.5 m the volume term is 13 % of its own asymptote: at blue 0.0190 -> 0.0115 the
+       shelf moved 0.2 of a hue degree and 0.1 of value.
+
+       So: blue backscatter down to 0.0115, green backscatter up to 0.0500, and green
+       extinction up 0.118 -> 0.126 purely to put the shelf back where it was - green
+       extinction moves the shelf about 1.5 times as hard as it moves the deep limit, so
+       eight thousandths of it is a shelf-only correction. Measured either side, at t = 0,
+       over four framings: the largest water hue p90 anywhere falls 225.0 -> 214.0, the outer
+       sea (the deep bin on `mouth`) 215.6 -> 204.9, and the ladder holds - shelf hue 195.9
+       -> 194.9 on `overhead` and 199.3 -> 198.5 on `mouth`, shelf value 76.0 -> 75.9 and
+       80.3 -> 79.9, shelf saturation 51.9 -> 52.4. The deep water gets brighter rather than
+       darker, 64.0 -> 72.3 of luminance on `cove-basin`, which is the same direction round 12
+       was pushing when it set a floor of 62 and reached 60.2. */
+    uExt:   { value: new THREE.Vector3(0.455, 0.126, 0.0205) },  // extinction, 1/m
     uScat:  { value: new THREE.Vector3(0.150, 0.158, 0.166) },  // total scattering, 1/m
-    uBack:  { value: new THREE.Vector3(0.0250, 0.0300, 0.0190) },
+    uBack:  { value: new THREE.Vector3(0.0250, 0.0500, 0.0115) },
     uRefl: { value: reflTarget.texture }, uTexMat: { value: new THREE.Matrix4() },
     uHaze: { value: new THREE.Vector3(HAZE.r, HAZE.g, HAZE.b) },
     // SkyLight's gradient, mirrored here so a rough or thin-film fragment can fall
@@ -5512,6 +5597,43 @@ function wreckClearance(x, y, z, cap){
      bed it actually reaches rather than at a flat-bed run. Achieved scope over the
      anchor's own depth is 3.74:1 inshore and **1.94:1** off the drop-off. See the rode
      block below. */
+/* Round 20 moves the large boat ALONG the shore, and the move carries a heading change that
+   the bathymetry forces rather than a preference.
+
+   The defect round 17 reported and did not correct: at (4.43, 25.08) the shelf edge crossed
+   under her, the bed fell 5.72 -> 11.34 m over her forward 9 m, the anchor landed in 22.78 m
+   and the achieved scope was 1.99:1 against the 4:1 the rode pays out. The instruction was
+   to keep her the commanded 15 m further off the beach - cross-shore 93.6 m against the
+   round-11 berth's 78.63 - and move her laterally to where the shelf holds.
+
+   **A purely lateral move cannot do it, and that is measured, not argued.** The rode leads
+   from the stemhead over the bow, which is seaward, because she lies head to a wind from
+   294; a scope of 4 on 5.5 to 6 m of water is 22 to 24 m of chain and about 22 m of
+   horizontal run; and the 6 m contour never stands more than about 10 m outside cross-shore
+   93.6 anywhere in the cove - its furthest reach is cross-shore 103 at x = 42 to 46. Swept
+   over every x from -40 to 84 and every cross-shore from 93.6 to 99.6, with the chain
+   inside 20 degrees of the bow, the best achievable scope is **2.46:1** with the anchor in
+   9.39 m, and 4:1 with the anchor on the shelf first becomes reachable at **55 degrees off
+   the bow**. The full curve, best scope against the angle the chain leads at: 0 deg 3.11,
+   20 deg 3.28, 40 deg 3.40 - all three off the drop-off in 21 to 25 m of water - then 45 deg
+   3.50, 50 deg 3.84, 55 deg 4.05 on the shelf.
+
+   So she is turned to lie to that chain instead of being given a chain she is not lying to.
+   `yawOffDeg` 6 -> 52 puts her bow on the bearing the shelf runs, `rodeSideDeg` stays at its
+   7 degrees, and the solve then lands on its own: berth (63.00, 28.10), cross-shore **93.60
+   m**, sounder depth under the stemhead **6.00 m**, chain **24.01 m**, run 22.19 m, anchor
+   depth **6.02 m**, achieved scope **3.99:1**. The bed under her whole waterline reads 6.00
+   / 5.77 / 5.71 / 5.44 / 5.42 m from stem to transom - level, not a drop-off face - so the
+   under-keel is 2.12 m at its worst against a 3.30 m draft. Sun visibility is 1.000 at the
+   berth, at the stern and at the anchor, which is the clause round 11's first pair of berths
+   failed on.
+
+   **What the turn costs, stated rather than hidden.** She now lies about 52 degrees off the
+   wind the panel declares and about 46 degrees off her sister, where before both boats and
+   every fleet hull lay parallel on the same `condYawRad`. A boat at anchor lies to the
+   resultant of wind, swell and current and 40-60 degrees of disagreement is ordinary in a
+   light-air anchorage, but it is a change of story and it is one constant to revert: at
+   `yawOffDeg` 6 with this berth she is back to a chain over the drop-off. */
 const YACHTS = [
   { key: 'small', loa: 12.20, beam: 3.60, draft: 2.30, mastAboveDeck: 17.50,
     fbAft: 0.90, fbStem: 1.30, spreaders: 3, wheels: 1, bimini: false,
@@ -5521,7 +5643,7 @@ const YACHTS = [
     rodeSideDeg: -9.0 },
   { key: 'large', loa: 18.30, beam: 4.90, draft: 3.30, mastAboveDeck: 25.50,
     fbAft: 1.10, fbStem: 1.62, spreaders: 4, wheels: 2, bimini: true,
-    x: 4.43, z: 25.08, yawOffDeg: 6.0,
+    x: 63.00, z: 28.10, yawOffDeg: 52.0,
     yawAmpDeg: 7.0, yawPerS: 26.0, yawPh: 0.0,
     rollAmpDeg: 2.2, rollPerS: 4.6, rollPh: 2.1,
     rodeSideDeg: 7.0 }
@@ -8850,6 +8972,50 @@ const FRAMINGS = {
       return o;
     }
   },
+  /* ---- the crescent's northern corner, where collapsed blocks reach the water --------
+     Registered in round 20 for one reason: the angular talus was built in round 13 and never
+     verified visible. Round 13 tried to score it with a sample box, and could not - the two
+     corners project inside six framings and every box it could draw straddled the sand at
+     61 % rock at best - so a blind critic read "no angular blocks at the corners" and the
+     verdict stood twice.
+
+     A box is the wrong instrument and so is a wide framing. The facets live below 17 m, on
+     rock whose foot stands in water, within about 45 m of (74, 143); the northern corner is
+     chosen over the southern because the southern third of the cove is in the wall's own
+     shadow at az 265 and a feature measured in the dark is measured at zero contrast. The
+     camera therefore stands off the northern wall's base over the shelf and looks along it,
+     and the clause that matters is `beach: [0, 0.02]`: this framing is registered only if the
+     sand is out of it, which is the exact condition round 13 could not meet. What the facets
+     are worth is then not a clause but a measurement - `__navTalus` renders this camera with
+     the gate at 1 and at 0 and reports the difference in displayed levels. */
+  'talus-corner': {
+    clear: 3,
+    note: 'close-up: 3 m clearance, not 8. The northern corner of the crescent, where the ' +
+          'foot of the rock leaves the sand and enters the water and the collapsed blocks ' +
+          'stand. Registered on rock with the sand excluded, which is what makes a clean ' +
+          'sample possible at all; the talus itself is measured by __navTalus, not by a clause.',
+    need: { rock: [0.55, 0.98], water: [0.02, 1], beach: [0, 0.02], bed: [0, 0.05] },
+    prefer: s => s.rock,
+    cands(){
+      const o = [];
+      /* Standing off the base line between (88, 122) and (108, 82) on its seaward side,
+         which is bearing (-0.894, -0.447) from it, at 26 to 46 m. `along` is capped at 0.30
+         and that cap is the whole point of the candidate set: the facets fade out over
+         dc = 22 to 60 m from (74, 143), so an aim point at along = 0.65 stands 54 m from the
+         corner and carries 6 % of the feature. The first candidate set ran to 0.65, the
+         search took it - it is the end of the wall with the most rock in it - and registered
+         a framing of bare wall. Aim points at along <= 0.30 sit 25 to 34 m out and carry 76
+         to 98 % of it. */
+      for (const along of [0.0, 0.15, 0.30])
+        for (const off of [26, 34, 46])
+          for (const py of [4, 7, 11])
+            for (const fov of [32, 40, 50]){
+              const bx = 88 + 20 * along, bz = 122 - 40 * along;
+              o.push({ p: [bx - 0.894 * off, py, bz - 0.447 * off], t: [bx, 7, bz], fov });
+            }
+      return o;
+    }
+  },
 
   /* ---- the wreck's own two framings ----------------------------------------
      Both carry name-promise clauses counted on the wreck's own id, so "the hull is
@@ -8961,12 +9127,34 @@ const FRAMINGS = {
          answer with a cropped mast. The band below is 30 to 58 m out at 34 to 50 degrees,
          and the elevation runs to 15 m so the flush deck reads instead of vanishing
          edge-on: at 2.4 m the teak came back at 0.0019 of the frame. */
-      for (const pz of [30, 40, 50, 58])
-        for (const px of [-40, -34, -28, -22])
+      /* Round 20: the same band, but referred to the BOAT instead of to a literal. The
+         berth is a constant in YACHTS and this set used to be four literal x values and one
+         literal aim point standing off it; round 20 moved her 58 m along the shore and
+         turned her 46 degrees, every candidate stayed where it was, and the framing failed
+         to register - span 0.188 against a 0.26 floor, hull 0.0034 against 0.008. A camera
+         chosen before an object existed is not re-chosen by that object, which is the rule
+         `yachtsInIdPass` records; a camera whose whole purpose is to portray one object has
+         to follow it, which is a different thing. So the standoff, the bearing off the beam
+         and the aim point are all derived from `YACHTS[1]` here, and the lit side is
+         SOLVED rather than named: of the two beam normals, the one whose dot with the sun's
+         own horizontal bearing is positive. At az 265 with her old heading that was the
+         starboard side and the note above says so; at heading 142 it still is, and it would
+         stay right if either the heading or the sun moved again. */
+      const S = YACHTS[1];
+      const h = Math.PI / 2 + THREE.MathUtils.degToRad(S.yawOffDeg);
+      const bx = Math.cos(h), bz = -Math.sin(h);                        // bow direction, world xz
+      const mx = S.x - bx * S.loa * 0.5, mz = S.z - bz * S.loa * 0.5;   // midships
+      let nx = bz, nz = -bx;                                            // one of the two beams
+      if (nx * SUN_DIR.x + nz * SUN_DIR.z < 0){ nx = -nx; nz = -nz; }   // take the lit one
+      for (const d of [30, 40, 50, 58])
+        for (const aDeg of [-35, -15, 5, 25])        // degrees off the beam, positive toward the bow
           for (const py of [3.5, 7.0, 11.0, 15.0])
             for (const fov of [34, 42, 50])
-              for (const ty of [11, 15])
-                o.push({ p: [px, py, pz], t: [7, ty, 49], fov });
+              for (const ty of [11, 15]){
+                const a = THREE.MathUtils.degToRad(aDeg), c = Math.cos(a), s = Math.sin(a);
+                const dx = nx * c + bx * s, dz = nz * c + bz * s;
+                o.push({ p: [mx + dx * d, py, mz + dz * d], t: [mx, ty, mz], fov });
+              }
       return o;
     }
   },
@@ -9329,6 +9517,13 @@ const FLY_KEYS = {
   KeyA: 'left', ArrowLeft: 'left',  KeyD: 'right', ArrowRight: 'right',
   KeyE: 'up',   Space: 'up',        KeyQ: 'down',  KeyC: 'down'
 };
+/* One line, written from the table above rather than beside it, and it is the whole of the
+   discoverability repair on the screen. It goes into the Conditions panel that already
+   exists - the brief forbids a title screen and an overlay, and a second floating box would
+   be both - as a caption under the panel's own controls, so the world still has one control
+   surface. It is not a row: `condRows.length` and `actRows.length` are read by
+   `__navRegress` as `cond.panelRows` and `act.panelRows` and both keep the values they had. */
+const FLY_LEGEND = 'WASD/arrows · E/Space up · Q/C down · Shift fast · drag look · Esc reset';
 let flying = false, flyYaw = 0, flyPitch = 0, flyShift = false, flyDragId = -1;
 let flyLastX = 0, flyLastY = 0;
 const flyCodes = new Set();
@@ -9526,6 +9721,27 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => { flyShift = e.shiftKey; flyCodes.delete(e.code); });
 window.addEventListener('blur', () => { flyCodes.clear(); flyShift = false; });
+/* ---- the focus grab, and it is what makes the fly camera reachable at all ----------
+   Every listener above is on `window`, and a window receives key events only while its own
+   document has focus. Read as a page that is the whole tab, that is true from load. Read
+   embedded in an iframe - which is how this page is published - it is false: the host
+   document holds focus, the first WASD goes to the host, and the camera is inert until the
+   reader happens to click. Nothing on the page called `focus()` and the canvas had no
+   tabindex, so nothing could have taken focus even deliberately.
+
+   So the first pointerdown anywhere on the drawing surface takes it, in the CAPTURE phase
+   so it runs whether or not the camera is already flying and before the drag handler below.
+   `preventDefault` is deliberately not called: the pointer still belongs to OrbitControls
+   until a key hands the camera over, which is the rule the brief's orbit camera depends on.
+   The panel stops its own pointer events, so a click on a slider still leaves focus with
+   the slider and an arrow key there still steps the slider rather than flying the camera. */
+let focusGrabs = 0;
+renderer.domElement.addEventListener('pointerdown', () => {
+  focusGrabs++;
+  try { window.focus(); } catch (_) {}
+  if (document.activeElement !== renderer.domElement) renderer.domElement.focus({ preventScroll: true });
+}, true);
+
 /* The pointer stays with OrbitControls until a key hands the camera over, so the orbit
    camera the brief asks for is unchanged; once flying, a drag is mouse-look. */
 renderer.domElement.addEventListener('pointerdown', e => {
@@ -9567,7 +9783,16 @@ window.__navFly = () => ({
   rockCertifiedM: +_fSampleD.toFixed(3),
   log: { ...flyLog, msPerCliffProbe: flyLog.cliffProbes
     ? +(flyLog.cliffMs / flyLog.cliffProbes).toFixed(4) : null },
-  settings: { ...FLY }, keymap: FLY_KEYS
+  settings: { ...FLY }, keymap: FLY_KEYS,
+  /* Discoverability, as state rather than as a claim. `canvasTabIndex` and `focusGrabs`
+     say the page CAN take the keyboard and how many times it has; `documentHasFocus` and
+     `activeIsCanvas` say whether it holds it now. Inside an iframe all four were, in order,
+     null, absent, false and false, which is the whole of the "the fly camera is
+     undiscoverable in an embedded page" report. `legend` is the line the panel carries. */
+  focus: { canvasTabIndex: renderer.domElement.tabIndex, focusGrabs,
+           documentHasFocus: document.hasFocus(),
+           activeIsCanvas: document.activeElement === renderer.domElement,
+           legend: FLY_LEGEND, legendInPanel: !!(condPanel && condPanel.textContent.indexOf('WASD') >= 0) }
 });
 window.__navFlyDrive = function (codes, seconds, dtStep){
   const DT = dtStep || 1 / 60, N = Math.max(1, Math.round((seconds === undefined ? 1 : seconds) / DT));
@@ -11698,6 +11923,304 @@ window.__navMeasure = function (){
 };
 
 /* =====================================================================
+   Round 20 — three measurements that did not exist
+   =====================================================================
+   Each of the three answers a defect a critic named and no handle could score. They are
+   read-only: none of them changes a uniform it does not put back, and `__navRegress` does
+   not call any of them, so adding them moves no number in the regression. */
+
+/* ---- 1. the wall/sand junction, as a signal -------------------------------------
+   "A regular repeating sawtooth at the wall/sand junction" was left twice because it is
+   geometry and a verdict, not a number. It becomes a number here: the junction is the row
+   in each column where a ROCK or RIM pixel sits directly on a BEACH pixel, which is a
+   one-dimensional signal y(column). A smooth junction is a smooth curve; a sawtooth is a
+   PERIODIC residual about that curve, and its period is the loft's station spacing seen in
+   screen space.
+
+   So: take the longest contiguous run of columns that carry the junction, detrend with a
+   centred moving average - which removes the curve and keeps anything shorter than the
+   window - and report the residual's RMS in pixels together with a periodogram over
+   periods 4 to SPAN/3 px. `peakPeriodPx` and `peakOverMedian` are the two numbers that say
+   "regular": white edge noise gives a flat spectrum and peakOverMedian near 2, a sawtooth
+   gives a spike. Nothing here is judged.
+
+   The periodogram stops at SPAN/3 and the default SPAN is 201, and both numbers are the
+   repair of a first reading that was an artefact of the instrument. A centred moving average
+   is a high-pass whose gain rises from 0 to about 1 across periods 0 to SPAN; scanning
+   periods out to 96 with SPAN at 61 put the search inside the filter's own roll-off, and
+   every framing dutifully reported its peak at 55 to 70 px - i.e. at SPAN - with
+   peakOverMedian 1.85 to 4.05. That is the detrender's shoulder, not the wall's. Below
+   SPAN/3 the gain is flat to within 6 %, so a peak there is the signal's. */
+window.__navJunction = function (name, width, span, edge){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = width || 1440, SPAN = span || 201, EDGE = edge || 'sand';
+  return withIdWidth(W, () => {
+    /* Two edges live between the wall and the sand and only one of them is the loft's.
+
+       `sand` is the rock/beach id boundary, which is the apron's toe standing on the sand.
+       Measured either side of round 20's station refinement it is IDENTICAL to four decimal
+       places on four framings, and that is a finding rather than a null result: the toe is
+       where the BEACH mesh's own surface passes the cliff's, the cliff's skirt rows are
+       tucked inland and buried under it by construction, so the silhouette there belongs to
+       the beach grid and no station count on the loft can move it.
+
+       `apron` is the class-1 / class-2 boundary - the apron's top edge against the wall
+       proper - and that one IS the loft's. It is the row `wy = max(24, talH + 7)`, evaluated
+       per station and interpolated between them, which is the edge every comment in this
+       file that says "staircase" is about. Both are reported so the two can never be
+       confused again. */
+    const cls = EDGE === 'apron';
+    idPass(pr.p, pr.t, pr.fov, cls ? 'class' : undefined);
+    const H = idH, y = new Int32Array(W).fill(-1);
+    /* readRenderTargetPixels is bottom-up, so row 0 is the bottom of the frame and the sand
+       is BELOW the rock in world terms and therefore at a LOWER row index. The junction is
+       the lowest rock pixel with sand immediately under it - or, for the apron edge, the
+       lowest wall pixel with apron immediately under it. */
+    const clsAt = i => Math.round(idBuf[i * 4] / 255 * 8);
+    for (let x = 0; x < W; x++)
+      for (let r = 1; r < H; r++){
+        const i = r * W + x, j = (r - 1) * W + x;
+        if (cls){ if (clsAt(i) === 2 && clsAt(j) === 1){ y[x] = r; break; } }
+        else {
+          const v = idBuf[i * 4], d = idBuf[j * 4];
+          if ((v === ID.ROCK || v === ID.RIM) && d === ID.BEACH){ y[x] = r; break; }
+        }
+      }
+    // longest contiguous run of columns that carry a junction
+    let bs = 0, bl = 0, s = -1;
+    for (let x = 0; x <= W; x++){
+      if (x < W && y[x] >= 0){ if (s < 0) s = x; }
+      else if (s >= 0){ if (x - s > bl){ bl = x - s; bs = s; } s = -1; }
+    }
+    if (bl < SPAN + 8)
+      return { framing: name, widthPx: W, junctionCols: bl, run: null,
+               note: 'no contiguous junction long enough to detrend' };
+    const seg = Array.from(y.slice(bs, bs + bl));
+    const half = (SPAN - 1) >> 1, res = [];
+    for (let i = half; i < seg.length - half; i++){
+      let a = 0; for (let k = -half; k <= half; k++) a += seg[i + k];
+      res.push(seg[i] - a / SPAN);
+    }
+    let rms = 0, amax = 0;
+    for (const v of res){ rms += v * v; if (Math.abs(v) > amax) amax = Math.abs(v); }
+    rms = Math.sqrt(rms / res.length);
+    /* The spectrum is taken on the SECOND DIFFERENCE of the junction, not on the
+       moving-average residual, and that removes the instrument from the answer. A second
+       difference annihilates any straight line exactly and leaves a smooth arc a small
+       constant, so the trend the detrender could only partly remove is gone by construction;
+       what it leaves is the kinks, which is what a sawtooth is made of. Amplitudes are
+       divided back by the transfer function of the difference, 4 sin^2(pi/P), so
+       `peakAmpPx` is still the amplitude of the underlying wave in pixels and can be
+       compared straight across a change. */
+    const d2 = [];
+    for (let i = 1; i < seg.length - 1; i++) d2.push(seg[i + 1] - 2 * seg[i] + seg[i - 1]);
+    const N = d2.length;
+    let crms = 0;
+    for (const v of d2) crms += v * v;
+    crms = Math.sqrt(crms / N);
+    const spec = [];
+    for (let P = 4; P <= Math.min(320, N >> 2); P++){
+      let a = 0, b = 0;
+      for (let i = 0; i < N; i++){ const t = 2 * Math.PI * i / P; a += d2[i] * Math.cos(t); b += d2[i] * Math.sin(t); }
+      const g = 4 * Math.pow(Math.sin(Math.PI / P), 2);
+      spec.push({ P, amp: 2 * Math.hypot(a, b) / N / g });
+    }
+    const sorted = spec.map(e => e.amp).sort((p, q) => p - q);
+    const med = sorted[sorted.length >> 1] || 1e-9;
+    let pk = spec[0];
+    for (const e of spec) if (e.amp > pk.amp) pk = e;
+    renderer.info.reset();
+    return { framing: name, edge: EDGE, widthPx: W, heightPx: H, detrendSpanPx: SPAN,
+             junctionCols: bl, samples: N,
+             residualRmsPx: +rms.toFixed(3), residualMaxPx: +amax.toFixed(2),
+             curvatureRmsPx: +crms.toFixed(4),
+             peakPeriodPx: pk.P, peakAmpPx: +pk.amp.toFixed(4),
+             medianAmpPx: +med.toFixed(5), peakOverMedian: +(pk.amp / med).toFixed(2),
+             top5: spec.slice().sort((p, q) => q.amp - p.amp).slice(0, 5)
+                       .map(e => e.P + ':' + e.amp.toFixed(4)),
+             signal: seg.filter((v, i) => i % 4 === 0) };
+  });
+};
+
+/* ---- 1b. the same defect on the geometry side, where the cause is -----------------
+   `__navJunction` reads what a camera sees; this reads what the loft is. The wall/sand
+   junction is a ruled surface between two stations, and every field the section is built
+   from - the apron's run, the shore height, the wall's own foot line - is evaluated at the
+   stations and interpolated linearly between them. Wherever a field is curved, the chord
+   cuts the curve, and the error is largest at the midpoint of each pair: that midpoint
+   error IS the sawtooth's amplitude, and its period IS the station spacing. Both are in
+   metres and neither depends on a camera.
+
+   `dev` is therefore `f(mid) - (f(a)+f(b))/2` for each consecutive pair of stations, and
+   the two fields that carry the junction are `apronTopM` (the apron's own height at 25
+   degrees, which is the silhouette the green band draws against the wall) and `footY` (the
+   height of the ground the wall stands on). The corners are reported apart from the middle
+   because the corners are where the fields turn: CONVENTIONS puts the foot line's departure
+   from the waterline there, the base zone crosses from the wet profile to the dry one there,
+   and the apron opens from nothing to its full run there. */
+window.__navLoft = function (){
+  const inCres = r => r.sx > CRES_X0 - 34 && r.sx < CRES_X1 + 34 && r.sz > 90;
+  const talH = (x, z) => talusAt(x, z) / TAL_COT;
+  const pairs = [];
+  for (let i = 1; i < RIM_PTS.length; i++){
+    const a = RIM_PTS[i - 1], b = RIM_PTS[i];
+    if (!inCres(a) || !inCres(b)) continue;
+    const mx = 0.5 * (a.sx + b.sx), mz = 0.5 * (a.sz + b.sz);
+    const sp = Math.hypot(b.sx - a.sx, b.sz - a.sz);
+    if (sp < 0.05) continue;
+    const corner = Math.min(Math.hypot(mx + 108, mz - 138), Math.hypot(mx - 80, mz - 131));
+    pairs.push({
+      atX: +mx.toFixed(1), atZ: +mz.toFixed(1), spacingM: +sp.toFixed(2),
+      cornerDistM: +corner.toFixed(1),
+      apronStepM: +(talH(b.sx, b.sz) - talH(a.sx, a.sz)).toFixed(3),
+      apronDevM: +(talH(mx, mz) - 0.5 * (talH(a.sx, a.sz) + talH(b.sx, b.sz))).toFixed(4),
+      footStepM: +(shoreY(b.sx, b.sz) - shoreY(a.sx, a.sz)).toFixed(3),
+      footDevM: +(shoreY(mx, mz) - 0.5 * (shoreY(a.sx, a.sz) + shoreY(b.sx, b.sz))).toFixed(4)
+    });
+  }
+  const agg = (rows, k) => {
+    if (!rows.length) return null;
+    let s = 0, m = 0;
+    for (const r of rows){ s += r[k] * r[k]; if (Math.abs(r[k]) > Math.abs(m)) m = r[k]; }
+    return { rms: +Math.sqrt(s / rows.length).toFixed(4), max: +m.toFixed(3) };
+  };
+  const sum = rows => rows.length ? {
+    stations: rows.length,
+    spacingMeanM: +(rows.reduce((p, r) => p + r.spacingM, 0) / rows.length).toFixed(2),
+    spacingMaxM: +Math.max(...rows.map(r => r.spacingM)).toFixed(2),
+    apronStep: agg(rows, 'apronStepM'), apronDev: agg(rows, 'apronDevM'),
+    footStep: agg(rows, 'footStepM'), footDev: agg(rows, 'footDevM')
+  } : null;
+  return { all: sum(pairs), corners: sum(pairs.filter(r => r.cornerDistM <= 45)),
+           middle: sum(pairs.filter(r => r.cornerDistM > 45)),
+           note: 'dev = f(midpoint) - mean(f at the two stations); this is the chord error '
+               + 'the loft draws, in metres, and its period is the station spacing' };
+};
+
+/* ---- 2. the water's hue, value and saturation, binned on the water's own depth ----
+   Round 12 solved the depth ladder as a SATURATION ladder at constant value and declared one
+   thing open: blue extinction at 0.0205 took `overhead`'s p90 hue to 224.8 and the outer sea
+   to 218.9, past the 214.4 of any reference photograph. There was no handle for it - the
+   numbers were computed by hand once - so no later round could tell whether it had moved.
+
+   HSV off the displayed sRGB byte, never off radiance, for the reason round 12 recorded:
+   ACES maps into AP1 before the curve, so a masked mean of a radiance is not a colour anyone
+   sees. Gated on the water's own id and binned on the water's own bed depth, never on a
+   screen row. Achromatic pixels are dropped from the hue statistics only - foam and glare
+   have no meaningful hue and would drag a median - and `huePx` reports how many survived. */
+window.__navWaterHue = function (name, tSec){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec;
+                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); }
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);                    const ids = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 2;
+    idPass(pr.p, pr.t, pr.fov, 'foam');            const dep = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 0;
+    const px = canvasRead(pr, W, H);
+    const bins = { all: [], shelf: [], deep: [] };
+    const acc = { all: null, shelf: null, deep: null };
+    for (const k in acc) acc[k] = { n: 0, v: 0, s: 0, lum: 0 };
+    for (let i = 0; i < W * H; i++){
+      if (ids[i * 4] !== ID.WATER) continue;
+      const R = px[i * 4] / 255, G = px[i * 4 + 1] / 255, B = px[i * 4 + 2] / 255;
+      const mx = Math.max(R, G, B), mn = Math.min(R, G, B), d = mx - mn;
+      let h = 0;
+      if (d > 1e-6){
+        if (mx === R) h = 60 * (((G - B) / d) % 6);
+        else if (mx === G) h = 60 * ((B - R) / d + 2);
+        else h = 60 * ((R - G) / d + 4);
+        if (h < 0) h += 360;
+      }
+      const sat = mx > 0 ? d / mx : 0;
+      const lum = 255 * (0.2126 * R + 0.7152 * G + 0.0722 * B);
+      const bedM = dep[i * 4] / 255 * 80;
+      const keys = ['all'];
+      if (bedM <= 8) keys.push('shelf'); else if (bedM >= 15) keys.push('deep');
+      for (const k of keys){
+        const a = acc[k]; a.n++; a.v += mx * 100; a.s += sat * 100; a.lum += lum;
+        if (sat >= 0.10) bins[k].push(h);
+      }
+    }
+    const q = (arr, f) => arr.length ? +arr[Math.min(arr.length - 1, Math.floor(f * arr.length))].toFixed(1) : null;
+    const rep = {};
+    for (const k in acc){
+      const a = acc[k], b = bins[k].sort((p, r) => p - r);
+      rep[k] = { px: a.n, huePx: b.length,
+                 hueP10: q(b, 0.10), hueMedian: q(b, 0.50), hueP90: q(b, 0.90),
+                 hueMean: b.length ? +(b.reduce((p, r) => p + r, 0) / b.length).toFixed(1) : null,
+                 valueMean: a.n ? +(a.v / a.n).toFixed(1) : null,
+                 satMean: a.n ? +(a.s / a.n).toFixed(1) : null,
+                 lumMean: a.n ? +(a.lum / a.n).toFixed(1) : null };
+    }
+    return { framing: name, canvasPx: [W, H], time: +waterMat.uniforms.uTime.value.toFixed(2),
+             bins: 'shelf = bed <= 8 m, deep = bed >= 15 m', regions: rep };
+  });
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT);
+  renderer.info.reset();
+  return out;
+};
+
+/* ---- 3. the angular talus at the crescent's corners, by A/B -----------------------
+   Round 13 could not place a clean sample box: the two corners project inside six framings
+   and every box it could draw straddled the sand, 61 % rock at best. A box is the wrong
+   instrument. The feature has a gate, so it is rendered twice - once with the facets and
+   once without - and what it is worth is the DIFFERENCE between two frames of the same
+   camera, on the rock pixels of that camera, in displayed 8-bit levels.
+
+   That is not box-dependent, it cannot include a sand pixel, and it answers the question a
+   critic asks ("are there angular blocks at the corners") with the two numbers that decide
+   it: how much of the rock the facets move, and by how much. `movedGe2` is the honest one -
+   a level of 1 is inside the frame's own noise - and the tone comparison reports whether
+   what they add is darker than the wall they stand against, which is what CONVENTIONS pins
+   for collapsed material. */
+window.__navTalus = function (name, width){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const U = cliffMesh.material.userData.talusVisUniform;
+  if (!U) return { error: 'no talus gate on the cliff material' };
+  return withIdWidth(width || 1440, () => {
+    idPass(pr.p, pr.t, pr.fov);            const ids = Uint8Array.from(idBuf);
+    idPass(pr.p, pr.t, pr.fov, 'real');    const on = Uint8Array.from(toneBuf);
+    U.value = 0.0;
+    idPass(pr.p, pr.t, pr.fov, 'real');    const off = Uint8Array.from(toneBuf);
+    U.value = 1.0;
+    const n = IDW * idH;
+    let rock = 0, moved = 0, m2 = 0, m4 = 0, sum = 0, mx = 0;
+    let lumOn = 0, lumOff = 0, lumRock = 0;
+    for (let i = 0; i < n; i++){
+      const v = ids[i * 4];
+      if (v !== ID.ROCK && v !== ID.RIM) continue;
+      rock++;
+      const lo = 0.2126 * on[i * 4] + 0.7152 * on[i * 4 + 1] + 0.0722 * on[i * 4 + 2];
+      lumRock += lo;
+      const d = Math.max(Math.abs(on[i * 4] - off[i * 4]),
+                         Math.abs(on[i * 4 + 1] - off[i * 4 + 1]),
+                         Math.abs(on[i * 4 + 2] - off[i * 4 + 2]));
+      if (d >= 1){
+        moved++; sum += d; if (d > mx) mx = d;
+        if (d >= 2) m2++; if (d >= 4) m4++;
+        lumOn += lo;
+        lumOff += 0.2126 * off[i * 4] + 0.7152 * off[i * 4 + 1] + 0.0722 * off[i * 4 + 2];
+      }
+    }
+    renderer.info.reset();
+    return { framing: name, widthPx: IDW, heightPx: idH, framePx: n,
+             rockPx: rock, rockFrac: +(rock / n).toFixed(4),
+             movedPx: moved, movedOfRock: +(moved / Math.max(rock, 1)).toFixed(4),
+             movedGe2: m2, movedGe2OfRock: +(m2 / Math.max(rock, 1)).toFixed(4),
+             movedGe4: m4, maxDeltaLevels: mx,
+             meanDeltaOnMoved: moved ? +(sum / moved).toFixed(2) : 0,
+             lumWithTalus: moved ? +(lumOn / moved).toFixed(1) : null,
+             lumWithout: moved ? +(lumOff / moved).toFixed(1) : null,
+             talusOverWall: moved && lumRock ? +((lumOn / moved) / (lumRock / rock)).toFixed(3) : null,
+             wallLumAllRock: rock ? +(lumRock / rock).toFixed(1) : null };
+  });
+};
+
+/* =====================================================================
    __navRegress — every metric this project holds, flat, in one synchronous call
    =====================================================================
    From round 18 this replaces the preserve list. A preserve list is a builder's
@@ -12300,6 +12823,8 @@ let condRefresh = () => {};
     background:rgba(236,244,250,.92);cursor:pointer}
   #cond input::-moz-range-thumb{width:10px;height:10px;border:0;border-radius:50%;
     background:rgba(236,244,250,.92);cursor:pointer}
+  #cond .leg{margin:7px 0 0;padding-top:6px;border-top:1px solid rgba(255,255,255,.10);
+    font-size:9.5px;line-height:1.45;letter-spacing:.01em;color:rgba(232,240,246,.44)}
   #cond .x{position:absolute;top:4px;right:6px;cursor:pointer;color:rgba(232,240,246,.38);
     font-size:12px;line-height:1}
   #cond .x:hover{color:rgba(232,240,246,.85)}
@@ -12481,6 +13006,15 @@ function applyActivity(){
   }
   actRefresh = () => { for (const row of actRows) row.vel.textContent = row.read(); };
   actRefresh();
+  /* The control legend, appended last: one caption line under the controls, not a row and
+     not an overlay. Round 16 built free flight on every axis and round 20 measured that no
+     key reaches it in an embedded page until the reader clicks - and that even after the
+     click nothing on screen says the keys exist. This is the smallest thing that fixes the
+     second half: seven bindings, 68 characters, inside the box the reader already has. */
+  const leg = document.createElement('div');
+  leg.className = 'leg';
+  leg.textContent = FLY_LEGEND;
+  p.appendChild(leg);
 })();
 
 /* ---- the handles. Everything a critic or a later round can check without opening
