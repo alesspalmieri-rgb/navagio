@@ -50,6 +50,31 @@ const SHAD = 256;          // sun-visibility + sky-visibility resolution
 const FAR_LAND_Z = -46;    // beyond the baked region: land inland of this z
 const REFLECT_LAYER = 2;   // objects that should appear in the water reflection
 window.__navReflectLayer = REFLECT_LAYER;
+/* Objects that live UNDER the surface and must be seen through it. Round 17 measured why
+   they need a layer of their own: the water is opaque over the shelf - `alpha =
+   smoothstep(0, 0.14, wd)` reaches 1.0 in 4.6 m - and the surface shader computes its own
+   submerged column instead of compositing what is behind it, so anything drawn below y = 0
+   in the main pass renders and is then painted over. Round 11 recorded the same thing and
+   left it to WaterSurface.
+
+   A layer plus one offscreen pass is the answer, and the reason it is the *right* answer
+   rather than a cheaper one is arithmetic. Two alternatives were considered and rejected:
+   - drop the water's `depthWrite` and draw submerged objects after it, blending. The
+     surface's own Fresnel reflection would then sit BEHIND the object it should cover, and
+     the error is F * (Lupwell - Lrefl) - a few percent from overhead and half the signal at
+     the 5-8 degrees the yacht framings stand at. It also re-sorts every transparent object
+     in the scene against a surface that no longer occludes anything.
+   - give the water a scene depth texture and composite the whole opaque frame. That is a
+     second full-scene pass, tens of draw calls, for an effect that covers a few percent of
+     the pixels.
+   This pass draws only what is submerged - three fish species and the yachts' keels - and
+   what it writes is the radiance leaving those objects *just under the surface*, i.e. the
+   object's own shading already carried up its own water path with the same extinction, the
+   same in-scatter and the same wall fill the water's column uses. WaterSurface then does
+   one texture fetch and one mix into `upwell`, and every fragment the pass does not cover
+   reads alpha 0 and is bit-identical to the build without it. */
+const SUBMERGED_LAYER = 3;
+window.__navSubmergedLayer = SUBMERGED_LAYER;
 // World-space clip plane used by the reflection pass to drop the cliff loft's
 // submerged skirt. It stays assigned to the cliff material for the whole run and
 // is moved between passes: `constant = 0` keeps y >= 0 (reflection), `constant =
@@ -3470,6 +3495,23 @@ const reflTarget = new THREE.WebGLRenderTarget(REFL_SIZE.x, REFL_SIZE.y, {
 reflTarget.texture.minFilter = reflTarget.texture.magFilter = THREE.LinearFilter;
 reflTarget.texture.generateMipmaps = false;
 
+/* The submerged image. Same idea as the reflection target and the opposite side of the
+   surface: everything on SUBMERGED_LAYER, drawn from the main camera, into RGB = radiance
+   leaving the object just under the surface and A = coverage. Half float, because what is
+   stored is linear radiance and the water mixes it into `upwell` before the Fresnel, the
+   glitter, the haze and the tone curve - exactly where the bed's own light enters.
+
+   Sized on the drawing buffer, but sampled by NDC and not by gl_FragCoord: every
+   measurement handle in this page renders the water into a target of some other size
+   (320 wide for the tone pass, 1440 for the canvas readback), and a lookup keyed on
+   fragment coordinates would sample the wrong texel in every one of them. NDC is the same
+   in all of them because it is the same camera. */
+const subTarget = new THREE.WebGLRenderTarget(1440, 841, {
+  type: THREE.HalfFloatType, depthBuffer: true, samples: 0
+});
+subTarget.texture.minFilter = subTarget.texture.magFilter = THREE.LinearFilter;
+subTarget.texture.generateMipmaps = false;
+
 const waterMat = new THREE.ShaderMaterial({
   fog: false, transparent: true, depthWrite: true, side: THREE.DoubleSide,
   polygonOffset: true, polygonOffsetFactor: -1.0, polygonOffsetUnits: -2.0,
@@ -3608,6 +3650,11 @@ const waterMat = new THREE.ShaderMaterial({
     uScat:  { value: new THREE.Vector3(0.150, 0.158, 0.166) },  // total scattering, 1/m
     uBack:  { value: new THREE.Vector3(0.0250, 0.0500, 0.0115) },
     uRefl: { value: reflTarget.texture }, uTexMat: { value: new THREE.Matrix4() },
+    /* The submerged image and its own gain. `uSubAmt` is 1.0 in every rendered frame and
+       exists so the composite can be switched off for an A/B on one camera: what a
+       submerged object is worth is the DIFFERENCE between two frames of the same
+       framing, which is a number instead of an impression of a frame. */
+    uSub: { value: subTarget.texture }, uSubAmt: { value: 1.0 },
     uHaze: { value: new THREE.Vector3(HAZE.r, HAZE.g, HAZE.b) },
     // SkyLight's gradient, mirrored here so a rough or thin-film fragment can fall
     // back on the sky along its own reflected ray instead of point-sampling the
@@ -3626,6 +3673,7 @@ const waterMat = new THREE.ShaderMaterial({
   vertexShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
     varying vec3 vW;
     varying vec4 vRefl;
+    varying vec4 vClip;
     uniform mat4 uTexMat;
     void main(){
       vec3 p = position;
@@ -3636,15 +3684,21 @@ const waterMat = new THREE.ShaderMaterial({
       vW = p;
       vRefl = uTexMat * vec4(p, 1.0);
       gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+      // the fragment's own clip position, so the submerged image is sampled by NDC and
+      // not by gl_FragCoord: the water is rendered into targets of four different sizes
+      // by the measurement handles and NDC is the only lookup that is the same in all of them
+      vClip = gl_Position;
     }`,
   fragmentShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
     varying vec3 vW;
     varying vec4 vRefl;
+    varying vec4 vClip;
     uniform vec3 uSunDir, uSunIrr, uSkyIrr, uSunCol, uExt, uScat, uHaze, uBounce, uBack;
     uniform vec3 uSkyZen, uSkyHor;
-    uniform float uFogD, uPixScale, uDebug, uChop;
+    uniform float uFogD, uPixScale, uDebug, uChop, uSubAmt;
     uniform vec2 uReflJit;
     uniform sampler2D uRefl;
+    uniform sampler2D uSub;
 
     float ggx(float ndh, float a){ float a2 = a * a; float d = ndh * ndh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-9); }
     float smithG(float ndv, float ndl, float a){
@@ -3896,6 +3950,39 @@ const waterMat = new THREE.ShaderMaterial({
       vec3 volLight = uSunIrr * 0.30 * sunVis * exp(-uExt * sunPathV * 0.55)
                     + (uSkyIrr * skyVis + uBounce * 0.5 + wallFill) * 0.62;
       vec3 upwell = bedTerm + msTerm + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * tHit));
+
+      /* ---------------- submerged objects, composited into the column ----------------
+         The one change WaterSurface takes for the submerged-visibility item, and it is
+         placed here on purpose: upwell is the radiance arriving at the underside of the
+         surface, so an object standing in the column replaces exactly that and nothing
+         else. Everything after this line - Fresnel, the reflection, the glitter, the swash
+         lace, the haze and the alpha - is untouched and still runs on the same numbers.
+
+         What the pass writes is already carried up its own water path with this water's
+         own extinction and in-scatter, so there is no second attenuation here and no
+         second colour model: a fish two metres down reads through two metres of water
+         because the sub pass integrated two metres of it, and a keel four metres down
+         reads through four.
+
+         Where nothing is submerged the fetch returns alpha 0 and the mix is the identity,
+         which is what makes the water's own measured numbers survive this item unchanged
+         everywhere a fish is not.
+
+         The lookup wobbles with the surface, and the size of the wobble is derived rather
+         than dialled. A surface slope s deflects the transmitted ray by (1 - 1/n) s =
+         0.254 s, and an angular deflection at the surface moves the image of a point L
+         metres behind it by L/(D + L) of that angle as seen from a camera D away - so a
+         smelt half a metre down barely moves and the keel of a boat in six metres of
+         water swims. wd is the column at this fragment and is the only length available
+         before the fetch; it over-states L for a fish hanging high over a deep bed, which
+         is why it is capped at 12 m. */
+      if (uSubAmt > 0.0){
+        vec2 suv = vClip.xy / max(vClip.w, 1e-4) * 0.5 + 0.5;
+        float subL = min(wd, 12.0);
+        suv -= vec2(slope.x, slope.y) * uReflJit * (0.254 * subL / (dist + subL));
+        vec4 sub = texture2D(uSub, clamp(suv, vec2(0.0008), vec2(0.9992)));
+        upwell = mix(upwell, sub.rgb, clamp(sub.a, 0.0, 1.0) * uSubAmt);
+      }
 
       // ---------------- reflection, Fresnel and glitter ----------------
       float ndv = max(dot(N, V), 1e-3);
@@ -4281,6 +4368,109 @@ function renderReflection(){
   renderer.setClearColor(_prevClear, prevAlpha);
   skyMat.uniforms.uSunDisc.value = 1.0;
   REFL_CLIP.constant = 1e5;
+}
+
+/* --- the submerged pass: everything on SUBMERGED_LAYER, from the main camera ---
+   The camera's own layer mask is swapped rather than a second camera being built, because
+   the water looks the image up in NDC and the two frusta must agree exactly - the same
+   argument the reflection camera's `aspect` copy is made on, and the same trap the
+   0-width load exposed. Cleared to (0,0,0,0): a texel this pass does not cover reads
+   coverage 0 and the water's mix is the identity there.
+
+   Called beside `renderReflection` at every site that draws a frame, including the
+   measurement paths, so a colour taken off a rendered frame contains the fish that frame
+   contains. It is NOT called in the id / class / collar / berm mask modes: those swap the
+   water for a flat-id material that never samples the image. */
+let subOn = true;
+/* The pass's own switch, for a bracketed A-B-A on frame cost. It is the ONLY way to price
+   this item: what it costs is the difference between a frame with the pass and a frame
+   without it on one tab, and CONVENTIONS requires a claimed saving under 8 % to be proved
+   against the bracket's own drift. */
+window.__navSubPass = function (v){ if (v !== undefined) subOn = !!v; return subOn; };
+function renderSubmerged(cam){
+  if (!subOn) return;
+  const c = cam || camera;
+  const mask = c.layers.mask;
+  const prevA = renderer.getClearAlpha();
+  renderer.getClearColor(_prevClear);
+  c.layers.set(SUBMERGED_LAYER);
+  renderer.setClearColor(0x000000, 0.0);
+  renderer.setRenderTarget(subTarget);
+  renderer.clear(true, true, false);
+  renderer.render(scene, c);
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(_prevClear, prevA);
+  c.layers.mask = mask;
+}
+
+/* --- the water column an object stands in, written once and shared ---------------
+   Every material on SUBMERGED_LAYER ends with this, so the keel of a yacht and a
+   damselfish in the same three metres of water are carried up the same column with the
+   same three numbers. It is the water's own volume arithmetic, term for term:
+
+     bed light      alb * (SunIrr * ndl * Tsun * sunVis + (SkyIrr*skyVis + Bounce*0.32
+                    + wallFill*0.75) * 0.75)        <- WaterSurface's `bedTerm`
+     transmission   exp(-uExt * path)               <- WaterSurface's `T`
+     in-scatter     Rcol * volLight * (1 - exp(-1.5 * uExt * path))
+                                                    <- WaterSurface's volume single scatter
+
+   with `path` the length of the segment between the camera and the object that lies
+   below y = 0 - the whole segment for an underwater camera, and the part under the
+   surface for one above it, which is the general answer and costs one divide.
+
+   Declared convention, as CONVENTIONS requires: this shades from irradiance and omits
+   the 1/PI diffuse factor, like WaterSurface and SeaFloor and unlike the yachts' own
+   MeshPhysicalMaterial. Anything handed to `subColumn` is an albedo in [0,1].
+
+   `wallFill` is WaterSurface's own term and the same constant: what occludes the sky over
+   this cove is a sunlit limestone wall, so a fish under the north wall loses sky and gains
+   warm bounce rather than going black. */
+const GLSL_SUBMERGED = /* glsl */`
+uniform vec3 uSunDir, uSunIrr, uSkyIrr, uExt, uScat, uBack, uBounce;
+uniform float uSubGain;
+
+vec3 subColumn(vec3 P, vec3 alb, float ndl, vec3 extra){
+  float skyVis = clamp(bathyAt(P.xz).w, 0.0, 1.0);
+  float sunVis = clamp(waveAt(P.xz).w, 0.0, 1.0);
+  vec3 wallFill = vec3(0.620, 0.585, 0.510) * (1.0 - skyVis) * 0.80;
+
+  // sun path from the surface down to the object, through a flat interface
+  vec3 sr = refract(-uSunDir, vec3(0.0, 1.0, 0.0), 1.0 / 1.34);
+  float srY = min(sr.y, -0.30);
+  float depth = max(-P.y, 0.0);
+  float sunPath = depth / (-srY);
+  vec3 Tsun = exp(-uExt * sunPath);
+
+  vec3 lit = alb * (uSunIrr * ndl * Tsun * sunVis
+                  + (uSkyIrr * skyVis + uBounce * 0.32 + wallFill * 0.75) * 0.75)
+           + extra * Tsun * sunVis;
+
+  // the water between the object and the eye: the part of the sight line below y = 0
+  vec3 d = P - cameraPosition;
+  float len = max(length(d), 1e-4);
+  float t0 = cameraPosition.y > 0.0
+           ? cameraPosition.y / max(cameraPosition.y - P.y, 1e-4) : 0.0;
+  float path = len * clamp(1.0 - t0, 0.0, 1.0);
+
+  vec3 Rcol = uBack / (uExt + uBack) * 0.75;
+  vec3 volLight = uSunIrr * 0.30 * sunVis * exp(-uExt * sunPath * 0.55)
+                + (uSkyIrr * skyVis + uBounce * 0.5 + wallFill) * 0.62;
+  return (lit * exp(-uExt * path)
+          + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * path))) * uSubGain;
+}
+`;
+/* The uniform block every submerged material shares. Held BY REFERENCE off WaterSurface's
+   own uniforms, so the Conditions panel's clarity slider and the sun's own hour move the
+   fish and the keels with the water instead of leaving them in a second, stale medium. */
+function submergedUniforms(){
+  return {
+    uBathy: waterMat.uniforms.uBathy, uWave: waterMat.uniforms.uWave,
+    uRegion: waterMat.uniforms.uRegion, uTime: waterMat.uniforms.uTime,
+    uSunDir: waterMat.uniforms.uSunDir, uSunIrr: waterMat.uniforms.uSunIrr,
+    uSkyIrr: waterMat.uniforms.uSkyIrr, uExt: waterMat.uniforms.uExt,
+    uScat: waterMat.uniforms.uScat, uBack: waterMat.uniforms.uBack,
+    uBounce: waterMat.uniforms.uBounce, uSubGain: { value: 1.0 }
+  };
 }
 
 /* ---------------------------------------------------------------------
@@ -6021,6 +6211,7 @@ function ytopside(u, t, wY, shY){
 }
 
 let yachtMesh = null, yachtStats = null, yachtEnv = null, yachtMirror = null, yachtMirTris = 0;
+let yachtSub = null, yachtSubTris = 0;
 /* The Activity fleet's per-frame step, installed by section 10 once its journeys are
    solved. Declared here because `updateYachts` below is the single place this file
    poses the boats, and the fleet has to be posed by the same call - see the note on
@@ -7147,13 +7338,80 @@ function yachtRayClearance(p, t, cap){
     yachtMirror.renderOrder = 4;      // after the water, which is transparent at order 0
     scene.add(yachtMirror);
   }
+
+  /* ---- the keel, the bulb, the rudder and the wet chain, into the submerged image.
+     Round 17 measured that all of it renders in the main pass and is then painted over by
+     an opaque sea, and left the fix to WaterSurface. This is that fix taking its free test
+     case: the two boats already stand in 21-25 m of water on a shelf that is 4-6 m under
+     them, so if the composite works their keels appear and if it does not nothing does.
+
+     Built the way the mirror is built - a second index over the SAME attribute buffers,
+     no second geometry and no second copy of a vertex - and cut at local y < 0.25 m so the
+     boot-top is carried through the heel. The fragment discards anything that ends up
+     above the still waterline, so a boat rolling to windward cannot paint topside into the
+     water's own column. One draw call, and it never enters the id pass, so every framing
+     clause still counts what it counted. ---- */
+  {
+    const subI = [];
+    const okSub = i => A.P[i * 3 + 1] < 0.25;
+    for (let t = 0; t < A.I.length; t += 3){
+      const a = A.I[t], b = A.I[t + 1], c = A.I[t + 2];
+      if (okSub(a) && okSub(b) && okSub(c)) subI.push(a, b, c);
+    }
+    const gS = new THREE.BufferGeometry();
+    for (const k of ['position', 'normal', 'color', 'aBoat', 'aRodeW', 'aSunY', 'aOccY'])
+      gS.setAttribute(k, g.getAttribute(k));
+    gS.setIndex(subI);
+    gS.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1e6);
+    yachtSubTris = subI.length / 3 | 0;
+    const sm = new THREE.ShaderMaterial({
+      fog: false, side: THREE.DoubleSide, transparent: false, depthWrite: true,
+      uniforms: Object.assign(submergedUniforms(), {
+        uYM: Y_UNIF.uYM, uYN: Y_UNIF.uYN, uYStemD: Y_UNIF.uYStemD
+      }),
+      vertexShader: GLSL_COMMON + /* glsl */`
+        attribute float aBoat; attribute float aRodeW; attribute float aSunY; attribute float aOccY;
+        uniform mat4 uYM[2]; uniform mat3 uYN[2]; uniform vec3 uYStemD[2];
+        varying vec3 vP; varying vec3 vN; varying vec3 vC; varying float vOcc;
+        void main(){
+          vec3 pA = (uYM[0] * vec4(position, 1.0)).xyz;
+          vec3 pB = (uYM[1] * vec4(position, 1.0)).xyz;
+          vec3 pRode = position + mix(uYStemD[0], uYStemD[1], aBoat) * max(aRodeW, 0.0);
+          vec3 P = mix(mix(pA, pB, aBoat), pRode, step(-0.5, aRodeW));
+          vec3 nR = normalize(mix(uYN[0] * normal, uYN[1] * normal, aBoat));
+          vN = mix(nR, normal, step(-0.5, aRodeW));
+          vP = P; vC = color; vOcc = aSunY * 0.5 + aOccY * 0.5;
+          gl_Position = projectionMatrix * viewMatrix * vec4(P, 1.0);
+        }`,
+      fragmentShader: GLSL_COMMON + GLSL_SUBMERGED + /* glsl */`
+        varying vec3 vP; varying vec3 vN; varying vec3 vC; varying float vOcc;
+        void main(){
+          if (vP.y > 0.0) discard;                       // dry topside is not in this image
+          vec3 N = normalize(vN);
+          vec3 sr = refract(-uSunDir, vec3(0.0, 1.0, 0.0), 1.0 / 1.34);
+          float ndl = max(dot(N, -normalize(vec3(sr.x, min(sr.y, -0.30), sr.z))), 0.10) * vOcc;
+          gl_FragColor = vec4(subColumn(vP, clamp(vC, 0.0, 1.0), ndl, vec3(0.0)), 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          gl_FragColor.a = 1.0;
+        }`
+    });
+    sm.vertexColors = true;
+    yachtSub = new THREE.Mesh(gS, sm);
+    yachtSub.name = 'yachtSubmerged';
+    yachtSub.frustumCulled = false;
+    yachtSub.layers.set(SUBMERGED_LAYER);
+    scene.add(yachtSub);
+  }
   updateYachts(0);
 
   const tris = A.I.length / 3 | 0;
   yachtStats = {
     boats: Y_GEOM,
     triangles: tris, vertices: nV, mirrorTriangles: yachtMirTris,
-    drawCallsMain: 1, drawCallsMirror: 1, drawCallsReflection: 1, onReflectLayer: true,
+    submergedTriangles: yachtSubTris,
+    drawCallsMain: 1, drawCallsMirror: 1, drawCallsReflection: 1, drawCallsSubmerged: 1,
+    onReflectLayer: true, onSubmergedLayer: true,
     envMap: 'PMREM of a 512 cube baked once at (' + ((YACHTS[0].x + YACHTS[1].x) / 2).toFixed(1) +
             ', 5.0, ' + ((YACHTS[0].z + YACHTS[1].z) / 2).toFixed(1) + '), 0 draw calls per frame',
     sunVisMin: +sMin.toFixed(3), sunVisMax: +sMax.toFixed(3),
@@ -7164,6 +7422,699 @@ function yachtRayClearance(p, t, cap){
     '| sun vis', sMin.toFixed(2) + '-' + sMax.toFixed(2),
     '|', yachtStats.buildMs + ' ms');
 })();
+
+/* ---------------------------------------------------------------------
+   9.5  FISH  (owns three schooling species, their geometry, their placement,
+        their behaviour and their shading. Draws only into the submerged image.)
+   ---------------------------------------------------------------------
+
+   BRIEF names three, and all three are real Ionian animals whose form, size, colour
+   and schooling are documented rather than invented. Every figure below is sourced:
+
+   - **Chromis chromis**, Mediterranean damselfish - "dark clouds of damselfish hanging
+     over the boulders". FishBase: 25.0 cm TL maximum, 13.0 cm TL common, depth range
+     2-40 m, "adults form small shoals in midwater above or near rocky reefs or above
+     seagrass meadows". Adults are a near-uniform dark brown-black with a bluish sheen
+     on the unpaired fins; juveniles are brilliant electric blue and gather in small
+     groups close to cavities. Built at 0.125 m mean with a 0.09 juvenile fraction.
+     It is the most abundant fish of the Mediterranean rocky littoral, which is why it
+     gets the largest count here.
+
+   - **Sarpa salpa**, salema - "gold-striped salema grazing and turning as one".
+     FishBase: 51 cm TL maximum, commonly 15-30 cm. Silver-blue body carrying **10 to
+     11 golden-yellow longitudinal stripes**, a herbivore that grazes algae off rock and
+     the soft tips of Posidonia, and it swims in tightly packed schools. Built at 0.24 m
+     mean with exactly 11 stripes and a school polarisation tighter than the damselfish.
+
+   - **Atherina** (A. boyeri, big-scale sand smelt) - "sand smelt shimmering in the wash
+     zone". Atherinidae are the silversides: a translucent greenish body carrying one
+     bright silver lateral band. A. boyeri reaches 20 cm and is a small, short-lived
+     coastal schooling fish of shallow water. Built at 0.075 m mean, held in the top
+     metre of the wash zone, with the highest specular of the three because the silver
+     band is a mirror and the shimmer is what the brief asks for.
+
+   ---- what makes this behaviour and not a loop ----------------------------------
+
+   The brief forbids identical looped fish, so three separate things had to be true and
+   each of them is measured by __navFish rather than asserted:
+
+   1. **The school turns as a body.** Every individual is placed in the school's own
+      frame - forward, up, across - and that frame is rebuilt each evaluation from the
+      centroid's own velocity. When the centroid turns, every fish in it turns.
+   2. **Each individual holds station with its own phase.** Station offsets are fixed
+      per fish; the wander about them, the tail-beat frequency and the tail-beat phase
+      all come from a per-fish hash, so no two fish anywhere in the page share a phase.
+   3. **The centroid path does not repeat.** Each school's path is a sum of sinusoids
+      whose frequencies are in pairwise irrational ratio - 1, sqrt2, sqrt3, sqrt5,
+      sqrt7 and the golden ratio - which is almost periodic and has no period at all.
+      __navFish measures it directly: over ten minutes it searches every lag from 3 s to
+      300 s for one that reproduces the path, and reports the closest miss in metres.
+
+   **Everything is a closed form in t.** This is not a style choice: every measurement
+   handle in this page sets uTime to an arbitrary value and re-reads the frame, so a
+   stateful integrator would make three frames 3.5 s apart unreproducible and would put
+   the fish in a different place each time a colour was measured. updateFish(t) is a
+   pure function of t, exactly like updateYachts(t), and is called beside it everywhere.
+
+   ---- the repulsor hook, for the reactive round ---------------------------------
+
+   Reactive is next round's item, so what is built here is the seat and not the driver.
+
+     window.__navRepulsors : Array<{ x, y, z, r, k, tight? }>
+
+   - x, y, z   world centre of the disturbance, metres. A swimmer's torso, the shadow
+               patch under a hull, a paddle blade.
+   - r         radius of influence, metres. Outside it a fish does not feel the object.
+   - k         strength, metres of displacement at the centre. Positive pushes away.
+   - tight     optional 0..1. 0 displaces the school as a body (a boat shadow slides a
+               whole cloud aside); 1 displaces individuals only (a swimmer opens a hole
+               in the cloud and it closes behind). Default 0.35.
+
+   Applied inside the closed form with a smooth falloff 1 - smoothstep(0, r, d), to the
+   school centroid at weight (1 - tight) and to each fish at weight tight, and it is
+   applied at every one of the three time samples so a fish TURNS away from a repulsor
+   instead of sliding sideways still facing forward. With the array empty it is a
+   bit-exact no-op, which is the state this round ships and the state __navRegress was
+   run against. Next round pushes objects into the array and removes them; nothing else
+   in this component has to change.
+   --------------------------------------------------------------------- */
+let fishMeshes = [], fishStats = null, fishSchools = [], fishSpec = [];
+window.__navRepulsors = [];
+
+const FISH_SPECIES = [
+  {
+    key: 'damselfish', latin: 'Chromis chromis',
+    /* FishBase: 25.0 cm TL max, 13.0 cm TL common. Adults 0.125 m here; the juvenile
+       fraction is built at 0.42 of adult length, which is the size class that forms the
+       tight groups over cavities. */
+    schools: 4, per: 44, lenM: 0.125, lenSdM: 0.021, lenMinM: 0.085, lenMaxM: 0.185,
+    /* Held between these depths whatever the bed does. Chromis chromis hangs in midwater
+       ABOVE the structure, and a cloud that follows a 25 m bed down is neither this species
+       nor visible: measured on the fish-damsel close-up, a school clamped at 16 m gave 819
+       changed pixels at a mean of 22 levels, because 18 m of sight line through this water
+       transmits 0.0003 of red, 0.10 of green and 0.69 of blue and there is very little left
+       of a fish whose albedo is 0.05 to begin with. 11 m is inside the species' documented
+       2-40 m and is the part of that range this cove's boulder field and drop-off lip
+       actually occupy. */
+    dMinM: 3.0, dMaxM: 11.0,
+    juvFrac: 0.09, juvScale: 0.42,
+    depth: 0.42, width: 0.135, taper: 0.62, fork: 0.30, forkNotch: 0.55,
+    // dark brown-black over a slate belly, the unpaired fins carrying a blue sheen
+    back: [0.052, 0.048, 0.062], belly: [0.115, 0.112, 0.125],
+    stripe: [0.055, 0.085, 0.190], stripeN: 0.0, stripeW: 0.0,
+    juv: [0.055, 0.185, 0.620],
+    spec: 0.55, specP: 90.0,
+    // loose three-dimensional cloud: this species hangs over structure, it does not march
+    spread: [4.6, 2.8, 4.6], wander: 0.62, beatHz: [2.1, 3.2],
+    align: 0.35, home: 'boulders'
+  },
+  {
+    key: 'salema', latin: 'Sarpa salpa',
+    // FishBase: 51 cm TL max, commonly 15-30 cm. 0.24 m mean sits inside "commonly".
+    schools: 2, per: 46, lenM: 0.240, lenSdM: 0.042, lenMinM: 0.150, lenMaxM: 0.350,
+    dMinM: 2.2, dMaxM: 14.5,
+    juvFrac: 0.0, juvScale: 1.0,
+    depth: 0.345, width: 0.118, taper: 0.58, fork: 0.26, forkNotch: 0.62,
+    // silver-blue back, white belly, ELEVEN golden-yellow longitudinal stripes
+    back: [0.130, 0.168, 0.235], belly: [0.520, 0.520, 0.495],
+    stripe: [0.560, 0.430, 0.115], stripeN: 11.0, stripeW: 0.30,
+    juv: [0.130, 0.168, 0.235],
+    spec: 1.35, specP: 150.0,
+    // a polarised school: tight across, long along, and it turns as one body
+    spread: [1.9, 1.1, 4.6], wander: 0.30, beatHz: [1.5, 2.3],
+    align: 0.90, home: 'meadow'
+  },
+  {
+    key: 'sandsmelt', latin: 'Atherina boyeri',
+    // 20 cm maximum; the wash-zone shoals are the small classes, 0.075 m mean here
+    schools: 3, per: 60, lenM: 0.075, lenSdM: 0.013, lenMinM: 0.045, lenMaxM: 0.110,
+    dMinM: 0.32, dMaxM: 3.2,
+    juvFrac: 0.0, juvScale: 1.0,
+    depth: 0.175, width: 0.105, taper: 0.42, fork: 0.20, forkNotch: 0.45,
+    // translucent olive back, one bright silver lateral band, near-clear belly
+    back: [0.145, 0.180, 0.140], belly: [0.430, 0.455, 0.450],
+    stripe: [0.780, 0.800, 0.790], stripeN: 1.0, stripeW: 0.115,
+    juv: [0.145, 0.180, 0.140],
+    spec: 3.20, specP: 260.0,
+    // the tightest school of the three, and the shallowest
+    spread: [1.4, 0.5, 2.8], wander: 0.22, beatHz: [3.4, 5.1],
+    align: 0.60, home: 'wash'
+  }
+];
+
+/* One shader for all three, because three programs that differ only in a colour are
+   three programs to compile and one more thing to keep in step. What separates the
+   species is uniforms and the geometry's own proportions. */
+const GLSL_FISH_V = /* glsl */`
+  attribute float aPhase; attribute float aFreq; attribute float aSeed;
+  attribute vec3 aTint;
+  varying vec3 vP; varying vec3 vN; varying vec3 vTint;
+  varying vec2 vUVf; varying float vSeed;
+  void main(){
+    float s = uv.x;                                  // 0 at the nose, 1 at the tail tip
+    /* The travelling wave, and it is the whole of the swimming. Amplitude grows as s*s so
+       the head barely yaws and the caudal fin sweeps, which is a carangiform body wave and
+       what all three of these species use. The wavelength is 0.80 of the body, so a little
+       more than one full wave stands on the fish at any instant. */
+    float amp = 0.010 + 0.082 * s * s;
+    float arg = 6.2831853 * 1.25 * s - aFreq * uTime + aPhase;
+    float lat = amp * sin(arg);
+    float dl  = (0.164 * s) * sin(arg) + amp * cos(arg) * 6.2831853 * 1.25;
+    vec3 p = position;
+    p.z += lat;
+    // the surface rotates about the body's own up axis by atan(dz/dx); x runs -0.92 per
+    // unit of s, so dz/dx = -dl / 0.92
+    float th = atan(-dl / 0.92);
+    float ct = cos(th), st = sin(th);
+    vec3 n0 = vec3(normal.x * ct + normal.z * st, normal.y, -normal.x * st + normal.z * ct);
+    vec4 wp = instanceMatrix * vec4(p, 1.0);
+    vP = wp.xyz;
+    vN = normalize((instanceMatrix * vec4(n0, 0.0)).xyz);
+    vTint = aTint; vUVf = uv; vSeed = aSeed;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }`;
+
+const GLSL_FISH_F = /* glsl */`
+  /* Prefixed uF, and this cost a build. The first names were uBack / uBelly / uStripe, and
+     uBack is the water's own backscatter coefficient declared by GLSL_SUBMERGED: the
+     fragment shader failed to link with "uBack : redefinition", three logged it the first
+     time the program was USED rather than when it was built, and the three species
+     rendered nothing while every other number in the page looked correct. Any symbol a
+     submerged material adds carries a species prefix from here on. */
+  uniform vec3 uFBack, uFBelly, uFStripe;
+  uniform float uStripeN, uStripeW, uSpec, uSpecP;
+  varying vec3 vP; varying vec3 vN; varying vec3 vTint;
+  varying vec2 vUVf; varying float vSeed;
+  void main(){
+    /* Never paint above the still waterline. The image this pass writes is composited by
+       the water into its own column, and the water only exists below y = 0: a fragment
+       above it would be written into a texel no water fragment ever reads, or worse into
+       one that belongs to a different part of the surface. */
+    if (vP.y > -0.005) discard;
+    vec3 N = normalize(vN);
+    float dorsal = clamp(vUVf.y, 0.0, 1.0);
+    /* Countershading, which every one of these three carries: dark back, pale belly. The
+       ramp is placed high on the flank because in all three the flank is nearer the belly
+       tone than the back tone. */
+    vec3 alb = mix(uFBelly, uFBack, smoothstep(0.42, 0.92, dorsal));
+    /* Longitudinal stripes. Sarpa salpa carries 10 to 11 of them and is built with 11;
+       Atherina carries exactly one bright silver lateral band; Chromis carries none and
+       passes uStripeN = 0, which shuts the block. Stripes run ALONG the body and are
+       spaced across its depth, so the mask is a function of the dorsal coordinate only. */
+    if (uStripeN > 0.5){
+      float f = uStripeN > 1.5
+              ? abs(fract(dorsal * uStripeN + 0.22) - 0.5) * 2.0     // a comb of stripes
+              : 1.0 - abs(dorsal - 0.46) / max(uStripeW, 1e-3);      // one lateral band
+      float m = uStripeN > 1.5 ? smoothstep(1.0 - uStripeW, 1.0, f) : clamp(f, 0.0, 1.0);
+      m *= smoothstep(0.14, 0.24, dorsal) * (1.0 - smoothstep(0.90, 0.99, dorsal));
+      alb = mix(alb, uFStripe, m);
+    }
+    alb *= vTint;
+    vec3 sr = refract(-uSunDir, vec3(0.0, 1.0, 0.0), 1.0 / 1.34);
+    vec3 sd = normalize(vec3(sr.x, min(sr.y, -0.30), sr.z));
+    float ndl = max(dot(N, -sd), 0.08);
+    /* The flash, and it is why these fish are silver in a photograph and grey in a bad
+       render. A silversides flank is a stack of guanine platelets - a mirror, not a
+       diffuser - so what a camera catches is a narrow specular lobe that fires for a few
+       degrees as the fish rolls through the sun's own direction and is dark either side of
+       it. That is per-individual by construction: the fish are all pointing slightly
+       differently, so a school scintillates. Fed to subColumn as radiance rather than
+       albedo, so it takes the sun's own path down and the fish's path up and dies with
+       depth like everything else in this water. */
+    vec3 V = normalize(cameraPosition - vP);
+    vec3 H = normalize(V - sd);
+    float sp = pow(max(dot(N, H), 0.0), uSpecP) * uSpec;
+    gl_FragColor = vec4(subColumn(vP, clamp(alb, 0.0, 1.0), ndl, uSunIrr * sp), 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    gl_FragColor.a = 1.0;
+  }`;
+
+(function buildFish(){
+  const t0 = performance.now();
+  // one deterministic stream, so the same page always builds the same cove
+  let _s = 20260815 >>> 0;
+  const rnd = () => { _s = (Math.imul(_s, 1664525) + 1013904223) >>> 0; return _s / 4294967296; };
+  const rr = (a, b) => a + (b - a) * rnd();
+  const gauss = () => {
+    let u = 0, v = 0;
+    while (u <= 1e-9) u = rnd();
+    v = rnd();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(6.283185307 * v);
+  };
+
+  /* ---- geometry: one body per species, proportioned from the species table ----
+     A lofted body of NU stations by NR sides plus a forked caudal, a dorsal ridge and an
+     anal ridge. 78 triangles, and the count matters: three species at 405 individuals is
+     31,590 triangles, which is 6.7 % on top of the build and is spent inside an offscreen
+     pass that covers a few percent of the frame. */
+  const NU = 7, NR = 6;
+  function fishGeometry(sp){
+    const P = [], NM = [], UV = [], I = [];
+    const push = (x, y, z, u, v) => { P.push(x, y, z); UV.push(u, v); return P.length / 3 - 1; };
+    const ring = [];
+    for (let k = 0; k < NU; k++){
+      const s = k / (NU - 1);
+      const u = 0.045 + 0.885 * s;
+      // peak girth forward of mid-body, tapering to a thin caudal peduncle
+      const r = Math.pow(Math.sin(Math.PI * Math.pow(u, 0.80)), 0.62);
+      const hd = r * sp.depth * 0.5, hw = r * sp.width * 0.5;
+      const x = 0.5 - 0.92 * s;
+      const row = [];
+      for (let j = 0; j < NR; j++){
+        const a = 2 * Math.PI * (j + 0.5) / NR;
+        const sy = Math.sin(a), cz = Math.cos(a);
+        row.push(push(x, hd * sy, hw * cz, s, 0.5 + 0.5 * sy));
+      }
+      ring.push(row);
+    }
+    for (let k = 0; k < NU - 1; k++) for (let j = 0; j < NR; j++){
+      const j2 = (j + 1) % NR;
+      const a = ring[k][j], b = ring[k][j2], c = ring[k + 1][j], d = ring[k + 1][j2];
+      I.push(a, c, b, b, c, d);
+    }
+    // caudal fin: forked, in the median plane, sweeping with the body wave at s = 1
+    const td = sp.depth * 0.62, xp = 0.5 - 0.92 * 1.0, xt = xp - sp.fork, xn = xp - sp.fork * sp.forkNotch;
+    const A = push(xp, 0, 0, 0.985, 0.5);
+    const B = push(xt, td, 0, 1.0, 0.94);
+    const C = push(xn, 0, 0, 1.0, 0.5);
+    const D = push(xt, -td, 0, 1.0, 0.06);
+    I.push(A, B, C, A, C, D);
+    // dorsal and anal ridges: two triangles each, a low fin along the back and the belly
+    const dz = 0.0;
+    const fin = (sgn) => {
+      const s0 = 0.30, s1 = 0.78;
+      const y0 = sgn * sp.depth * 0.50, y1 = sgn * sp.depth * (sgn > 0 ? 0.78 : 0.66);
+      const x0 = 0.5 - 0.92 * s0, x1 = 0.5 - 0.92 * s1;
+      const p0 = push(x0, y0 * 0.75, dz, s0, sgn > 0 ? 0.86 : 0.14);
+      const p1 = push(x1, y0 * 0.55, dz, s1, sgn > 0 ? 0.86 : 0.14);
+      const p2 = push(x1, y1, dz, s1, sgn > 0 ? 0.99 : 0.01);
+      const p3 = push(x0 - 0.06, y1 * 0.86, dz, s0 + 0.06, sgn > 0 ? 0.99 : 0.01);
+      if (sgn > 0) I.push(p0, p1, p2, p0, p2, p3); else I.push(p0, p2, p1, p0, p3, p2);
+    };
+    fin(1); fin(-1);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2));
+    g.setIndex(I);
+    g.computeVertexNormals();
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1.2);
+    return g;
+  }
+
+  /* ---- where each species lives, solved on the bathymetry and not placed by hand ----
+     The bed is the authority: bedAt is the same baked field the water marches and the
+     seafloor is displaced by, so a home that passes here is a home the water agrees with.
+     Each species declares the band it belongs in and the solver rejects everything else.
+
+     - boulders : the collapsed limestone within reach of the wall bases (bedDetail puts
+                  its block field at exp(-(wallDist/22)^2)) and the lip of the drop-off,
+                  which is where edgeT stands. 4 to 18 m, inside Chromis chromis's own
+                  2-40 m range.
+     - meadow   : over the seagrass and the outer shelf, from 35 m of cross-shore distance
+                  out to 30 m past the meadow line. 4.5 to 17 m.
+     - wash     : the steep submerged bank inside the crescent, 3 to 17 m of cross-shore
+                  distance, 0.6 to 4.2 m of water, where shelfPresence says there is sand
+                  and not rock.
+     Every home is then RADIUS-SOLVED: the school's whole excursion ellipse is sampled and
+     the radius shrinks until every sample is in the sea, off the rock and over enough
+     water. A school that cannot be solved is redrawn. */
+  function siteOk(kind, x, z){
+    if (!inSea(x, z)) return false;
+    const y = bedAt(x, z), d = -y, t = waterlineZ(x) - z, dw = wallDist(x, z);
+    if (kind === 'boulders') return d > 4.0 && d < 18.0 && dw > 6.0
+                                 && (dw < 34.0 || Math.abs(t - edgeT(x, z)) < 20.0);
+    if (kind === 'meadow')   return d > 4.5 && d < 17.0 && dw > 12.0
+                                 && t > 35.0 && t < meadowT(x, z) + 30.0;
+    return d > 0.6 && d < 4.2 && t > 3.0 && t < 17.0 && shelfPresence(x, z) > 0.55;
+  }
+  /* Two different questions, and conflating them cost this component two of its three
+     species on the first build. `siteOk` is where a school BELONGS - the species band,
+     strict, and it decides the home. `roamOk` is where a school may legally END UP, which
+     is a much weaker condition: in the sea, off the rock, and over enough water to hold
+     the shoal clear of the bed. Requiring the whole excursion disc to satisfy the species
+     band is unsatisfiable for two of the three - the bed plunges to 32 m within 26 m of a
+     wall base, and the wash zone is a fourteen-metre-wide strip - so the solver placed the
+     salema and silently dropped the damselfish and the sand smelt. The console line and
+     `schoolsPlaced` below exist so that failure cannot be silent again. */
+  function roamOk(kind, x, z){
+    if (!inSea(x, z)) return false;
+    const d = -bedAt(x, z), dw = wallDist(x, z);
+    const t = waterlineZ(x) - z;
+    if (dw < 4.0) return false;
+    /* The band again, widened, and it is the excursion's own limit and not just a safety
+       floor. The first version asked only for water and no rock, and a damselfish school
+       with a 48 m radius wandered off the drop-off into the basin and sat at y = -18 over a
+       21 m bed: a species that lives over structure, hanging in open water, through enough
+       column to extinguish it. The excursion may leave the strict home band by half its
+       width and no more. */
+    if (kind === 'wash')   return d > 0.45 && d < 6.0 && t > 1.0 && t < 24.0;
+    if (kind === 'meadow') return d > 3.5 && d < 21.0 && t > 55.0;
+    return d > 3.0 && d < 24.0;
+  }
+
+  const SCH = [];
+  const IRR = [1.0, 1.4142135624, 1.7320508076, 2.2360679775, 2.6457513111, 1.6180339887];
+  let placed = 0, wanted = 0;
+  for (let si = 0; si < FISH_SPECIES.length; si++){
+    const sp = FISH_SPECIES[si];
+    for (let j = 0; j < sp.schools; j++){
+      wanted++;
+      let hx = 0, hz = 0, R = 0, tries = 0, ok = false;
+      const RMIN = sp.home === 'wash' ? 5.0 : 9.0;
+      while (tries++ < 6000 && !ok){
+        hx = rr(-165, 150); hz = rr(-120, 118);
+        if (!siteOk(sp.home, hx, hz)) continue;
+        // no two schools of a species on top of each other
+        let clash = false;
+        for (const o of SCH) if (o.sp === si && Math.hypot(o.hx - hx, o.hz - hz) < 55) clash = true;
+        if (clash && tries < 5000) continue;
+        R = sp.home === 'wash' ? rr(14, 26) : rr(24, 52);
+        for (let shrink = 0; shrink < 12; shrink++){
+          let all = true;
+          for (let a = 0; a < 24 && all; a++){
+            const th = 2 * Math.PI * a / 24;
+            for (let rk = 1; rk <= 2 && all; rk++){
+              const q = R * rk / 2;
+              if (!roamOk(sp.home, hx + q * Math.cos(th), hz + q * Math.sin(th))) all = false;
+            }
+          }
+          if (all){ ok = true; break; }
+          R *= 0.84;
+          if (R < RMIN) break;
+        }
+      }
+      if (!ok) continue;
+      placed++;
+      // frequencies in pairwise irrational ratio: the path is almost periodic and has no
+      // period, which is the requirement and is measured by __navFish
+      const base = rr(0.0125, 0.0225);
+      const ph = [];
+      for (let k = 0; k < 6; k++) ph.push(rr(0, 6.2831853));
+      SCH.push({
+        sp: si, key: sp.key, hx, hz, R, base, ph,
+        ax: [R * 0.62, R * 0.30, R * 0.17], az: [R * 0.55, R * 0.34, R * 0.20],
+        // the height the school prefers to hold over the bed, and its own slow breathing
+        hoverA: sp.home === 'wash' ? 0.55 : (sp.home === 'meadow' ? 1.35 : 3.1),
+        hoverB: sp.home === 'wash' ? 0.22 : (sp.home === 'meadow' ? 0.75 : 1.5),
+        hoverW: base * 2.83, hoverP: rr(0, 6.2831853),
+        dMin: sp.dMinM, dMax: sp.dMaxM,
+        n: sp.per
+      });
+    }
+  }
+
+  /* ---- the closed form. Two functions and nothing else moves a fish. ---- */
+  const _c = new THREE.Vector3();
+  /* The repulsor hook. `school` selects which half of the object's own `tight` split is
+     applied: false when a single fish is being placed, true when the school's centroid is.
+     tight = 0 slides the whole cloud aside and keeps its shape, which is what a boat's
+     shadow does; tight = 1 leaves the cloud where it is and opens a hole in it, which is
+     what a swimmer does. With the array empty this returns before it touches anything, so
+     the closed form is bit-identical to a build with no hook in it - which is the state
+     __navRegress was run against. */
+  function repulse(p, school){
+    const L = window.__navRepulsors;
+    if (!L || !L.length) return;
+    for (let i = 0; i < L.length; i++){
+      const o = L[i]; if (!o) continue;
+      const tight = o.tight === undefined ? 0.35 : o.tight;
+      const w = school ? 1 - tight : tight;
+      if (w <= 0) continue;
+      let dx = p.x - o.x, dy = p.y - (o.y || 0), dz = p.z - o.z;
+      let d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const r = o.r || 1;
+      if (d >= r) continue;
+      // a repulsor standing exactly on a fish has no direction; give it one rather than
+      // dividing by nothing and leaving that fish the only one in the cove that ignores it
+      if (d < 1e-3){ dx = 1; dy = 0; dz = 0; d = 1e-3; }
+      const u = d / r, f = 1 - (u * u * (3 - 2 * u));      // smoothstep falloff
+      const k = (o.k || 0) * f * w / d;
+      p.x += dx * k; p.y += dy * k; p.z += dz * k;
+    }
+  }
+  function centroid(sc, t, out){
+    const b = sc.base, P = sc.ph;
+    const x = sc.hx + sc.ax[0] * Math.sin(b * IRR[0] * t + P[0])
+                    + sc.ax[1] * Math.sin(b * IRR[2] * t + P[2])
+                    + sc.ax[2] * Math.sin(b * IRR[4] * t + P[4]);
+    const z = sc.hz + sc.az[0] * Math.sin(b * IRR[1] * t + P[1])
+                    + sc.az[1] * Math.sin(b * IRR[3] * t + P[3])
+                    + sc.az[2] * Math.sin(b * IRR[5] * t + P[5]);
+    const bed = bedAt(x, z);
+    const hover = sc.hoverA + sc.hoverB * Math.sin(sc.hoverW * t + sc.hoverP);
+    out.set(x, holdY(sc, bed, bed + hover), z);
+    const L = window.__navRepulsors;
+    if (L && L.length){
+      repulse(out, true);
+      out.y = holdY(sc, bedAt(out.x, out.z), out.y);
+    }
+  }
+  /* The depth the school holds, and the order of the three bounds is the whole of it. A
+     species band first - Chromis chromis hangs at 16 m however deep the bed goes, Atherina
+     stays in the top 3.2 m - then the bed, which always wins because a fish inside rock is
+     an automatic failure, then the surface. */
+  function holdY(sc, bed, y){
+    if (y < -sc.dMax) y = -sc.dMax;
+    if (y > -sc.dMin) y = -sc.dMin;
+    if (y < bed + 0.30) y = bed + 0.30;
+    if (y > -0.32) y = -0.32;
+    return y;
+  }
+
+  /* ---- build the meshes ---- */
+  const _p0 = new THREE.Vector3(), _p1 = new THREE.Vector3(), _p2 = new THREE.Vector3();
+  const _c0 = new THREE.Vector3(), _c1 = new THREE.Vector3(), _c2 = new THREE.Vector3();
+  const _f = new THREE.Vector3(), _u = new THREE.Vector3(), _sd = new THREE.Vector3();
+  const _f2 = new THREE.Vector3(), _M = new THREE.Matrix4(), _S = new THREE.Vector3();
+
+  let totalTris = 0, totalFish = 0;
+  for (let si = 0; si < FISH_SPECIES.length; si++){
+    const sp = FISH_SPECIES[si];
+    const mine = SCH.filter(s => s.sp === si);
+    const count = mine.reduce((a, s) => a + s.n, 0);
+    if (!count) continue;
+    const geo = fishGeometry(sp);
+    const triPer = geo.index.count / 3;
+    const mat = new THREE.ShaderMaterial({
+      fog: false, side: THREE.DoubleSide, transparent: false, depthWrite: true,
+      uniforms: Object.assign(submergedUniforms(), {
+        uFBack: { value: new THREE.Vector3().fromArray(sp.back) },
+        uFBelly: { value: new THREE.Vector3().fromArray(sp.belly) },
+        uFStripe: { value: new THREE.Vector3().fromArray(sp.stripe) },
+        uStripeN: { value: sp.stripeN }, uStripeW: { value: sp.stripeW },
+        uSpec: { value: sp.spec }, uSpecP: { value: sp.specP }
+      }),
+      vertexShader: GLSL_COMMON + GLSL_FISH_V,
+      fragmentShader: GLSL_COMMON + GLSL_SUBMERGED + GLSL_FISH_F
+    });
+    mat.customProgramCacheKey = () => 'navFish1';
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.name = 'fish-' + sp.key;
+    mesh.frustumCulled = false;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.layers.set(SUBMERGED_LAYER);
+    const aPhase = new Float32Array(count), aFreq = new Float32Array(count),
+          aSeed = new Float32Array(count), aTint = new Float32Array(count * 3);
+    const F = [];
+    let k = 0, lenMin = 9, lenMax = 0, lenSum = 0, adultSum = 0, juv = 0;
+    for (const sc of mine){
+      sc.i0 = k;
+      for (let i = 0; i < sc.n; i++, k++){
+        const isJuv = rnd() < sp.juvFrac;
+        let L = sp.lenM + gauss() * sp.lenSdM;
+        L = Math.max(sp.lenMinM, Math.min(sp.lenMaxM, L));
+        if (isJuv){ L *= sp.juvScale; juv++; } else adultSum += L;
+        lenSum += L; lenMin = Math.min(lenMin, L); lenMax = Math.max(lenMax, L);
+        /* Station in the school's own frame. A jittered lattice rather than a cloud of
+           random points: real schools hold a spacing, and a uniform draw puts two fish in
+           the same cubic metre and leaves a hole beside them. */
+        const g = Math.ceil(Math.pow(sc.n, 1 / 3));
+        const ix = i % g, iy = ((i / g) | 0) % g, iz = ((i / (g * g)) | 0) % g;
+        const st = [
+          (ix / Math.max(g - 1, 1) - 0.5) * 2 * sp.spread[0] + rr(-0.35, 0.35) * sp.spread[0],
+          (iy / Math.max(g - 1, 1) - 0.5) * 2 * sp.spread[1] + rr(-0.35, 0.35) * sp.spread[1],
+          (iz / Math.max(g - 1, 1) - 0.5) * 2 * sp.spread[2] + rr(-0.35, 0.35) * sp.spread[2]
+        ];
+        // every one of these is drawn fresh, so no two fish in the page share a phase
+        const f = {
+          st, L,
+          wp: [rr(0, 6.2831853), rr(0, 6.2831853), rr(0, 6.2831853)],
+          ww: [rr(0.19, 0.62), rr(0.13, 0.44), rr(0.17, 0.55)],
+          wa: [sp.wander * rr(0.6, 1.5), sp.wander * rr(0.25, 0.7), sp.wander * rr(0.6, 1.5)],
+          sc
+        };
+        F.push(f);
+        aPhase[k] = rr(0, 6.2831853);
+        aFreq[k] = 6.2831853 * rr(sp.beatHz[0], sp.beatHz[1]) * (0.10 / Math.max(L, 0.03)) * 0.55;
+        aSeed[k] = rnd();
+        const c = isJuv ? sp.juv : null;
+        const tv = 0.86 + 0.28 * rnd();
+        if (c){
+          aTint[k * 3] = c[0] / Math.max(sp.back[0], 1e-4) * tv;
+          aTint[k * 3 + 1] = c[1] / Math.max(sp.back[1], 1e-4) * tv;
+          aTint[k * 3 + 2] = c[2] / Math.max(sp.back[2], 1e-4) * tv;
+        } else { aTint[k * 3] = aTint[k * 3 + 1] = aTint[k * 3 + 2] = tv; }
+      }
+    }
+    geo.setAttribute('aPhase', new THREE.InstancedBufferAttribute(aPhase, 1));
+    geo.setAttribute('aFreq', new THREE.InstancedBufferAttribute(aFreq, 1));
+    geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(aSeed, 1));
+    geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(aTint, 3));
+    scene.add(mesh);
+    fishMeshes.push({ sp, mesh, F, schools: mine, triPer,
+                      lenMeanM: +(lenSum / count).toFixed(4),
+                      // the adult mean on its own, because a juvenile fraction at 0.42 of
+                      // adult length pulls the species mean off the figure it was built to
+                      lenAdultMeanM: +(adultSum / Math.max(count - juv, 1)).toFixed(4),
+                      lenMinM: +lenMin.toFixed(4), lenMaxM: +lenMax.toFixed(4), juv });
+    totalTris += triPer * count; totalFish += count;
+  }
+  fishSchools = SCH; fishSpec = FISH_SPECIES;
+
+  /* ---- the pose, evaluated at three times so heading and bank come out of the path ----
+     h = 0.12 s. Central differences on a closed form, so what a fish faces is what it is
+     doing and a school that turns takes every one of its fish round with it.
+
+     The school's own frame is solved ONCE per school per time sample, not once per fish:
+     it is a property of the centroid and 409 fish were rebuilding the same three vectors
+     409 times. */
+  const H = 0.12;
+  const FR = [];                     // scratch frames for t-H, t, t+H
+  for (let i = 0; i < 3; i++) FR.push({ c: new THREE.Vector3(), f: new THREE.Vector3(),
+                                        u: new THREE.Vector3(), s: new THREE.Vector3() });
+  function schoolFrame(sc, t, fr){
+    centroid(sc, t, fr.c);
+    centroid(sc, t + 0.05, _c1);
+    fr.f.copy(_c1).sub(fr.c);
+    if (fr.f.lengthSq() < 1e-12) fr.f.set(1, 0, 0);
+    fr.f.normalize();
+    fr.u.set(0, 1, 0);
+    fr.s.crossVectors(fr.f, fr.u);
+    if (fr.s.lengthSq() < 1e-9) fr.s.set(0, 0, 1);
+    fr.s.normalize();
+    fr.u.crossVectors(fr.s, fr.f).normalize();
+  }
+  function poseAt(fr, f, t, out){
+    const w = f.wa, p = f.wp, q = f.ww;
+    const ox = f.st[0] + w[0] * Math.sin(q[0] * t + p[0]);
+    const oy = f.st[1] + w[1] * Math.sin(q[1] * t + p[1]);
+    const oz = f.st[2] + w[2] * Math.sin(q[2] * t + p[2]);
+    out.set(fr.c.x + fr.s.x * ox + fr.u.x * oy + fr.f.x * oz,
+            fr.c.y + fr.s.y * ox + fr.u.y * oy + fr.f.y * oz,
+            fr.c.z + fr.s.z * ox + fr.u.z * oy + fr.f.z * oz);
+    repulse(out, false);
+    /* Inside the water and above the bed, always. Two soft bounds that keep a body length
+       of clearance either side, then two hard ones that hold whatever the soft pair does -
+       in water thinner than a fish the soft interval is empty, and a verified invariant
+       cannot depend on an interval being non-empty. */
+    const bed = bedAt(out.x, out.z);
+    // an individual may hang a metre and a half below its school's own ceiling and no more
+    if (out.y < -f.sc.dMax - 1.5) out.y = -f.sc.dMax - 1.5;
+    const lo = bed + 0.45 * f.L + 0.05, hi = -0.28 - 0.45 * f.L;
+    out.y = hi < lo ? 0.5 * (lo + hi) : Math.min(Math.max(out.y, lo), hi);
+    if (out.y > -0.10) out.y = -0.10;
+    if (out.y < bed + 0.03) out.y = bed + 0.03;
+  }
+
+  /* The pose cache, and the repulsor list has to be part of its key. t alone was the key
+     first, and adding a repulsor between two evaluations at the same t left every instance
+     matrix stale: the centroid moved 4.28 m and not one fish followed it, because the
+     update returned on the clock. In the render loop t always advances so it never showed;
+     it would have shown next round, once. The signature is a scalar over a list that is
+     empty in the shipped state, so the cache still costs nothing here. */
+  let lastT = -1e9, lastSig = 0;
+  window.__navFishUpdate = function (t){
+    const L = window.__navRepulsors || [];
+    let sig = L.length;
+    for (let i = 0; i < L.length; i++){
+      const o = L[i] || {};
+      sig = sig * 31.7 + (o.x || 0) + (o.y || 0) * 7 + (o.z || 0) * 13
+                       + (o.r || 0) * 3 + (o.k || 0) * 17
+                       + (o.tight === undefined ? 0.35 : o.tight) * 23;
+    }
+    if (t === lastT && sig === lastSig) return;
+    lastT = t; lastSig = sig;
+    const under = camera.position.y < 0.0;
+    for (const S of fishMeshes){
+      if (under) S.mesh.layers.enable(0); else S.mesh.layers.disable(0);
+      const F = S.F, im = S.mesh.instanceMatrix, align = S.sp.align * 2 * H;
+      for (const sc of S.schools){
+      schoolFrame(sc, t - H, FR[0]); schoolFrame(sc, t, FR[1]); schoolFrame(sc, t + H, FR[2]);
+      for (let i = sc.i0; i < sc.i0 + sc.n; i++){
+        const f = F[i];
+        poseAt(FR[0], f, t - H, _p0);
+        poseAt(FR[1], f, t, _p1);
+        poseAt(FR[2], f, t + H, _p2);
+        _f.copy(_p2).sub(_p0);
+        /* Station-keeping, and the number that separates a school from a swarm. A fish's
+           own displacement over 0.24 s is its wander, which for a hovering damselfish is
+           the same order as the school's own travel: heading taken from that alone gave a
+           measured polarisation of 0.15 to 0.67, i.e. fish pointing every way inside a
+           cloud that was itself moving as one. What a real fish in a school does is swim
+           ALONG the school's axis and correct laterally, so the school's forward axis is
+           added at its own speed in metres per second times the same interval. Species
+           differ on purpose: Sarpa salpa travels as a polarised body and gets 0.90 m/s of
+           bias, Chromis chromis hangs over structure facing the current and gets 0.35. */
+        _f.addScaledVector(FR[1].f, align);
+        if (_f.lengthSq() < 1e-12) _f.copy(FR[1].f);
+        _f.normalize();
+        _u.set(0, 1, 0);
+        _sd.crossVectors(_f, _u);
+        if (_sd.lengthSq() < 1e-9) _sd.set(0, 0, 1);
+        _sd.normalize();
+        _u.crossVectors(_sd, _f).normalize();
+        /* Bank, from the turn the path itself is making. A fish that changes heading rolls
+           into it; without this a school turning at 30 deg/s stays dead level and reads as
+           a rig of sprites on rails. */
+        _f2.copy(_p1).sub(_p0).normalize();
+        const turn = _f2.dot(_sd);
+        const cb = Math.cos(turn * -2.6), sb = Math.sin(turn * -2.6);
+        const ux = _u.x * cb + _sd.x * sb, uy = _u.y * cb + _sd.y * sb, uz = _u.z * cb + _sd.z * sb;
+        const sx = _sd.x * cb - _u.x * sb, sy = _sd.y * cb - _u.y * sb, sz = _sd.z * cb - _u.z * sb;
+        _u.set(ux, uy, uz); _sd.set(sx, sy, sz);
+        _M.makeBasis(_f, _u, _sd);
+        _M.scale(_S.set(f.L, f.L, f.L));
+        _M.setPosition(_p1);
+        _M.toArray(im.array, i * 16);
+        f.p = f.p || new THREE.Vector3();
+        f.p.copy(_p1);
+      }
+      }
+      im.needsUpdate = true;
+    }
+  };
+  window.__navFishUpdate(0);
+  // the closed form itself, so a school's path can be searched for a period from outside
+  window.__navFishCentroid = function (i, t){
+    const sc = SCH[i]; if (!sc) return null;
+    const v = new THREE.Vector3(); centroid(sc, t, v); return v;
+  };
+  window.__navFishSchools = () => SCH.map((s, i) => ({ i, key: s.key, x: +s.hx.toFixed(1),
+    z: +s.hz.toFixed(1), radiusM: +s.R.toFixed(1), n: s.n, baseRadS: +s.base.toFixed(5) }));
+
+  fishStats = {
+    species: fishMeshes.map(S => ({
+      key: S.sp.key, latin: S.sp.latin, count: S.F.length, schools: S.schools.length,
+      perSchool: S.sp.per, lenMeanM: S.lenMeanM, lenAdultMeanM: S.lenAdultMeanM,
+      lenMinM: S.lenMinM, lenMaxM: S.lenMaxM,
+      juveniles: S.juv, trianglesEach: S.triPer, triangles: S.triPer * S.F.length,
+      homes: S.schools.map(s => ({ x: +s.hx.toFixed(1), z: +s.hz.toFixed(1),
+                                   radiusM: +s.R.toFixed(1),
+                                   bedDepthM: +(-bedAt(s.hx, s.hz)).toFixed(2) }))
+    })),
+    totalFish, totalTriangles: totalTris, drawCalls: fishMeshes.length,
+    schoolsWanted: wanted, schoolsPlaced: placed,
+    buildMs: +(performance.now() - t0).toFixed(0)
+  };
+  if (placed !== wanted || fishMeshes.length !== FISH_SPECIES.length)
+    console.warn('[navagio] fish: placed ' + placed + '/' + wanted + ' schools, ' +
+                 fishMeshes.length + '/' + FISH_SPECIES.length + ' species');
+  console.info('[navagio] fish',
+    fishStats.species.map(s => s.key + ' ' + s.count + ' @ ' + (s.lenMeanM * 100).toFixed(1) + ' cm').join(' | '),
+    '| schools', placed + '/' + wanted, '| tris', totalTris, '|', fishStats.buildMs + 'ms');
+})();
+function updateFish(t){ if (window.__navFishUpdate) window.__navFishUpdate(t); }
 
 /* ---------------------------------------------------------------------
    10.  ACTIVITY  (owns the density fleet, its journeys, and the Wally toggle)
@@ -8524,6 +9475,12 @@ function idPass(p, t, fov, mode){
     seaFloorMat.uniforms.uPixScale.value = v;
     waterMat.uniforms.uPixScale.value = v;
   }
+  /* The submerged image, from this pass's own camera. Only in 'real': every mask mode
+     swaps the water for a flat-id material that never samples it, and a count taken in one
+     mode has to line up pixel for pixel with a count taken in another. In 'real' the
+     colour of a water pixel is the thing being measured, so a frame measured here contains
+     the fish that frame contains. */
+  if (mode === 'real') renderSubmerged();
   renderer.getClearColor(_idClear);
   const saveAlpha = renderer.getClearAlpha();
   if (mode !== 'real') renderer.setClearColor(0x000000, 1);
@@ -9367,8 +10324,70 @@ const FRAMINGS = {
                 o.push({ p: [px, py, pz], t: [-24, ty, 90], fov });
       return o;
     }
+  },
+
+  /* ---- the three fish close-ups. CONVENTIONS: every component registers its own, and a
+     wide framing does not show what this bar asks about - measured, `overhead` puts a
+     12 cm fish at 0.1 px because its pixel footprint is 1.13 m.
+
+     The clause machinery counts ids, and the fish carry no id: they are drawn only into
+     the submerged image, so the id pass cannot see them and no clause can be written on
+     them. What these framings assert is therefore what the machinery CAN assert - a legal
+     camera, over water, close enough to resolve a fish - and the fish's own presence is
+     asserted separately and numerically by __navSubmerged on this same framing, which is
+     in __navRegress as fish.visible.px. Both halves are counted; neither is judged.
+
+     Every candidate is AIMED at the school's own centroid at t = 0, so a framing that
+     passes the water and clearance clauses is by construction pointing at the school. */
+  'fish-damsel': {
+    clear: 3,
+    note: 'close-up: the damselfish cloud over the drop-off edge, from 10-16 m at eye ' +
+          'height, looking down into the column the school hangs in.',
+    need: { water: [0.55, 1], rock: [0, 0.30], sky: [0, 0.16] },
+    prefer: s => s.water,
+    cands: () => fishCands('damselfish', [6, 10, 15], [1.5, 3.2], [34, 44])
+  },
+  'fish-salema': {
+    clear: 3,
+    note: 'close-up: the salema shoal over the outer shelf, low and near, so the golden ' +
+          'stripes stand at more than one pixel.',
+    need: { water: [0.55, 1], rock: [0, 0.30], sky: [0, 0.16] },
+    prefer: s => s.water,
+    cands: () => fishCands('salema', [9, 15], [1.4, 2.8], [32, 42])
+  },
+  'fish-smelt': {
+    clear: 3,
+    note: 'close-up: the sand smelt in the wash zone, from 7-12 m, where the beach and ' +
+          'the swash are in frame because that is where this species lives.',
+    need: { water: [0.35, 1], rock: [0, 0.35], sky: [0, 0.20] },
+    prefer: s => s.water,
+    cands: () => fishCands('sandsmelt', [7, 12], [1.2, 2.4], [30, 40])
   }
 };
+
+/* Candidate cameras on a ring about one school's centroid at t = 0. Deterministic: the
+   centroid is a closed form in t and the search runs once, so the framing a preset lands
+   on is the same on every load. */
+function fishCands(key, ring, ys, fovs){
+  const o = [];
+  const S = (window.__navFishSchools ? window.__navFishSchools() : []).filter(s => s.key === key);
+  if (!S.length) return [{ p: [0, 30, -120], t: [0, 0, 0], fov: 40 }];
+  /* The SHALLOWEST school of the species, and it is a framing decision with a measured
+     reason. Chromis chromis holds four schools between 3 m and 11 m; aimed at the deepest
+     one the close-up looked through 14 m of sight line and the whole cloud measured 0.72
+     displayed levels of contrast - correct physics and a useless framing. A close-up has
+     to show what the bar asks about. */
+  let sel = S[0], selY = -1e9;
+  for (const s of S){ const y = window.__navFishCentroid(s.i, 0).y; if (y > selY){ selY = y; sel = s; } }
+  const c = window.__navFishCentroid(sel.i, 0);
+  for (const d of ring) for (let a = 0; a < 8; a++){
+    const th = 2 * Math.PI * a / 8;
+    for (const y of ys) for (const fov of fovs)
+      o.push({ p: [+(c.x + d * Math.cos(th)).toFixed(2), y, +(c.z + d * Math.sin(th)).toFixed(2)],
+               t: [+c.x.toFixed(2), +c.y.toFixed(2), +c.z.toFixed(2)], fov });
+  }
+  return o;
+}
 
 // margin of one clause, normalised so that 0 is exactly on the bound
 function clauseMargin(v, lo, hi){
@@ -10113,10 +11132,10 @@ window.__navShot = function (name, maxW, tSec, jpegQ){
   const W = renderer.domElement.width, H = renderer.domElement.height;
   const saveT = waterMat.uniforms.uTime.value;
   if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec;
-                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); }
+                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); updateFish(tSec); }
   const px = canvasRead(pr, W, H);
   waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
-  updateYachts(saveT);
+  updateYachts(saveT); updateFish(saveT);
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const ctx = c.getContext('2d'), img = ctx.createImageData(W, H);
   for (let y = 0; y < H; y++){
@@ -10157,7 +11176,7 @@ window.__navYachtColour = function (name, tSec, boxW, boxH){
   const BW = boxW || 22, BH = boxH || 9;
   const saveTime = waterMat.uniforms.uTime.value;
   if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec;
-                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); }
+                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); updateFish(tSec); }
   const CLS = ['hull', 'teak', 'rig', 'trim', 'under', 'glass', 'rode', 'boom'];
   const out = withIdSize(W, H, () => {
     idPass(pr.p, pr.t, pr.fov);   const ids = Uint8Array.from(idBuf);
@@ -10253,7 +11272,7 @@ window.__navYachtColour = function (name, tSec, boxW, boxH){
   });
   waterMat.uniforms.uTime.value = saveTime;
   seaFloorMat.uniforms.uTime.value = saveTime;
-  updateYachts(saveTime);
+  updateYachts(saveTime); updateFish(saveTime);
   renderer.info.reset();
   return out;
 };
@@ -10356,7 +11375,7 @@ window.__navYachtMotion = function (t0, dt){
     deltas.push(d);
   }
   waterMat.uniforms.uTime.value = save;
-  updateYachts(save);
+  updateYachts(save); updateFish(save);
   return JSON.parse(JSON.stringify({ dtSec: DT, frames, maxDisplacementBetweenFramesM: deltas }));
 };
 /* What the boats actually cost the ten framings that were placed before they existed.
@@ -10906,6 +11925,7 @@ function canvasRead(pr, W, H){
   waterMeshes[0].visible = waterMeshes[1].visible = false;
   renderReflection();
   waterMeshes[0].visible = waterMeshes[1].visible = true;
+  renderSubmerged();
   renderer.render(scene, camera);
   const px = new Uint8Array(W * H * 4);
   gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
@@ -11185,6 +12205,7 @@ window.__navFrameCost = function (n, W, H){
     waterMeshes[0].visible = waterMeshes[1].visible = false;
     renderReflection();
     waterMeshes[0].visible = waterMeshes[1].visible = true;
+    renderSubmerged();
     renderer.render(scene, camera);
   };
   const sync = () => { renderer.setRenderTarget(null); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one); };
@@ -11247,7 +12268,7 @@ window.__navWaterMaps = function (name, tSec){
   const W = renderer.domElement.width, H = renderer.domElement.height;
   const saveTime = waterMat.uniforms.uTime.value;
   if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec;
-                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); }
+                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); updateFish(tSec); }
   const pack = buf => {
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const ctx = cv.getContext('2d'), im = ctx.createImageData(W, H);
@@ -11272,7 +12293,7 @@ window.__navWaterMaps = function (name, tSec){
   });
   waterMat.uniforms.uTime.value = saveTime;
   seaFloorMat.uniforms.uTime.value = saveTime;
-  updateYachts(saveTime);
+  updateYachts(saveTime); updateFish(saveTime);
   renderer.info.reset();
   return out;
 };
@@ -11734,7 +12755,7 @@ window.__navBoxes = function (name, rects, tSec){
      Without this the id mask and the canvas would be one frame's pose apart and a
      rectangle meant for a topside could land on the water beside it. */
   if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec; seaFloorMat.uniforms.uTime.value = tSec;
-                           updateYachts(tSec); }
+                           updateYachts(tSec); updateFish(tSec); }
   const out = withIdSize(W, H, () => {
     idPass(pr.p, pr.t, pr.fov);  const ids = Uint8Array.from(idBuf);
     const px = canvasRead(pr, W, H);
@@ -11785,7 +12806,7 @@ window.__navBoxes = function (name, rects, tSec){
   });
   waterMat.uniforms.uTime.value = saveTime;
   seaFloorMat.uniforms.uTime.value = saveTime;
-  updateYachts(saveTime);
+  updateYachts(saveTime); updateFish(saveTime);
   renderer.info.reset();
   return out;
 };
@@ -12304,7 +13325,7 @@ window.__navWaterHue = function (name, tSec){
   const W = renderer.domElement.width, H = renderer.domElement.height;
   const saveT = waterMat.uniforms.uTime.value;
   if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec;
-                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); }
+                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); updateFish(tSec); }
   const out = withIdSize(W, H, () => {
     idPass(pr.p, pr.t, pr.fov);                    const ids = Uint8Array.from(idBuf);
     waterMat.uniforms.uDebug.value = 2;
@@ -12350,9 +13371,377 @@ window.__navWaterHue = function (name, tSec){
              bins: 'shelf = bed <= 8 m, deep = bed >= 15 m', regions: rep };
   });
   waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
-  updateYachts(saveT);
+  updateYachts(saveT); updateFish(saveT);
   renderer.info.reset();
   return out;
+};
+
+/* ---- 2b. the submerged image, A/B on one camera -----------------------------------
+   There is no photograph of this cove with a fish in it, so the question "does a
+   submerged object show through the water" is answered the only way it can be: by the
+   DIFFERENCE between two frames of the same framing, at the same time, with the composite
+   on and off. Nothing else in the page moves between them - same swell phase, same boat
+   pose, same fish pose - so every pixel that changes changed because a submerged object
+   is behind it, and every pixel that does not is bit-identical to the build before this
+   round.
+
+   Restricted to pixels the id pass calls WATER, and it reports the out-of-water count as
+   well: a nonzero count there would mean the composite is leaking onto a hull or a cliff
+   and the item is wrong.
+
+   `byDepth` is the measurement CONVENTIONS asks for on the attenuation itself. The change
+   is binned on the water's own column at that fragment, read from the uDebug == 2 depth
+   map, so what comes back is how much a submerged object is worth through 1 m of water,
+   through 4 m, through 10 m. It must fall, and it must fall like exp(-uExt * path). */
+window.__navSubmerged = function (name, tSec){
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec;
+                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); updateFish(tSec); }
+  const out = withIdSize(W, H, () => {
+    idPass(pr.p, pr.t, pr.fov);                    const ids = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 2;
+    idPass(pr.p, pr.t, pr.fov, 'foam');            const dep = Uint8Array.from(idBuf);
+    waterMat.uniforms.uDebug.value = 0;
+    waterMat.uniforms.uSubAmt.value = 1.0;
+    const on = Uint8Array.from(canvasRead(pr, W, H));
+    waterMat.uniforms.uSubAmt.value = 0.0;
+    const off = Uint8Array.from(canvasRead(pr, W, H));
+    waterMat.uniforms.uSubAmt.value = 1.0;
+    const BINS = [1, 2, 3, 4, 6, 8, 12, 20, 40, 80];
+    const bin = BINS.map(() => ({ n: 0, ch: 0, sum: 0 }));
+    let waterPx = 0, changed = 0, sum = 0, mx = 0, other = 0, otherSum = 0, otherMax = 0, otherEdge = 0;
+    const otherIds = {}, IDNAME = {}; for (const k in ID) IDNAME[ID[k]] = k.toLowerCase();
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (let i = 0; i < W * H; i++){
+      const d = Math.max(Math.abs(on[i * 4] - off[i * 4]),
+                         Math.abs(on[i * 4 + 1] - off[i * 4 + 1]),
+                         Math.abs(on[i * 4 + 2] - off[i * 4 + 2]));
+      if (ids[i * 4] !== ID.WATER){
+        if (d >= 1){
+          other++; otherSum += d; if (d > otherMax) otherMax = d;
+          const nm = IDNAME[ids[i * 4]] || ('id' + ids[i * 4]);
+          otherIds[nm] = (otherIds[nm] || 0) + 1;
+          // is it on the boundary of a water pixel? an antialiasing edge always is
+          const px = i % W, py = (i / W) | 0;
+          let touch = 0;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++){
+            const jx = px + dx, jy = py + dy;
+            if (jx < 0 || jx >= W || jy < 0 || jy >= H) continue;
+            if (ids[(jy * W + jx) * 4] === ID.WATER) touch = 1;
+          }
+          otherEdge += touch;
+        }
+        continue;
+      }
+      waterPx++;
+      const wcol = dep[i * 4 + 1] / 255 * 8;                    // the fragment's own column, m
+      let b = 0; while (b < BINS.length - 1 && wcol > BINS[b]) b++;
+      bin[b].n++;
+      if (d >= 1){
+        changed++; sum += d; if (d > mx) mx = d;
+        bin[b].ch++; bin[b].sum += d;
+        const px = i % W, py = (i / W) | 0;
+        if (px < x0) x0 = px; if (px > x1) x1 = px;
+        if (py < y0) y0 = py; if (py > y1) y1 = py;
+      }
+    }
+    return {
+      framing: name, time: +waterMat.uniforms.uTime.value.toFixed(2), canvasPx: [W, H],
+      waterPx, changedPx: changed, changedFracOfWater: +(changed / Math.max(waterPx, 1)).toFixed(5),
+      meanDeltaOnChanged: changed ? +(sum / changed).toFixed(2) : 0, maxDeltaLevels: mx,
+      /* Pixels the id pass does not call water that still moved. They are the antialiased
+         boundary between a hull and the water beside it: the id target is not antialiased
+         and the canvas is, so an edge pixel carries some water and is classed as hull. The
+         mean and the maximum are reported so that claim is checkable rather than asserted -
+         a leak of the composite onto a dry surface would show a large mean over a compact
+         area, an edge artefact shows a thin border at a modest level. */
+      changedOutsideWaterPx: other,
+      outsideMeanDelta: other ? +(otherSum / other).toFixed(2) : 0,
+      outsideMaxDelta: otherMax, outsideById: otherIds,
+      outsideTouchingWaterPx: otherEdge,
+      bboxOfChange: changed ? [x0, H - 1 - y1, x1 - x0 + 1, y1 - y0 + 1] : null,
+      byColumnM: BINS.map((b, k) => ({ upToM: b, waterPx: bin[k].n, changedPx: bin[k].ch,
+        meanDelta: bin[k].ch ? +(bin[k].sum / bin[k].ch).toFixed(2) : 0 }))
+    };
+  });
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT); updateFish(saveT);
+  renderer.info.reset();
+  return out;
+};
+
+/* ---- 2b-ii. the depth attenuation, on rendered pixels ----------------------------
+   The item asks for the attenuation to be shown VARYING WITH DEPTH, and the honest
+   instrument is a population of objects of one albedo standing at many depths - which is
+   what a school of one species is. Every individual's centre is projected to its own
+   pixel, the A/B pair is read there, and the difference is binned on that individual's own
+   water path: the length of the sight line from the camera to the fish that lies below
+   y = 0, which is exactly the length subColumn integrates.
+
+   Within one species the albedo is fixed, so `meanAbsDelta` against `pathM` IS the
+   transmission curve. It must fall, and `impliedExtPerM` reports the decay constant the
+   bins imply, to be read against uExt of (0.455, 0.126, 0.0205) per metre - a luminance-
+   weighted mean of about 0.16/m, so a 4 m increase in path should cost roughly half. */
+window.__navSubDepth = function (name, tSec){
+  if (!fishMeshes.length) return { error: 'no fish built' };
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  if (tSec !== undefined){ waterMat.uniforms.uTime.value = tSec;
+                           seaFloorMat.uniforms.uTime.value = tSec; updateYachts(tSec); updateFish(tSec); }
+  waterMat.uniforms.uSubAmt.value = 1.0;
+  const on = Uint8Array.from(canvasRead(pr, W, H));
+  /* And the submerged image itself, straight out of the target the last render wrote, as
+     linear radiance. The A/B on the canvas is confounded and this is not: the difference
+     two frames make depends on what is BEHIND the fish, so a silver salema over a dark
+     meadow moves more pixels than the same fish over a bright shelf and the canvas number
+     mixes attenuation with background contrast. What the pass writes carries no background
+     at all - it is the radiance leaving the fish, already integrated over its own column -
+     so radiance against path IS exp(-uExt * path) and nothing else. */
+  const SW = subTarget.width, SH = subTarget.height;
+  const raw = new Uint16Array(SW * SH * 4);
+  let rawOk = true;
+  try { renderer.readRenderTargetPixels(subTarget, 0, 0, SW, SH, raw); }
+  catch (e){ rawOk = false; }
+  renderer.setRenderTarget(null);
+  const h2f = (h) => {
+    const s = (h & 0x8000) ? -1 : 1, e = (h & 0x7C00) >> 10, f = h & 0x03FF;
+    if (e === 0) return s * 6.103515625e-5 * (f / 1024);
+    if (e === 31) return f ? NaN : s * Infinity;
+    return s * Math.pow(2, e - 15) * (1 + f / 1024);
+  };
+  waterMat.uniforms.uSubAmt.value = 0.0;
+  const off = Uint8Array.from(canvasRead(pr, W, H));
+  waterMat.uniforms.uSubAmt.value = 1.0;
+  const sp = camera.position.clone(), st = controls.target.clone(),
+        sf = camera.fov, sa = camera.aspect;
+  camera.position.fromArray(pr.p); controls.target.fromArray(pr.t);
+  camera.fov = pr.fov; camera.aspect = W / H; camera.updateProjectionMatrix();
+  camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+  const v = new THREE.Vector3();
+  const BINS = [1, 2, 4, 7, 11, 16, 24, 40, 80, 1e9];
+  const out = {};
+  for (const S of fishMeshes){
+    const bins = BINS.map(() => ({ n: 0, d: 0, on: 0, off: 0, path: 0,
+                                   rn: 0, ry: 0, rr: 0, rg: 0, rb: 0 }));
+    let seen = 0;
+    for (const f of S.F){
+      v.copy(f.p).project(camera);
+      const ix = Math.round((v.x * 0.5 + 0.5) * W), iy = Math.round((v.y * 0.5 + 0.5) * H);
+      if (v.z > 1 || ix < 0 || ix >= W || iy < 0 || iy >= H) continue;
+      /* A 3x3 around the projected centre and the largest difference in it, not the centre
+         pixel alone. A 12 cm fish at 40 m is two pixels across and antialiased on both of
+         them, so a single tap lands off the body about as often as on it and returns 0 for
+         a fish that is plainly there. The maximum over the neighbourhood is the fish's own
+         contrast; the mean over one pixel is a coin toss. */
+      let d = 0, lOn = 0, lOff = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++){
+        const jx = ix + dx, jy = iy + dy;
+        if (jx < 0 || jx >= W || jy < 0 || jy >= H) continue;
+        const i = (jy * W + jx) * 4;
+        const a1 = 0.2126 * on[i] + 0.7152 * on[i + 1] + 0.0722 * on[i + 2];
+        const b1 = 0.2126 * off[i] + 0.7152 * off[i + 1] + 0.0722 * off[i + 2];
+        if (Math.abs(a1 - b1) >= d){ d = Math.abs(a1 - b1); lOn = a1; lOff = b1; }
+      }
+      // the water path: the part of the camera-to-fish segment below the still surface
+      const C = camera.position, len = C.distanceTo(f.p);
+      const t0 = C.y > 0 ? C.y / Math.max(C.y - f.p.y, 1e-4) : 0;
+      const path = len * Math.max(1 - t0, 0);
+      let b = 0; while (b < BINS.length - 1 && path > BINS[b]) b++;
+      const B = bins[b];
+      B.n++; B.d += d; B.on += lOn; B.off += lOff; B.path += path;
+      // the same fish in the submerged image, as linear radiance, background-free
+      if (rawOk){
+        const sx = Math.min(SW - 1, Math.max(0, Math.round((v.x * 0.5 + 0.5) * SW)));
+        const sy = Math.min(SH - 1, Math.max(0, Math.round((v.y * 0.5 + 0.5) * SH)));
+        let best = -1, br = 0, bg = 0, bb = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++){
+          const jx = sx + dx, jy = sy + dy;
+          if (jx < 0 || jx >= SW || jy < 0 || jy >= SH) continue;
+          const q = (jy * SW + jx) * 4;
+          if (h2f(raw[q + 3]) < 0.5) continue;                 // no fish under this texel
+          const r = h2f(raw[q]), g = h2f(raw[q + 1]), bl = h2f(raw[q + 2]);
+          const y = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+          if (y > best){ best = y; br = r; bg = g; bb = bl; }
+        }
+        if (best >= 0){ B.rn++; B.ry += best; B.rr += br; B.rg += bg; B.rb += bb; }
+      }
+      seen++;
+    }
+    const rows = BINS.map((u, k) => bins[k].n ? {
+      pathUpToM: u === 1e9 ? null : u, fish: bins[k].n,
+      meanPathM: +(bins[k].path / bins[k].n).toFixed(2),
+      meanAbsDelta: +(bins[k].d / bins[k].n).toFixed(2),
+      meanLumWith: +(bins[k].on / bins[k].n).toFixed(1),
+      meanLumWithout: +(bins[k].off / bins[k].n).toFixed(1),
+      hitInImage: bins[k].rn,
+      meanRadiance: bins[k].rn ? +(bins[k].ry / bins[k].rn).toFixed(5) : null,
+      meanRadianceRGB: bins[k].rn ? [+(bins[k].rr / bins[k].rn).toFixed(5),
+                                     +(bins[k].rg / bins[k].rn).toFixed(5),
+                                     +(bins[k].rb / bins[k].rn).toFixed(5)] : null
+    } : null).filter(Boolean);
+    /* Two decay constants, from the two instruments. `impliedExtPerM` is off the canvas
+       A/B and is confounded by the background; `impliedExtFromImagePerM` is off the
+       submerged image and is not. Read the second against uExt luminance-weighted, which
+       for (0.455, 0.126, 0.0205) is 0.188 per metre. */
+    const fit = (get) => {
+      const pts = rows.filter(r => get(r) > 0);
+      if (pts.length < 2) return null;
+      const a1 = pts[0], b1 = pts[pts.length - 1];
+      if (b1.meanPathM <= a1.meanPathM) return null;
+      return +(Math.log(get(a1) / get(b1)) / (b1.meanPathM - a1.meanPathM)).toFixed(4);
+    };
+    out[S.sp.key] = { fishInFrame: seen, of: S.F.length, rows,
+                      impliedExtPerM: fit(r => r.meanAbsDelta),
+                      impliedExtFromImagePerM: fit(r => r.meanRadiance) };
+  }
+  camera.position.copy(sp); controls.target.copy(st);
+  camera.fov = sf; camera.aspect = sa;
+  camera.updateProjectionMatrix(); camera.lookAt(controls.target);
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT); updateFish(saveT);
+  renderer.info.reset();
+  return { framing: name, canvasPx: [W, H], uExt: waterMat.uniforms.uExt.value.toArray(),
+           species: out };
+};
+
+/* ---- 2c. the fish, measured over time rather than looked at ----------------------
+   No photograph exists, so every claim about the fish is an invariant checked in code:
+
+   - **present and moving**: every individual's world position at three clocks at least
+     3 s apart, and the per-fish displacement between them. `stillFish` is the count that
+     did not move by 1 cm, and it must be zero.
+   - **inside water and above the bed**: y below the still surface and above bedAt at its
+     own x,z, for every fish at every clock. `outOfWater` and `belowBed` must be zero.
+   - **no two individuals share a phase**: the smallest pairwise gap in tail-beat phase
+     over every fish in the page, in radians, and the same for the beat frequency.
+   - **school centroids on non-repeating paths**: each school's centroid is sampled over
+     ten minutes and every lag from 3 s to 300 s is searched for one that reproduces it.
+     `nearestRepeatM` is the closest any lag comes, in metres; a path with a period would
+     return 0 at that period. The frequencies are in pairwise irrational ratio, so there
+     is no period to find and the number is a distance, not a proof by assertion.
+   - **turns as a body**: the spread of individual headings inside one school. A school
+     whose fish point in random directions is a swarm; these are polarised, and the
+     number is the mean angle to the school's own heading. */
+window.__navFish = function (times, opts){
+  if (!fishMeshes.length) return { error: 'no fish built' };
+  const O = opts || {};
+  const T = times && times.length ? times : [0, 3.5, 7.0];
+  const saveT = waterMat.uniforms.uTime.value;
+  const clocks = [], pos = [];
+  let outOfWater = 0, belowBed = 0, outOfSea = 0;
+  for (const t of T){
+    updateFish(t);
+    const snap = [];
+    for (const S of fishMeshes) for (const f of S.F){
+      const p = f.p;
+      snap.push(p.x, p.y, p.z);
+      if (p.y >= 0) outOfWater++;
+      if (p.y <= bedAt(p.x, p.z)) belowBed++;
+      if (!inSea(p.x, p.z)) outOfSea++;
+    }
+    pos.push(snap);
+    clocks.push({ t, fish: snap.length / 3 });
+  }
+  // movement between consecutive clocks
+  const moves = [];
+  for (let k = 1; k < pos.length; k++){
+    const a = pos[k - 1], b = pos[k];
+    let still = 0, mn = 1e9, mean = 0, mxd = 0;
+    for (let i = 0; i < a.length; i += 3){
+      const d = Math.hypot(b[i] - a[i], b[i + 1] - a[i + 1], b[i + 2] - a[i + 2]);
+      if (d < 0.01) still++;
+      if (d < mn) mn = d;
+      if (d > mxd) mxd = d;
+      mean += d;
+    }
+    moves.push({ from: T[k - 1], to: T[k], stillFish: still,
+                 minM: +mn.toFixed(3), meanM: +(mean / (a.length / 3)).toFixed(3),
+                 maxM: +mxd.toFixed(3) });
+  }
+  // phase and frequency separation, over every fish in the page
+  const allPh = [], allFq = [];
+  for (const S of fishMeshes){
+    const ph = S.mesh.geometry.getAttribute('aPhase').array;
+    const fq = S.mesh.geometry.getAttribute('aFreq').array;
+    for (let i = 0; i < S.F.length; i++){ allPh.push(ph[i]); allFq.push(fq[i]); }
+  }
+  const gap = (arr) => { const s = arr.slice().sort((a, b) => a - b); let g = 1e9;
+    for (let i = 1; i < s.length; i++) g = Math.min(g, s[i] - s[i - 1]); return g; };
+  // school paths: is there a lag that reproduces one
+  const paths = [];
+  const SL = window.__navFishSchools();
+  for (const s of (O.paths === false ? [] : SL)){
+    /* Lags from 10 s, not from 3. A lag shorter than the school's own turning time gives a
+       small number for a trivial reason - the centroid has barely moved - so a floor of 3 s
+       measured how slowly a school swims and not whether its path repeats. 10 s is longer
+       than the fastest school's own excursion time and shorter than any period a viewer
+       could hold in mind. The figure is reported against the path's own extent, because
+       "the closest any lag comes is 4 m" only means something beside "the path is 60 m
+       across": a periodic path returns 0 at its period whatever its size. */
+    const DT = 0.5, N = 1200, LAG0 = 20, LAG1 = 600;     // 600 s of path, lags 10 s to 300 s
+    const xs = new Float64Array(N + LAG1), zs = new Float64Array(N + LAG1);
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (let i = 0; i < N + LAG1; i++){
+      const v = window.__navFishCentroid(s.i, i * DT);
+      xs[i] = v.x; zs[i] = v.z;
+      if (i < N){ if (v.x < x0) x0 = v.x; if (v.x > x1) x1 = v.x;
+                  if (v.z < z0) z0 = v.z; if (v.z > z1) z1 = v.z; }
+    }
+    const extent = Math.hypot(x1 - x0, z1 - z0);
+    let best = 1e9, bestLag = 0;
+    for (let L = LAG0; L <= LAG1; L++){
+      let worst = 0;
+      for (let i = 0; i < N; i++){
+        const d = Math.hypot(xs[i + L] - xs[i], zs[i + L] - zs[i]);
+        if (d > worst){ worst = d; if (worst >= best) break; }
+      }
+      if (worst < best){ best = worst; bestLag = L * DT; }
+    }
+    paths.push({ school: s.i, key: s.key, radiusM: s.radiusM,
+                 nearestRepeatM: +best.toFixed(2), atLagS: bestLag,
+                 pathExtentM: +extent.toFixed(1),
+                 repeatOverExtent: +(best / Math.max(extent, 1e-6)).toFixed(3),
+                 searchedLagS: [LAG0 * DT, LAG1 * DT], windowS: N * DT });
+  }
+  // polarisation: how tightly one school points the same way
+  updateFish(T[0]);
+  const pol = [];
+  for (const S of fishMeshes){
+    for (const sc of S.schools){
+      /* The mean unit heading of a school, off the instance matrices themselves: column 0
+         of each matrix is the fish's own forward axis, because the body is built along +x.
+         |mean| is 1 when every fish points the same way and 0 when they point at random,
+         which is the polarisation order parameter a shoal is described by. */
+      let mx = 0, my = 0, mz = 0, n = 0;
+      const M = S.mesh.instanceMatrix.array;
+      for (let i = 0; i < sc.n; i++){
+        const idx = sc.i0 + i;
+        const L = Math.hypot(M[idx * 16], M[idx * 16 + 1], M[idx * 16 + 2]) || 1;
+        mx += M[idx * 16] / L; my += M[idx * 16 + 1] / L; mz += M[idx * 16 + 2] / L; n++;
+      }
+      const R = Math.hypot(mx, my, mz) / Math.max(n, 1);
+      pol.push({ key: S.sp.key, school: sc.i0, n,
+                 polarisation: +R.toFixed(4),
+                 meanAngleToSchoolDeg: +(Math.acos(Math.min(1, R)) * 180 / Math.PI).toFixed(1) });
+    }
+  }
+  waterMat.uniforms.uTime.value = saveT; updateFish(saveT);
+  return {
+    species: fishStats.species, totals: { fish: fishStats.totalFish,
+      triangles: fishStats.totalTriangles, drawCalls: fishStats.drawCalls },
+    clocks, moves,
+    minPhaseGapRad: +gap(allPh).toExponential(3),
+    minBeatFreqGapRadS: +gap(allFq).toExponential(3),
+    sharedPhases: allPh.length - new Set(allPh).size,
+    outOfWater, belowBed, outOfSea,
+    schoolPaths: paths, polarisation: pol,
+    repulsors: { count: window.__navRepulsors.length,
+                 interface: '{ x, y, z, r, k, tight } — world centre, radius m, ' +
+                            'displacement m at the centre, 0 moves the school 1 moves individuals' }
+  };
 };
 
 /* ---- 3. the angular talus at the crescent's corners, by A/B -----------------------
@@ -12463,7 +13852,7 @@ window.__navRegress = function (){
   const _pinFrame = PRESETS[REGRESS.frameFraming];
   waterMat.uniforms.uTime.value = REGRESS.t;
   seaFloorMat.uniforms.uTime.value = REGRESS.t;
-  updateYachts(REGRESS.t);
+  updateYachts(REGRESS.t); updateFish(REGRESS.t);
   if (_pinFrame) skyDome.position.fromArray(_pinFrame.p);
   const num = v => Math.abs(v) >= 1000 ? +v.toFixed(2) : +v.toFixed(4);
   const put = (k, v) => { out[k] = (typeof v === 'number' && isFinite(v)) ? num(v) : v; };
@@ -12668,12 +14057,13 @@ window.__navRegress = function (){
       window.__navPresetNow(REGRESS.frameFraming);
       waterMat.uniforms.uTime.value = REGRESS.t;
       seaFloorMat.uniforms.uTime.value = REGRESS.t;
-      updateYachts(REGRESS.t);
+      updateYachts(REGRESS.t); updateFish(REGRESS.t);
       skyDome.position.copy(camera.position);
       renderer.info.reset();
       waterMeshes[0].visible = waterMeshes[1].visible = false;
       renderReflection();
       waterMeshes[0].visible = waterMeshes[1].visible = true;
+      renderSubmerged();
       renderer.render(scene, camera);
       put('render.drawCalls', renderer.info.render.calls);
       put('render.triangles', renderer.info.render.triangles);
@@ -12684,14 +14074,60 @@ window.__navRegress = function (){
       camera.fov = sf; camera.updateProjectionMatrix(); updatePixScale();
       camera.lookAt(controls.target);
       waterMat.uniforms.uTime.value = sT; seaFloorMat.uniforms.uTime.value = sT;
-      updateYachts(sT);
+      updateYachts(sT); updateFish(sT);
       held = sHeld; flying = sFlying;
       renderer.info.reset();
     }
   }
+
+  /* ---- 12. the fish: what is built, and the three things that make it behaviour ----
+     Sizes, counts and colours so a later round cannot quietly redraw a species; the
+     phase separation, the path's nearest repeat and the school polarisation so a later
+     round cannot quietly turn behaviour back into a loop. Cheap: no render, one pose
+     evaluation per clock. The path search is NOT in here - it costs a second and this
+     handle is called in pairs - and lives in __navFish. */
+  if (typeof fishStats === 'object' && fishStats){
+    const F = window.__navFish([0, 3.5, 7.0], { paths: false });
+    put('fish.totalFish', F.totals.fish);
+    put('fish.totalTriangles', F.totals.triangles);
+    put('fish.drawCalls', F.totals.drawCalls);
+    /* In parts per million of a radian, because `put` rounds and 2.1e-5 was landing in this
+       table as 0 - a key that reads the same whether every phase is distinct or every phase
+       is shared cannot catch the regression it was written for. */
+    put('fish.minPhaseGapRadE6', Math.round(F.minPhaseGapRad * 1e6));
+    put('fish.minBeatFreqGapE6', Math.round(F.minBeatFreqGapRadS * 1e6));
+    put('fish.sharedPhases', F.sharedPhases);
+    put('fish.outOfWater', F.outOfWater);
+    put('fish.belowBed', F.belowBed);
+    put('fish.outOfSea', F.outOfSea);
+    for (const m of F.moves) put('fish.move.' + m.from + '-' + m.to + '.still', m.stillFish);
+    for (const m of F.moves) put('fish.move.' + m.from + '-' + m.to + '.meanM', m.meanM);
+    for (const s of F.species){
+      put('fish.' + s.key + '.count', s.count);
+      put('fish.' + s.key + '.schools', s.schools);
+      put('fish.' + s.key + '.lenMeanM', s.lenMeanM);
+      put('fish.' + s.key + '.lenMinM', s.lenMinM);
+      put('fish.' + s.key + '.lenMaxM', s.lenMaxM);
+      put('fish.' + s.key + '.triangles', s.triangles);
+      put('fish.' + s.key + '.homeDepthsM', s.homes.map(h => h.bedDepthM).join(','));
+    }
+    for (const p of F.polarisation)
+      put('fish.pol.' + p.key + '.' + p.school, p.polarisation);
+    /* And the crux itself, pinned. Two A/B pairs on two framings: the keel of a yacht in
+       4-6 m of water, which is the free test case round 17 left, and the damselfish
+       close-up. If a later round breaks the composite - a uniform renamed, a layer
+       dropped, the pass moved - these two numbers go to zero and the diff says so. */
+    for (const fr of ['yacht-large', 'fish-damsel', 'fish-salema', 'fish-smelt']){
+      if (!PRESETS[fr]) continue;
+      const s = window.__navSubmerged(fr, REGRESS.t);
+      put('sub.' + fr + '.changedPx', s.changedPx);
+      put('sub.' + fr + '.meanDelta', s.meanDeltaOnChanged);
+      put('sub.' + fr + '.maxDelta', s.maxDeltaLevels);
+    }
+  }
   waterMat.uniforms.uTime.value = _pinT;
   seaFloorMat.uniforms.uTime.value = _pinT;
-  updateYachts(_pinT);
+  updateYachts(_pinT); updateFish(_pinT);
   skyDome.position.copy(_pinSky);
   return out;
 };
@@ -12978,7 +14414,7 @@ function applyConditions(deep){
   applyWind();
   applyWater();
   if (deep) rebakeSun();
-  updateYachts(waterMat.uniforms.uTime.value);
+  updateYachts(waterMat.uniforms.uTime.value); updateFish(waterMat.uniforms.uTime.value);
 }
 
 /* ---- the panel. Sliders, no chrome, dismissible: the brief forbids a tourism interface
@@ -13471,13 +14907,13 @@ window.__navFleetColour = function (opts){
   })();
   const W = renderer.domElement.width, H = renderer.domElement.height;
   const saveT = waterMat.uniforms.uTime.value;
-  waterMat.uniforms.uTime.value = t; seaFloorMat.uniforms.uTime.value = t; updateYachts(t);
+  waterMat.uniforms.uTime.value = t; seaFloorMat.uniforms.uTime.value = t; updateYachts(t); updateFish(t);
   const rgb = canvasRead(off, W, H);
   for (const m of fleetMeshes) m.material = fleetKeyMat;
   const key = canvasRead(off, W, H);
   for (const m of fleetMeshes) m.material = fleetMat;
   waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
-  updateYachts(saveT);
+  updateYachts(saveT); updateFish(saveT);
   const NAMES = ['hull', 'deck', 'boot', 'tube', 'canvas', 'dark', 'raft', 'wash'];
   const regions = {};
   for (let c = 0; c < NAMES.length; c++){
@@ -13534,6 +14970,12 @@ function onResize(){
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   updatePixScale();
+  /* The submerged image follows the drawing buffer, capped at 2048 across. It is sampled
+     in NDC, so its size changes only how finely the image is resolved and never where a
+     texel lands; the cap bounds a half-float RGBA allocation at DPR 2. */
+  const sw = Math.min(2048, Math.max(64, renderer.domElement.width));
+  const shh = Math.max(64, Math.round(sw * renderer.domElement.height / Math.max(renderer.domElement.width, 1)));
+  if (subTarget.width !== sw || subTarget.height !== shh) subTarget.setSize(sw, shh);
 }
 window.addEventListener('resize', onResize);
 onResize();
@@ -13561,13 +15003,14 @@ function frame(){
   enforceHeld();
   waterMat.uniforms.uTime.value = t;
   seaFloorMat.uniforms.uTime.value = t;
-  updateYachts(t);
+  updateYachts(t); updateFish(t);
   skyDome.position.copy(camera.position);
 
   renderer.info.reset();
   waterMeshes[0].visible = waterMeshes[1].visible = false;
   renderReflection();
   waterMeshes[0].visible = waterMeshes[1].visible = true;
+  renderSubmerged();
   renderer.render(scene, camera);
 
   frames++;
