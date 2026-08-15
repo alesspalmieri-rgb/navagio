@@ -8779,7 +8779,11 @@ function fleetLoop(x, z, T, k){
            minDepthM: +minD.toFixed(2), minWallDistM: +minW.toFixed(2) };
 }
 
-const FLEET = { density: 0, wally: 1 };
+// Density 2 is the shipped default: BRIEF's first frame asks for a populated cove,
+// and the brief's own constraint is low counts with rich behaviour rather than a
+// boat queue. At 2 that is 7 people and 2 journeys. Density 0 remains the state
+// every colour ratio was solved at and the state __navRegress() must be read at.
+const FLEET = { density: 2, wally: 1 };
 const FLEET_RANGE = { density: [0, FLEET_MAX, 1] };
 const FJOURNEY = [];
 let fleetMeshes = [], fleetSpdAttr = [], fleetSunAttr = [], fleetStats = null;
