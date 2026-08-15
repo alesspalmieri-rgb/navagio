@@ -3512,6 +3512,42 @@ const subTarget = new THREE.WebGLRenderTarget(1440, 841, {
 subTarget.texture.minFilter = subTarget.texture.magFilter = THREE.LinearFilter;
 subTarget.texture.generateMipmaps = false;
 
+/* ---- ring wakes: the ONE surface term this round adds, and it stays here ----------
+   CONVENTIONS gives WaterSurface the sea surface mesh, its shader and all surface
+   uniforms. `BRIEF.md` asks the people for "overlapping rings rather than remaining
+   fixed dots", and a ring is a surface term, so it is declared, owned and evaluated
+   here; People publishes an emitter list through `waterSetRings` below and touches no
+   uniform of its own.
+
+   What a ring is, physically: a train of short gravity waves radiating from a body
+   that is moving at the surface. One wavelength is picked and everything else follows
+   from it rather than being typed — L = 1.35 m, so k = 2*PI/L = 4.654 /m, the deep-water
+   celerity is c = sqrt(g/k) = 1.452 m/s and omega = k*c = 6.757 rad/s. The train is
+   `A * env(r) * sin(k*r - omega*t + phase)`, so successive crests leave the swimmer at
+   1.45 m/s and two swimmers 8 m apart interfere where their envelopes overlap, which is
+   what "overlapping rings" means and is not something a decal can do.
+
+   Only the SLOPE is added, and only to the normal — the ring never displaces the mesh.
+   Two reasons, both measurable rather than aesthetic: the surface mesh's vertex spacing
+   is metres, so a 1.35 m wave would alias in the geometry while it resolves perfectly in
+   the normal; and slope is what a ring is seen by, since the water's Fresnel, its
+   glitter and its refraction all key on the normal. The neglected term is the envelope's
+   own derivative, d(env)/dr * sin(...), which stands at env/L_decay = 1/3.2 against the
+   kept term's k = 4.654, i.e. 6.7 % of the slope; declared, not hidden.
+
+   Zero cost when nobody is in the water. `uRingBound.w` is 0 at density 0 and the
+   function returns on a uniform branch before it touches the array, so the shipped
+   default state is bit-identical to the build this round started from — which is what
+   the before/after `__navRegress()` pair proves rather than asserts. */
+const WATER_RING_MAX = 8;
+const WATER_RING_L = 1.35;                                   // wavelength, metres
+const WATER_RING_K = 2 * Math.PI / WATER_RING_L;             // 4.6543 /m
+const WATER_RING_W = Math.sqrt(9.80665 * WATER_RING_K);      // 6.7568 rad/s
+const WATER_RING_R = 9.0;                                    // outer reach of one train
+const WATER_RING_LD = 3.2;                                   // amplitude e-folding, metres
+const WATER_RING_SLOTS = [];
+for (let i = 0; i < WATER_RING_MAX; i++) WATER_RING_SLOTS.push(new THREE.Vector4(0, 0, 0, 0));
+
 const waterMat = new THREE.ShaderMaterial({
   fog: false, transparent: true, depthWrite: true, side: THREE.DoubleSide,
   polygonOffset: true, polygonOffsetFactor: -1.0, polygonOffsetUnits: -2.0,
@@ -3668,7 +3704,12 @@ const waterMat = new THREE.ShaderMaterial({
     uReflJit: { value: new THREE.Vector2(0.40, 0.69) },
     // 0 in every rendered frame. __navFoam raises it for one off-screen pass so the swash
     // band's coverage is a counted number rather than a builder's impression of a frame.
-    uDebug: { value: 0 }
+    uDebug: { value: 0 },
+    /* Ring emitters: xy the world centre, z the amplitude in metres, w the train's own
+       phase. `uRingBound` is xy the centre of the active set, z its reach and w the
+       switch — 0 whenever nothing is in the water, and 0 is a bit-exact no-op. */
+    uRing: { value: WATER_RING_SLOTS },
+    uRingBound: { value: new THREE.Vector4(0, 0, 0, 0) }
   },
   vertexShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
     varying vec3 vW;
@@ -3699,6 +3740,33 @@ const waterMat = new THREE.ShaderMaterial({
     uniform vec2 uReflJit;
     uniform sampler2D uRefl;
     uniform sampler2D uSub;
+    uniform vec4 uRing[${WATER_RING_MAX}];
+    uniform vec4 uRingBound;
+
+    /* The ring term. Two early-outs before the array is touched: a uniform branch that
+       is taken whole-frame whenever nobody is in the water, and a bound test so the
+       loop is only paid inside the disc the emitters actually reach. fp is the same
+       pixel footprint the chop bands are weighted by, and the train is faded out on it
+       for the same reason: a 1.35 m crest under a 1.35 m pixel is aliasing, not a wake. */
+    vec2 ringSlope(vec2 p, float t, float fp){
+      if (uRingBound.w < 0.5) return vec2(0.0);
+      if (distance(p, uRingBound.xy) > uRingBound.z) return vec2(0.0);
+      float filt = 1.0 / (1.0 + pow(fp / 0.42, 2.0) * 5.5);
+      if (filt < 0.004) return vec2(0.0);
+      vec2 s = vec2(0.0);
+      for (int i = 0; i < ${WATER_RING_MAX}; i++){
+        vec4 e = uRing[i];
+        vec2 d = p - e.xy;
+        float r = max(length(d), 1e-3);
+        // an inactive slot carries amplitude 0 and contributes exactly nothing
+        float env = e.z * exp(-r * ${(1 / WATER_RING_LD).toFixed(6)})
+                  * (1.0 - smoothstep(${(WATER_RING_R * 0.55).toFixed(3)}, ${WATER_RING_R.toFixed(3)}, r))
+                  * smoothstep(0.0, 0.55, r);
+        s += (env * ${WATER_RING_K.toFixed(5)})
+           * cos(${WATER_RING_K.toFixed(5)} * r - ${WATER_RING_W.toFixed(5)} * t + e.w) * (d / r);
+      }
+      return s * filt;
+    }
 
     float ggx(float ndh, float a){ float a2 = a * a; float d = ndh * ndh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-9); }
     float smithG(float ndv, float ndl, float a){
@@ -3752,7 +3820,7 @@ const waterMat = new THREE.ShaderMaterial({
       float gain = catsPaw * (0.85 + 0.9 * smoothstep(9.0, 1.2, depthS)) * uChop;
       vec2 cs; float lost;
       chopField(p, uTime, fp, gain, cs, lost);
-      vec2 slope = sg + cs;
+      vec2 slope = sg + cs + ringSlope(p, uTime, fp);
       vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
       if (!gl_FrontFacing) N = -N;
 
@@ -4257,6 +4325,53 @@ const waterMat = new THREE.ShaderMaterial({
       gl_FragColor.a = max(alpha, foam * 0.9);
     }`
 });
+
+/* ---- the ring emitters' only entry point, and the single-owner rule kept -----------
+   People calls this and nothing else: it never names a uniform, never sizes the array
+   and never decides what a ring looks like. What it hands over is a list of
+   `{ x, z, amp, phase }` in world metres; WaterSurface picks the `WATER_RING_MAX`
+   strongest, packs them, computes the bound the shader early-outs on, and switches the
+   term off when the list is empty.
+
+   The selection is by amplitude and by index, never by distance to the camera: a
+   measurement handle that moves the camera between the two halves of an A/B pair would
+   otherwise change the water under it, and every colour number in this page is read
+   exactly that way. */
+let waterRingsOn = true, waterRingCount = 0;
+function waterSetRings(list){
+  const U = waterMat.uniforms.uRing.value, B = waterMat.uniforms.uRingBound.value;
+  const L = (waterRingsOn && list) ? list.slice() : [];
+  L.sort((a, b) => (b.amp - a.amp) || (a.i - b.i));
+  const n = Math.min(L.length, WATER_RING_MAX);
+  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+  for (let i = 0; i < WATER_RING_MAX; i++){
+    if (i < n){
+      const e = L[i];
+      U[i].set(e.x, e.z, e.amp, e.phase);
+      if (e.x < x0) x0 = e.x; if (e.x > x1) x1 = e.x;
+      if (e.z < z0) z0 = e.z; if (e.z > z1) z1 = e.z;
+    } else U[i].set(0, 0, 0, 0);
+  }
+  waterRingCount = n;
+  if (!n) B.set(0, 0, 0, 0);
+  else B.set(0.5 * (x0 + x1), 0.5 * (z0 + z1),
+             0.5 * Math.hypot(x1 - x0, z1 - z0) + WATER_RING_R, 1);
+}
+/* The term's own switch, for a bracketed A-B-A on frame cost. It is the only way to
+   price this item: what it costs is the difference between a frame with the rings and
+   a frame without them on one tab. */
+window.__navRings = function (v){
+  if (v !== undefined){ waterRingsOn = !!v; if (!waterRingsOn) waterSetRings([]); }
+  const B = waterMat.uniforms.uRingBound.value;
+  return { on: waterRingsOn, active: waterRingCount, slots: WATER_RING_MAX,
+           wavelengthM: WATER_RING_L, celerityMS: +(WATER_RING_W / WATER_RING_K).toFixed(4),
+           omegaRadS: +WATER_RING_W.toFixed(4), reachM: WATER_RING_R,
+           decayM: WATER_RING_LD,
+           bound: [+B.x.toFixed(2), +B.y.toFixed(2), +B.z.toFixed(2), B.w],
+           emitters: waterMat.uniforms.uRing.value.slice(0, Math.max(waterRingCount, 0))
+             .map(v4 => ({ x: +v4.x.toFixed(2), z: +v4.y.toFixed(2),
+                           ampM: +v4.z.toFixed(4), phase: +v4.w.toFixed(3) })) };
+};
 
 /* --- water geometry: dense cove grid + a seam-sharing skirt to the horizon --- */
 const waterMeshes = [];
@@ -6217,6 +6332,13 @@ let yachtSub = null, yachtSubTris = 0;
    poses the boats, and the fleet has to be posed by the same call - see the note on
    the hook at the end of section 10. */
 let fleetTick = null;
+/* And the People component's own step, installed by section 10.5. It runs AFTER the
+   fleet inside this same call, because a swimmer's route is anchored to a hull's live
+   pose and a hull's shadow repulsor is placed from where that hull actually is. Every
+   caller in this file already pairs `updateYachts(t)` with `updateFish(t)`, so the
+   chain people -> repulsors -> fish holds at every one of them with no second call
+   site to keep in step. */
+let peopleTick = null;
 const Y_M = [new THREE.Matrix4(), new THREE.Matrix4()];
 const Y_N = [new THREE.Matrix3(), new THREE.Matrix3()];
 const Y_STEMD = [new THREE.Vector3(), new THREE.Vector3()];
@@ -6327,7 +6449,8 @@ function yachtPose(i, t){
 }
 function updateYachts(t){ Y_UNIF.uMirT.value = t;
   for (let i = 0; i < YACHTS.length; i++) yachtPose(i, t);
-  if (fleetTick) fleetTick(t); }
+  if (fleetTick) fleetTick(t);
+  if (peopleTick) peopleTick(t); }
 
 /* Distance from a point to a boat's solid, in metres, negative inside it, taken on
    the hull's own curves and its rig envelope rather than on a box. The framing
@@ -9073,6 +9196,1399 @@ fleetUpdate(0);
 
 
 /* ---------------------------------------------------------------------
+   10.5  PEOPLE  (owns the snorkellers and the swimmers: their routes, their
+         action cycles, their two meshes, the ring emitters it publishes to
+         WaterSurface and the repulsor list the fish read)
+   ---------------------------------------------------------------------
+
+   BRIEF.md, LIVING WORLD, three clauses read literally:
+
+     "snorkelers peering into the clear water"
+     "swimmers slip off an anchored boat and spread toward the wreck and the
+      meadow edge, regroup and climb back aboard"
+     "people wade the steep shingle, stumble on loose stones, stand in the hull's
+      shade, walk the berm and swim back, creating overlapping rings rather than
+      remaining fixed dots"
+
+   and the rule that governs the count: "protect the paradise mood through low
+   counts and rich behaviour". Six to ten people, every one of them on a cycle
+   with its own length, and no two anywhere on the same phase.
+
+   ---- what this component owns and what it does not -----------------------------
+
+   - It owns two InstancedMeshes and one program. Nothing else in the page draws a
+     person, and at density 0 both meshes carry count = 0 and visible = false, so
+     they cost no draw call and no triangle. That is what keeps __navRegress()
+     unchanged, by construction rather than by promise.
+   - It owns NO surface term. The rings the brief asks for are a property of the sea
+     surface and CONVENTIONS gives that to WaterSurface; what this component produces
+     is a list of emitters, handed over through waterSetRings, and it never names a
+     water uniform.
+   - It owns NO fish behaviour. What it produces is window.__navRepulsors, round 23's
+     declared interface, rebuilt from scratch on every tick.
+
+   ---- above and below the surface, from one geometry ----------------------------
+
+   A snorkeller is mostly submerged and the parts that read are not: the brief's own
+   picture is a dark body under water with a bright snorkel and a mask above it and
+   fins that break the surface. Round 23 built the composite that carries submerged
+   geometry up through the water with the right attenuation, and it is a LAYER, so a
+   body that crosses the waterline cannot live on one side of it.
+
+   So one geometry, one program, two meshes and one instance buffer written once:
+
+     people-sub   on SUBMERGED_LAYER, keeps the fragments BELOW the local surface and
+                  shades them with subColumn - the same three terms the fish and the
+                  keels take, so a swimmer at 1.2 m and a damselfish at 8 m lose the
+                  same red over the same path.
+     people-air   on layer 0, keeps the fragments ABOVE it and shades them directly.
+
+   The cut is per fragment against aWaterY, the swell height at that person's own x,z
+   evaluated on the CPU by ySwellAt - the same function the hulls heave on - so the
+   split follows the wave the water is actually drawing rather than a flat y = 0. The
+   two tests are exact complements, so every fragment is painted exactly once: there
+   is no seam and no doubled pixel.
+
+   ---- the cycle, and why it is a closed form -----------------------------------
+
+   Every measurement handle in this page pins uTime to an arbitrary value and re-reads
+   the frame, so a stateful walker would put a person in a different place each time a
+   colour was measured and would make three frames 3.5 s apart unreproducible.
+   peopleTick(t) is a pure function of t exactly like updateYachts(t) and
+   updateFish(t), and is called from the same place.
+
+   A route is a closed list of stations, each with a dwell and the state it is
+   travelled to the next one in. The cycle length is the sum of the dwells and of
+   every leg's own length over that leg's own speed, so it comes out of the solved
+   geometry rather than being typed, and two people who swim different distances have
+   different periods. Phases are drawn per person on top of that. Both are what
+   __navPeople reports as the pairwise separation.
+
+   ---- four things that are declared rather than claimed ------------------------
+
+   - The wreck is ON THE SAND. It is beached at (-47, 152) with its foot at y = 3.10,
+     so "stand in the hull's shade" is a station on the beach inside the shadow the
+     afternoon sun throws at bearing 85, found by marching until sunVisAt goes dark,
+     and "swim toward the wreck" means swimming shoreward until a swimmer can stand.
+   - `deck` stands on a BOAT, not on the ground. The station is the small Wally's own
+     boarding platform, carried by the live model matrix Y_M[0] every tick, so a
+     person on it swings with the hull instead of standing where the hull used to be.
+     Its route-solve position is the rest pose, because leg lengths have to be
+     constants for the cycle length to be one.
+   - The stumble is in the wade state and nowhere else. It is a lurch in the stance,
+     not a fall: a lateral shift on the loose shingle and the roll that goes with it,
+     weighted to exactly zero outside the wade legs. __navPeople reports its amplitude.
+   - The fins, mask and snorkel appear as the body goes horizontal and are collapsed
+     onto their own attachment points otherwise. That is not a dodge: a snorkeller
+     puts her fins on at the water's edge, and it is also what guarantees no blade is
+     ever below the sand a standing figure is standing on.
+   --------------------------------------------------------------------- */
+
+const PPL_MAX = 10;
+/* Human speeds, documented rather than picked: a comfortable recreational front crawl
+   is 0.65-0.80 m/s, wading through thigh-deep water on loose shingle is about half a
+   walking pace, and a beach walk is 1.0-1.1 m/s. */
+const PPL_SPEED = { walk: 1.02, wade: 0.48, swim: 0.70, hold: 0.05, enter: 0.45,
+                    board: 0.30, stand: 0.0, deck: 0.0 };
+/* How prone each state is: 0 upright, 1 face-down at the surface. Cross-faded across
+   every station boundary over PPL_BLEND seconds, so a swimmer comes upright as she
+   reaches the ladder instead of snapping into it. */
+const PPL_PRONE = { walk: 0, stand: 0, deck: 0, wade: 0.06, enter: 0.72,
+                    swim: 1, hold: 1, board: 0.30 };
+/* Whether the body floats at the surface or stands on something. Kept apart from
+   prone on purpose: a person entering the water is half prone and fully afloat, and
+   anchoring her hip off the bed 4.7 m below would put her head under. */
+const PPL_INWATER = { swim: 1, hold: 1, enter: 1, board: 1 };
+const PPL_ONDECK = { deck: 1 };
+const PPL_BLEND = 2.2;
+const PPL_HIP = 0.92;                       // hip height of the figure, metres
+/* 85 degrees and not 90. The five degrees are the head-up trim a floating body
+   carries, and they are what puts the snorkel's tip and the fins' blades through the
+   surface: at 0.75 m forward of the hip the head rises 0.065 m, and at 0.92 m aft the
+   feet drop the same, so a 16-degree kick lifts a blade about 0.22 m and it breaks. */
+const PPL_PRONE_MAX = THREE.MathUtils.degToRad(85);
+const PPL_LURCH_M = 0.055;
+/* Ring amplitude by state, metres. A swimmer under way throws the largest train, a
+   snorkeller holding station over the bottom barely disturbs the surface, and a person
+   wading through the shingle splashes. Zero on land, which is what turns the surface
+   term off by itself once everybody is out of the water. */
+const PPL_RING = { swim: 0.024, wade: 0.030, hold: 0.009, enter: 0.028, board: 0.022 };
+/* The repulsors, in the units round 23 declared: r the radius of influence, k the
+   metres of displacement at the centre, tight 1 for a swimmer (a hole that closes
+   behind her) and 0 for a hull's shadow (a whole cloud slid aside, shape kept). */
+const PPL_REP_SWIM = { r: 4.6, k: 1.55, tight: 1 };
+const PPL_REP_HULL = { k: 2.20, tight: 0 };
+
+const PPL = { n: 0, cast: [], stations: null, built: false };
+let peopleMeshSub = null, peopleMeshAir = null, peopleAttr = null, peopleStats = null;
+const PPL_STATE = [];
+
+/* The refracted sun, so a hull's shadow lands where the light actually puts it and not
+   under the hull. Snell at the flat interface: the ray arrives at the angle SUN_DIR
+   makes with the vertical, sin(w) = sin(a) / 1.34, and the patch on the bed is offset
+   down-sun by tan(w) metres per metre of depth. At the reference hour that is 0.621
+   m/m. Recomputed on every call, because the Conditions panel moves the sun. */
+function pplSunShadow(){
+  const sh = Math.hypot(SUN_DIR.x, SUN_DIR.z) || 1e-4;
+  const sinW = Math.min(0.999, sh / 1.34);
+  const tanW = sinW / Math.sqrt(Math.max(1 - sinW * sinW, 1e-6));
+  return { tanW, dx: -SUN_DIR.x / sh, dz: -SUN_DIR.z / sh };
+}
+
+(function buildPeople(){
+  const t0 = performance.now();
+  // one deterministic stream, so the same page always builds the same cast
+  let _s = 20260816 >>> 0;
+  const rnd = () => { _s = (Math.imul(_s, 1664525) + 1013904223) >>> 0; return _s / 4294967296; };
+  const rr = (a, b) => a + (b - a) * rnd();
+
+  /* ---- the fields a station is tested against, in one place -------------------
+     Every one of them is a primitive the fleet's berth solve and the framing search
+     already use, so a person is held to the same world the boats are. ---- */
+  function pplDepth(x, z){ return -bedAt(x, z); }
+  function pplSwimOk(x, z, dMin){
+    if (!inSea(x, z)) return false;
+    if (wallDist(x, z) < 12) return false;                 // well outside the rockfall line
+    if (pplDepth(x, z) < dMin) return false;
+    if (wreckClearance(x, -0.4, z, 80) < 3.0) return false;
+    if (yachtClearance(x, -0.4, z, 80) < 1.2) return false;
+    return true;
+  }
+  /* The wreck, cleared over a WHOLE standing body and not at one height. One height was
+     the first version and it is not a test: `wreckClearance` is a distance to a solid
+     whose vertical span changes along the hull, so a point can clear at hip height and
+     be inside the bilge above the sand. Feet, hip and head. */
+  function bodyWreckClear(x, z){
+    const g = Math.max(bedAt(x, z), 0);
+    let m = 1e9;
+    for (const dy of [0.12, 0.95, 1.78]){
+      const c = wreckClearance(x, g + dy, z, 90);
+      if (c < m) m = c;
+    }
+    return m;
+  }
+  function pplLandOk(x, z){
+    if (!inCrescent(x, z)) return false;
+    if (wallDist(x, z) < 14) return false;
+    if (shoreY(x, z) < 0.25) return false;                 // above the swash, on real shingle
+    if (bodyWreckClear(x, z) < 2.0) return false;
+    return true;
+  }
+  /* ---- every metre of every leg, and not just the stations. A station list that
+     clears the wreck at every station can still walk a person straight through it, and
+     it did: measured, the leg from the hull's shade to the berm passed 10.5 m from the
+     wreck's centre against a 17 m half-length, and the three-clock invariant caught it
+     only because one of the three clocks happened to land on that leg. So legs are
+     checked at 1 m and a failing leg is routed round rather than accepted. ---- */
+  function legPointOk(x, z, water){
+    if (bodyWreckClear(x, z) < 1.2) return false;
+    if (wallDist(x, z) < 10) return false;
+    if (water){
+      if (!inSea(x, z)) return false;
+      if (-bedAt(x, z) < 1.1) return false;
+      if (yachtClearance(x, -0.4, z, 60) < 0.6) return false;
+    } else if (-bedAt(x, z) > 1.45) return false;          // a walker needs ground under her
+    return true;
+  }
+  function clearLeg(a, b, water){
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const n = Math.max(2, Math.ceil(L));
+    for (let i = 0; i <= n; i++){
+      const u = i / n;
+      if (!legPointOk(a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, water)) return false;
+    }
+    return true;
+  }
+  // a detour that makes both halves clear, taken perpendicular to the leg from its
+  // midpoint. Returns null when there is none, and the caller drops that person.
+  function detour(a, b, water){
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const L = Math.hypot(dx, dz) || 1;
+    const px = -dz / L, pz = dx / L;
+    const mx = (a[0] + b[0]) * 0.5, mz = (a[1] + b[1]) * 0.5;
+    for (let d = 4; d <= 44; d += 2) for (const sg of [1, -1]){
+      const c = [mx + px * sg * d, mz + pz * sg * d];
+      if (!legPointOk(c[0], c[1], water)) continue;
+      if (clearLeg(a, c, water) && clearLeg(c, b, water)) return c;
+    }
+    return null;
+  }
+  const WATER_STATE = { swim: 1, hold: 1, enter: 1, board: 1 };
+  function fixRoute(legs){
+    const out = [];
+    for (let i = 0; i < legs.length; i++){
+      const a = legs[i], b = legs[(i + 1) % legs.length];
+      out.push(a);
+      // a leg that starts or ends on the boat's own platform is on the boat, not in the
+      // cove, and there is nothing to route it round
+      if (a.state === 'deck' || b.state === 'deck') continue;
+      const water = !!WATER_STATE[a.move];
+      if (clearLeg([a.x, a.z], [b.x, b.z], water)) continue;
+      const c = detour([a.x, a.z], [b.x, b.z], water);
+      if (!c) return null;
+      // a pass-through: no dwell, and it is travelled in the same state as the leg
+      out.push({ x: c[0], z: c[1], state: a.move, dwell: 0, move: a.move });
+    }
+    return out;
+  }
+  // step along a direction and keep the last point that satisfies the predicate
+  function pplWalkTo(x0, z0, dx, dz, maxM, ok){
+    const L = Math.hypot(dx, dz) || 1;
+    const ux = dx / L, uz = dz / L;
+    let last = null;
+    for (let s = 0; s <= maxM; s += 0.6){
+      const x = x0 + ux * s, z = z0 + uz * s;
+      if (ok(x, z, s)) last = [x, z, s];
+      else if (last) break;
+    }
+    return last;
+  }
+
+  /* ---- the anchored boat. The small Wally: 12.2 m, lying at (-22.69, 69.06) in
+     4.5 m over the pebble shelf. It is the one hull in this cove that is at anchor at
+     every density and is therefore the one a swimming party can be built against. Its
+     boarding platform is expressed in the boat's own frame, so the live matrix carries
+     it round the swing. ---- */
+  const BY = 0, BS = YACHTS[BY], BF = Y_REST[BY];
+  const bHead = Math.PI / 2 + THREE.MathUtils.degToRad(BS.yawOffDeg);
+  const bFx = Math.cos(bHead), bFz = -Math.sin(bHead);     // bow direction in world xz
+  const bAx = -bFx, bAz = -bFz;                            // sternward
+  const bSx = -bFz, bSz = bFx;                             // athwartships
+  const bStern = [BS.x + bAx * BS.loa, BS.z + bAz * BS.loa];
+  /* One deck station per person, in the BOAT's own frame, spread aft to forward along
+     alternate side decks. Five people cannot share one platform point, and the first
+     version had them do exactly that: the route-solve positions were offset but the
+     live position blended onto a single `platformWorld()` for everybody, so at
+     `onDeckW = 1` the whole party stood on the same 0.6 m of transom - measured, a
+     minimum pairwise distance of 0.00 m. `shAt(u)` gives each spot the sheer's own
+     height at its own station, so nobody stands in the air or in the deck. */
+  const PPL_PLATFORM = [], bPlatRest = [];
+  for (let i = 0; i < 5; i++){
+    const u = 1 - i * 0.075, sd = (i % 2 ? 1 : -1) * 0.55;
+    const lx = BF.xStem - u * BF.loa;
+    PPL_PLATFORM.push([lx, Math.max(BF.shAt(u), 0.45), sd]);
+    // the same point in the rest pose, for the leg lengths the cycle length comes out of
+    bPlatRest.push([BS.x + bFx * (lx - BF.xStem) - bFz * sd,
+                    BS.z + bFz * (lx - BF.xStem) + bFx * sd]);
+  }
+  /* The ladder: in the water off the transom and clear of the hull's own swept solid.
+     yachtClearance already relieves the swing wander, so a point that clears it clears
+     the boat at every phase of the swing rather than only at t = 0. */
+  const bLadder = (() => {
+    for (let d = 3.0; d <= 9.0; d += 0.4){
+      const x = bStern[0] + bAx * d, z = bStern[1] + bAz * d;
+      if (yachtClearance(x, -0.4, z, 60) >= 1.0 && pplSwimOk(x, z, 2.0)) return [x, z];
+    }
+    return [bStern[0] + bAx * 6.0, bStern[1] + bAz * 6.0];
+  })();
+  // where the party gathers before boarding: a little further aft again
+  const bRegroup = (() => {
+    for (let d = 5.0; d <= 14.0; d += 0.5){
+      const x = bStern[0] + bAx * d, z = bStern[1] + bAz * d;
+      if (pplSwimOk(x, z, 2.2)) return [x, z];
+    }
+    return [bLadder[0], bLadder[1]];
+  })();
+
+  /* ---- the two things the party spreads toward, solved and not typed.
+
+     Both are capped at PPL_EXCURSION_M from the regroup point, and the cap is a staging
+     decision with a measured reason. Uncapped, the meadow leg solved to 96 m: at a
+     recreational 0.70 m/s that is 137 s each way, the cycle came out at 814 s, and
+     every one of ten people was in the `swim` state at all three sample clocks -
+     measured, four states occupied out of eight. CONVENTIONS: a phenomenon under 5 % of
+     its own cycle is scored as absent, and a 14-minute cycle puts the whole boarding
+     sequence under it. 44 m is a believable snorkelling excursion, it lands the cycles
+     between 100 and 300 s, and it keeps the dwells - the holding, the standing, the
+     boarding - a readable share of each one. ---- */
+  const PPL_EXCURSION_M = 44;
+  // the wreck: swim shoreward until the water is too thin to swim in, and hold there
+  const wreckLook = (() => {
+    const p = pplWalkTo(bRegroup[0], bRegroup[1], -47 - bRegroup[0], 152 - bRegroup[1],
+                        PPL_EXCURSION_M, (x, z) => pplSwimOk(x, z, 2.3));
+    return p ? [p[0], p[1]] : [bRegroup[0], bRegroup[1] + 20];
+  })();
+  /* The meadow edge: seaward until the drop-off lip is under the swimmer, and the walk
+     starts ABEAM of the boat rather than at the regroup point. The regroup is astern and
+     the boat's bow points seaward, so a walk from there stepping seaward steps straight
+     down the boat's own side, fails `yachtClearance` on its first metre and returns its
+     own start. It did: meadowLook solved to (-24.33, 85.00), 0.25 m from a ladder
+     station, and two snorkellers ended up sharing one patch of water - measured over a
+     340 s sweep as a 0.24 m closest approach. A search that can silently return its
+     own start point is not a search. */
+  const meadowLook = (() => {
+    let start = null;
+    for (const sg of [1, -1]) for (let d = 14; d <= 30 && !start; d += 1){
+      const x = BS.x + bSx * sg * d, z = BS.z + bSz * sg * d;
+      if (pplSwimOk(x, z, 3.0)) start = [x, z];
+    }
+    if (!start) start = [bRegroup[0], bRegroup[1]];
+    /* And the cap is on the distance from the REGROUP, not on the seaward walk alone.
+       Measured with the cap on the walk: the abeam start spent 16 m of it, the look
+       point came out 59 m from the party's own gathering point, the cycle went to 336 s
+       and the `deck` and `enter` states fell to 3.7 % and 4.0 % of it - under the 5 %
+       CONVENTIONS scores as absent. */
+    const used = Math.hypot(start[0] - bRegroup[0], start[1] - bRegroup[1]);
+    const room = Math.max(8, PPL_EXCURSION_M - used);
+    const p = pplWalkTo(start[0], start[1], -0.12, -1, room, (x, z) => {
+      if (!pplSwimOk(x, z, 3.0)) return false;
+      return (waterlineZ(x) - z) < edgeT(x, z) + 10;
+    });
+    return p ? [p[0], p[1]] : start;
+  })();
+
+  /* ---- the beach party's own ground: a berm station, a water's edge, a wading line
+     and a swim target, all solved from one x on the crescent. ---- */
+  function beachRoute(xWant, out, key, ph){
+    let x = null;
+    for (let d = 0; d <= 46 && x === null; d += 2)
+      for (const s of [1, -1]){
+        const q = xWant + s * d;
+        if (pplLandOk(q, waterlineZ(q) + 14)){ x = q; break; }
+      }
+    if (x === null) return null;
+    const wl = waterlineZ(x);
+    const berm = [x, wl + 14 + rr(-2, 2)];
+    const edge = [x + rr(-3, 3), wl + 0.9];
+    const wade = pplWalkTo(edge[0], edge[1], 0, -1, 14,
+                           (q, w) => inSea(q, w) && pplDepth(q, w) < 1.30 && wallDist(q, w) > 12);
+    if (!wade) return null;
+    const swim = pplWalkTo(wade[0], wade[1], out[0], out[1], 34,
+                           (q, w) => pplSwimOk(q, w, 2.0) && pplDepth(q, w) < 9.0);
+    if (!swim) return null;
+    return { x, berm, edge, wade: [wade[0], wade[1]], swim: [swim[0], swim[1]], key, ph };
+  }
+
+  /* ---- the wreck's shade. CONVENTIONS: shadows fall inland and toward the north at
+     bearing 85, one metre of shadow per metre of height. The station is the first
+     point down-sun of the hull that is outside its solid and that sunVisAt puts in
+     shade, so it is the shadow the bake actually throws and not a guess at it. ---- */
+  const shadeStand = (() => {
+    const S = pplSunShadow();
+    for (let d = 8; d <= 34; d += 0.8){
+      const x = -47 + S.dx * d, z = 152 + S.dz * d;
+      if (!pplLandOk(x, z) || bodyWreckClear(x, z) < 3.0) continue;
+      if (sunVisAt(x, shoreY(x, z) + 1.0, z) > 0.35) continue;
+      return [x, z];
+    }
+    for (let d = 8; d <= 34; d += 0.8){
+      const x = -47 + S.dx * d, z = 152 + S.dz * d;
+      if (pplLandOk(x, z) && bodyWreckClear(x, z) >= 3.0) return [x, z];
+    }
+    return null;
+  })();
+
+  /* ---- the cast ---- */
+  const boatLooks = [wreckLook, meadowLook, wreckLook, meadowLook, meadowLook];
+  const boats = [], beaches = [];
+  const station = (x, z, state, dwell, move) => ({ x, z, state, dwell, move });
+  /* No two people may be given the same station, and the first version of this handed
+     two swimmers the same one: an offset that failed `pplSwimOk` fell back to the
+     unoffset point, and two of the five then held over exactly the same patch of shelf
+     - measured, 0.00 m apart. A fallback that collapses onto the thing it was avoiding
+     is worse than no fallback. So a station is now placed by a spiral search over
+     offsets that keeps the first one which is BOTH legal and at least `sep` metres from
+     every station already handed out, and there is no unconditional fallback. */
+  const takenLook = [], takenBoat = [];
+  function placeNear(x0, z0, dx, dz, taken, sep, dMin){
+    // the offset axis is normalised HERE and not by the caller. It was not, once: the
+    // look axis is passed as the vector from the regroup point to the wreck, 70 m long,
+    // so one ring of the spiral stepped 88 m and a swimmer's cycle came out at 862 s.
+    const dl = Math.hypot(dx, dz) || 1;
+    const ux = dx / dl, uz = dz / dl;
+    for (let ring = 0; ring < 9; ring++)
+      for (const sgn of (ring ? [1, -1] : [1])){
+        const a = sgn * ring * 1.25;
+        for (const along of [0, 1.8, -1.8, 3.6, -3.6]){
+          const x = x0 + ux * a - uz * along, z = z0 + uz * a + ux * along;
+          if (!pplSwimOk(x, z, dMin)) continue;
+          let clash = false;
+          for (const q of taken) if (Math.hypot(x - q[0], z - q[1]) < sep) clash = true;
+          if (clash) continue;
+          taken.push([x, z]);
+          return [x, z];
+        }
+      }
+    return null;
+  }
+  for (let i = 0; i < 5; i++){
+    const L = boatLooks[i];
+    // each swimmer holds over her own patch, spread across the line to it
+    const lk = placeNear(L[0], L[1], -(152 - bRegroup[1]), (-47 - bRegroup[0]), takenLook, 7.0, 2.2);
+    const ld = placeNear(bLadder[0], bLadder[1], bSx, bSz, takenBoat, 3.4, 2.0);
+    const rg = placeNear(bRegroup[0], bRegroup[1], bSx, bSz, takenBoat, 3.4, 2.0);
+    if (!lk || !ld || !rg) continue;
+    const legs = fixRoute([
+      /* CONVENTIONS: a phenomenon under 5 % of its own cycle will be missed and scored
+         as absent. Measured over a 340 s sweep of ten people, `deck` held 4.1 % at a
+         13-26 s dwell; at 18-34 s it clears the line. */
+      station(bPlatRest[i][0], bPlatRest[i][1], 'deck', 18 + rr(0, 16), 'enter'),
+      station(ld[0], ld[1], 'enter', 3.0 + rr(0, 3), 'swim'),
+      station(lk[0], lk[1], 'hold', 20 + rr(0, 20), 'swim'),
+      station(rg[0], rg[1], 'hold', 7 + rr(0, 9), 'swim'),
+      station(ld[0], ld[1], 'board', 5 + rr(0, 6), 'board')
+    ]);
+    if (!legs) continue;
+    boats.push({ key: 'boat-' + i, party: 'boat', gear: 1, ph: rr(0, 1), aboardLeg: 0,
+                 deckSlot: i, look: lk, legs });
+  }
+
+  const beachWant = [10, -78, 46, -14, 74];
+  for (let i = 0; i < 5; i++){
+    const R = beachRoute(beachWant[i], [i % 2 ? 0.26 : -0.26, -1], 'beach-' + i, rr(0, 1));
+    if (!R) continue;
+    const legs = [];
+    if (i === 1 && shadeStand)
+      // the one who stands in the hull's shade, then walks the berm and swims back
+      legs.push(station(shadeStand[0], shadeStand[1], 'stand', 18 + rr(0, 16), 'walk'));
+    legs.push(station(R.berm[0], R.berm[1], 'walk', 4 + rr(0, 9), 'walk'));
+    legs.push(station(R.edge[0], R.edge[1], 'stand', 7 + rr(0, 9), 'wade'));
+    legs.push(station(R.wade[0], R.wade[1], 'wade', 2 + rr(0, 4), 'swim'));
+    legs.push(station(R.swim[0], R.swim[1], 'hold', 12 + rr(0, 18), 'swim'));
+    legs.push(station(R.wade[0], R.wade[1], 'wade', 2 + rr(0, 5), 'wade'));
+    legs.push(station(R.edge[0], R.edge[1], 'stand', 6 + rr(0, 9), 'walk'));
+    const fixed = fixRoute(legs);
+    if (!fixed) continue;
+    beaches.push({ key: R.key, party: 'beach', gear: i < 2 ? 1 : 0, ph: R.ph,
+                   aboardLeg: -1, look: R.swim, legs: fixed });
+  }
+  /* ---- and one more pass: a leg may not graze another person's own dwell station.
+     Every route above clears the rock, the wreck and the hulls at 1 m, and two of them
+     still put a body 0.24 m from another body - measured over a 320 s sweep, boat-0
+     swimming from her ladder to her patch passed straight through boat-1's, because
+     "seven metres between two hold stations" says nothing about the line drawn to one
+     of them. So every leg is re-checked against every OTHER person's dwell stations and
+     routed round the ones it comes inside PPL_PASS_M of. This is station-against-leg
+     and not a time-resolved solve: two people travelling can still cross, which is what
+     two people swimming past each other do, and `__navPeople` reports the closest
+     approach over a whole cycle as a number rather than claiming it cannot happen. */
+  const PPL_PASS_M = 2.0;
+  {
+    const all = boats.concat(beaches);
+    for (const P of all){
+      const avoid = [];
+      for (const Q of all) if (Q !== P) for (const L of Q.legs) if (L.dwell > 0) avoid.push([L.x, L.z]);
+      const out = [];
+      for (let i = 0; i < P.legs.length; i++){
+        const a = P.legs[i], b = P.legs[(i + 1) % P.legs.length];
+        out.push(a);
+        if (a.state === 'deck' || b.state === 'deck') continue;
+        const water = !!WATER_STATE[a.move];
+        const near = (u, v) => {
+          const L = Math.hypot(v[0] - u[0], v[1] - u[1]), n = Math.max(2, Math.ceil(L));
+          for (let k = 0; k <= n; k++){
+            const t = k / n, x = u[0] + (v[0] - u[0]) * t, z = u[1] + (v[1] - u[1]) * t;
+            for (const q of avoid) if (Math.hypot(x - q[0], z - q[1]) < PPL_PASS_M) return true;
+          }
+          return false;
+        };
+        if (!near([a.x, a.z], [b.x, b.z])) continue;
+        // the same perpendicular search the wreck detour uses, with the extra clause
+        const dx = b.x - a.x, dz = b.z - a.z, LL = Math.hypot(dx, dz) || 1;
+        const px = -dz / LL, pz = dx / LL;
+        const mx = (a.x + b.x) * 0.5, mz = (a.z + b.z) * 0.5;
+        let c = null;
+        for (let d = 2.5; d <= 26 && !c; d += 1.5) for (const sg of [1, -1]){
+          const q = [mx + px * sg * d, mz + pz * sg * d];
+          if (!legPointOk(q[0], q[1], water)) continue;
+          if (!clearLeg([a.x, a.z], q, water) || !clearLeg(q, [b.x, b.z], water)) continue;
+          if (near([a.x, a.z], q) || near(q, [b.x, b.z])) continue;
+          c = q; break;
+        }
+        if (c) out.push({ x: c[0], z: c[1], state: a.move, dwell: 0, move: a.move });
+      }
+      P.legs = out;
+    }
+  }
+  /* Interleaved, so every prefix the density slider takes carries both parties: at the
+     first step there are three off the boat and three on the sand, not six of one. */
+  const CAST = [];
+  for (let i = 0; i < Math.max(boats.length, beaches.length); i++){
+    if (boats[i]) CAST.push(boats[i]);
+    if (beaches[i]) CAST.push(beaches[i]);
+  }
+
+  /* ---- the cycle table. Distances come off the solved stations, so a person who
+     swims further takes longer and no two periods are equal by construction. ---- */
+  for (const P of CAST){
+    const n = P.legs.length;
+    P.t0 = []; P.tMove = [];
+    let acc = 0;
+    for (let i = 0; i < n; i++){
+      const a = P.legs[i], b = P.legs[(i + 1) % n];
+      const d = Math.hypot(b.x - a.x, b.z - a.z);
+      const sp = PPL_SPEED[a.move] !== undefined ? PPL_SPEED[a.move] : PPL_SPEED.walk;
+      const travel = d / Math.max(sp, 0.05);
+      P.t0.push(acc); acc += a.dwell;
+      P.tMove.push(acc); acc += travel;
+      a.lengthM = d; a.travelS = travel;
+    }
+    P.durS = acc;
+    // per-person limb clock, lurch phase and ring phase, all drawn fresh
+    P.beat = rr(0.62, 0.96) * 2 * Math.PI;
+    P.limbPh = rr(0, 2 * Math.PI);
+    P.lurchPh = rr(0, 2 * Math.PI);
+    P.ringPh = rr(0, 2 * Math.PI);
+    P.scale = rr(0.925, 1.075);
+    P.skin = (rnd() * 5) | 0;
+  }
+  PPL.cast = CAST;
+  // exposed so __navPeople can re-walk every route against the same primitives the
+  // solve used, rather than against a second copy of them written for the report
+  PPL.legPointOk = legPointOk;
+  PPL.bodyWreckClear = bodyWreckClear;
+  PPL.waterState = WATER_STATE;
+  PPL.stations = { platformRest: bPlatRest.map(q => [+q[0].toFixed(2), +q[1].toFixed(2)]),
+                   ladder: bLadder, regroup: bRegroup,
+                   wreckLook, meadowLook, shadeStand,
+                   boat: BS.key, boatLoaM: BS.loa,
+                   sternXZ: [+bStern[0].toFixed(2), +bStern[1].toFixed(2)] };
+
+  /* ---- the pose, as a pure function of t ------------------------------------- */
+  function segAt(P, tt){
+    for (let i = P.legs.length - 1; i >= 0; i--){
+      if (tt >= P.t0[i]){
+        if (tt < P.tMove[i]) return { i, dwell: true, u: 0 };
+        const a = P.tMove[i], b = (i + 1 < P.legs.length ? P.t0[i + 1] : P.durS);
+        return { i, dwell: false, u: b > a ? (tt - a) / (b - a) : 0 };
+      }
+    }
+    return { i: 0, dwell: true, u: 0 };
+  }
+  function stateAt(P, tt){
+    const s = segAt(P, tt);
+    return s.dwell ? P.legs[s.i].state : P.legs[s.i].move;
+  }
+  /* A per-state quantity, cross-faded over PPL_BLEND at every boundary by a raised
+     cosine. Seven taps: enough that the ramp is smooth in the first derivative, cheap
+     enough that ten people cost 210 table lookups a frame. */
+  function blendState(P, tt, table, dflt){
+    const d = P.durS, N = 7, h = PPL_BLEND * 0.5;
+    let s = 0, w = 0;
+    for (let i = 0; i < N; i++){
+      const u = (i / (N - 1) - 0.5) * 2 * h;
+      const wt = 0.5 + 0.5 * Math.cos(Math.PI * u / h);
+      const v = table[stateAt(P, (((tt + u) % d) + d) % d)];
+      s += (v === undefined ? dflt : v) * wt; w += wt;
+    }
+    return s / w;
+  }
+  function planAt(P, tt){
+    const s = segAt(P, tt);
+    const a = P.legs[s.i], b = P.legs[(s.i + 1) % P.legs.length];
+    if (s.dwell) return { x: a.x, z: a.z, seg: s.i, state: a.state };
+    // cycloid ease, so a walker leaves and arrives at rest instead of at a step
+    const e = s.u - Math.sin(2 * Math.PI * s.u) / (2 * Math.PI);
+    return { x: a.x + (b.x - a.x) * e, z: a.z + (b.z - a.z) * e,
+             seg: s.i, state: a.move };
+  }
+  const cycleT = (P, t) => ((((t / P.durS + P.ph) % 1) + 1) % 1) * P.durS;
+
+  /* The live boarding platform, off the boat's own model matrix, so a person aboard
+     swings with the hull rather than standing where the hull used to be. */
+  const _pv = new THREE.Vector3();
+  function platformWorld(P){
+    const L = PPL_PLATFORM[P.deckSlot] || PPL_PLATFORM[0];
+    return _pv.set(L[0], L[1], L[2]).applyMatrix4(Y_M[BY]);
+  }
+  function pplPose(P, t, out){
+    const tt = cycleT(P, t);
+    const pl = planAt(P, tt);
+    const prone = Math.max(0, Math.min(1, blendState(P, tt, PPL_PRONE, 0)));
+    const inWater = blendState(P, tt, PPL_INWATER, 0);
+    const onDeckW = P.aboardLeg >= 0 ? blendState(P, tt, PPL_ONDECK, 0) : 0;
+    let x = pl.x, z = pl.z;
+    // heading from the plan's own displacement, held through a dwell by the leg it is on
+    const ah = planAt(P, (tt + 0.9) % P.durS), bh = planAt(P, (tt - 0.9 + P.durS) % P.durS);
+    let hx = ah.x - bh.x, hz = ah.z - bh.z;
+    if (hx * hx + hz * hz < 1e-6){
+      const nx = P.legs[(pl.seg + 1) % P.legs.length];
+      hx = nx.x - P.legs[pl.seg].x; hz = nx.z - P.legs[pl.seg].z;
+    }
+    if (hx * hx + hz * hz < 1e-6){ hx = 0; hz = 1; }
+    const hl = Math.hypot(hx, hz);
+    const yaw = Math.atan2(-hz / hl, hx / hl);
+    let deckY = null;
+    if (onDeckW > 1e-4){
+      const w = platformWorld(P);
+      x += (w.x - x) * onDeckW; z += (w.z - z) * onDeckW;
+      deckY = w.y;
+    }
+    const sw = ySwellAt(x, z, t);
+    const waterY = sw.h;
+    const bed = bedAt(x, z);
+    const footY = bed + (deckY === null ? 0 : (deckY - bed) * onDeckW);
+    /* The lurch, and it lives in the wade state alone. Loose shingle gives under a
+       person's weight: a lateral shift of a few centimetres and the roll that goes with
+       it. Weighted by the wade state, so it is exactly zero on the berm and afloat. */
+    const lw = blendState(P, tt, { wade: 1 }, 0);
+    const lurch = lw * PPL_LURCH_M * Math.sin(2.35 * t + P.lurchPh)
+                * (0.6 + 0.4 * Math.sin(0.87 * t + P.lurchPh * 1.7));
+    const roll = lw * 0.16 * Math.sin(2.35 * t + P.lurchPh + 0.6);
+    const standHip = footY + PPL_HIP * P.scale;
+    const proneHip = waterY - 0.10;
+    out.x = x; out.z = z; out.yaw = yaw;
+    out.hipY = standHip + (proneHip - standHip) * inWater;
+    out.prone = prone; out.inWater = inWater; out.onDeckW = onDeckW;
+    out.state = pl.state; out.waterY = waterY; out.bedY = bed; out.footY = footY;
+    out.deckY = deckY; out.lurch = lurch; out.roll = roll;
+    out.seg = pl.seg; out.tt = tt;
+    out.depthM = Math.max(0, waterY - bed);
+    return out;
+  }
+
+  /* ---- geometry. One figure, built once, along +y with the feet at the origin and
+     +x forward. Every vertex carries the pivot its limb swings about, the point its
+     gear collapses onto and a gear flag, so the vertex shader can flutter the limbs
+     and remove the fins, mask and snorkel from a person who is not wearing any - no
+     branch, no second draw call, no second geometry. ---- */
+  /* Attribute budget, and it is a hard one. WebGL guarantees 16 vertex attribute slots
+     and an InstancedMesh spends four of them on `instanceMatrix` alone; the first build
+     of this component asked for eighteen and failed to link with "Too many attributes
+     (aBeat)" - a validation error that, exactly as round 23 recorded for the fish, does
+     not appear until the program is first USED, so the page logs nothing until
+     something renders and every other number still looks correct. Packed to thirteen:
+     six per vertex, seven per instance. `aFlags` is (part, gearFlag, tintFlag) and
+     `aInst` is (gear, beat, limbPhase, waterY). */
+  const A = { P: [], N: [], C: [], PART: [], PIV: [], GP: [], GEAR: [], TINT: [], I: [] };
+  let curPart = 0, curPiv = [0, 0, 0], curGP = [0, 0, 0], curGear = 0,
+      curCol = [1, 1, 1], curTint = 1;
+  const setPart = (p, piv) => { curPart = p; curPiv = piv; };
+  const setSkin = (c, tint) => { curCol = c; curTint = tint === undefined ? 1 : tint; };
+  const setGear = (g, gp) => { curGear = g; curGP = gp || curPiv; };
+  function vtx(x, y, z, nx, ny, nz){
+    A.P.push(x, y, z); A.N.push(nx, ny, nz);
+    A.C.push(curCol[0], curCol[1], curCol[2]);
+    A.PART.push(curPart); A.PIV.push(curPiv[0], curPiv[1], curPiv[2]);
+    A.GP.push(curGP[0], curGP[1], curGP[2]);
+    A.GEAR.push(curGear); A.TINT.push(curTint);
+    return A.P.length / 3 - 1;
+  }
+  const quad = (a, b, c, d) => { A.I.push(a, b, c, a, c, d); };
+  // a tapered tube along a polyline, `sides` around, `rz` squashing one cross axis
+  function tube(pts, rad, sides, rz){
+    const rings = [];
+    for (let i = 0; i < pts.length; i++){
+      const p = pts[i];
+      const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
+      let ax = [q[0] - o[0], q[1] - o[1], q[2] - o[2]];
+      const al = Math.hypot(ax[0], ax[1], ax[2]) || 1;
+      ax = [ax[0] / al, ax[1] / al, ax[2] / al];
+      const up = Math.abs(ax[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+      let e1 = [ax[1] * up[2] - ax[2] * up[1], ax[2] * up[0] - ax[0] * up[2], ax[0] * up[1] - ax[1] * up[0]];
+      const l1 = Math.hypot(e1[0], e1[1], e1[2]) || 1;
+      e1 = [e1[0] / l1, e1[1] / l1, e1[2] / l1];
+      const e2 = [ax[1] * e1[2] - ax[2] * e1[1], ax[2] * e1[0] - ax[0] * e1[2], ax[0] * e1[1] - ax[1] * e1[0]];
+      const ring = [];
+      const fz = rz ? rz[i] : 1;
+      for (let k = 0; k < sides; k++){
+        const a2 = k / sides * Math.PI * 2, ca = Math.cos(a2), sa = Math.sin(a2) * fz;
+        const nx = e1[0] * ca + e2[0] * sa, ny = e1[1] * ca + e2[1] * sa, nz = e1[2] * ca + e2[2] * sa;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        ring.push(vtx(p[0] + nx * rad[i], p[1] + ny * rad[i], p[2] + nz * rad[i],
+                      nx / nl, ny / nl, nz / nl));
+      }
+      rings.push(ring);
+    }
+    for (let i = 0; i < rings.length - 1; i++)
+      for (let k = 0; k < sides; k++){
+        const j = (k + 1) % sides;
+        quad(rings[i][k], rings[i][j], rings[i + 1][j], rings[i + 1][k]);
+      }
+  }
+  // an ellipsoid, nu around and nv up
+  function ball(cx, cy, cz, rx, ry, rz, nu, nv){
+    const g = [];
+    for (let j = 0; j <= nv; j++){
+      const v = j / nv * Math.PI, sv = Math.sin(v), cv = Math.cos(v);
+      const row = [];
+      for (let i = 0; i < nu; i++){
+        const u = i / nu * Math.PI * 2;
+        const nx = Math.cos(u) * sv, ny = cv, nz = Math.sin(u) * sv;
+        row.push(vtx(cx + nx * rx, cy + ny * ry, cz + nz * rz, nx, ny, nz));
+      }
+      g.push(row);
+    }
+    for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++){
+      const k = (i + 1) % nu;
+      quad(g[j][i], g[j][k], g[j + 1][k], g[j + 1][i]);
+    }
+  }
+  /* A flat plate in the body's own (y, z) plane at a given x, both faces. The plane is
+     not a choice: prone, local -x is world up, so a fin blade whose faces point along
+     local +-x is a blade whose faces point up and down as it kicks, and a mask on that
+     plane is a mask across the face. A plate built in the (x, y) plane would be a fin
+     turned on its edge. */
+  function plateYZ(pts, x, th){
+    const n = pts.length, f = [], b = [];
+    for (const p of pts) f.push(vtx(x + th, p[0], p[1], 1, 0, 0));
+    for (const p of pts) b.push(vtx(x - th, p[0], p[1], -1, 0, 0));
+    for (let i = 1; i < n - 1; i++){ A.I.push(f[0], f[i], f[i + 1]); A.I.push(b[0], b[i + 1], b[i]); }
+    for (let i = 0; i < n; i++){ const j = (i + 1) % n; quad(f[i], f[j], b[j], b[i]); }
+  }
+
+  /* Linear albedos. The body is dark by requirement - the brief's snorkeller is "a dark
+     body under water" - and the two things that must read at the surface are bright:
+     the snorkel is signal orange, which is what a snorkel is coloured for, and the
+     mask's silicone skirt is pale. Skin is the one tinted class, so the cast is not
+     five copies of one person. */
+  const C_SKIN  = [0.395, 0.250, 0.176];
+  const C_SUIT  = [0.031, 0.034, 0.044];
+  const C_SNORK = [0.640, 0.230, 0.030];
+  const C_SIL   = [0.520, 0.545, 0.560];
+  const C_GLASS = [0.016, 0.019, 0.026];
+  const C_FIN   = [0.038, 0.044, 0.060];
+  const C_FINT  = [0.520, 0.360, 0.055];
+
+  const HIPY = PPL_HIP, HEAD = [0.008, 1.628, 0];
+  // ---- trunk: hips to shoulders, an elliptical section that widens upward ----
+  setPart(0, [0, HIPY, 0]); setGear(0); setSkin(C_SUIT, 0);
+  tube([[0, 0.74, 0], [0, HIPY, 0], [0, 1.16, 0], [0, 1.44, 0], [0, 1.50, 0]],
+       [0.150, 0.156, 0.168, 0.192, 0.152], 10, [0.70, 0.70, 0.66, 0.62, 0.62]);
+  setSkin(C_SKIN, 1);
+  tube([[0, 1.49, 0], [0.005, 1.545, 0]], [0.074, 0.062], 8, [1, 1]);
+  ball(HEAD[0], HEAD[1], HEAD[2], 0.098, 0.112, 0.094, 10, 7);
+  // ---- arms ----
+  for (const s of [1, -1]){
+    setPart(s > 0 ? 1 : 2, [0, 1.405, s * 0.185]);
+    setSkin(C_SKIN, 1);
+    tube([[0, 1.405, s * 0.185], [0.01, 1.16, s * 0.200], [0.02, 0.94, s * 0.196], [0.02, 0.80, s * 0.190]],
+         [0.058, 0.050, 0.042, 0.034], 7);
+  }
+  // ---- legs, and the fins that hang off them ----
+  for (const s of [1, -1]){
+    const piv = [0, HIPY, s * 0.082], ankle = [0.0, 0.10, s * 0.078];
+    setPart(s > 0 ? 3 : 4, piv);
+    setSkin(C_SKIN, 1);
+    tube([[0, HIPY, s * 0.082], [0, 0.60, s * 0.086], [0, 0.30, s * 0.078], [0, 0.10, s * 0.074]],
+         [0.090, 0.072, 0.056, 0.046], 7);
+    setSkin(C_SUIT, 0);
+    tube([[0, HIPY + 0.05, s * 0.082], [0, 0.70, s * 0.084]], [0.100, 0.086], 7);
+    /* The fin: a blade in line with the shin, which is where a pointed foot puts it and
+       is the pose these figures are in for most of their cycle. It swings about the hip
+       with its own leg, so the kick carries it, and it collapses onto the ankle - not
+       onto the hip - on a person who is not wearing fins. */
+    setGear(1, ankle);
+    setSkin(C_FIN, 0);
+    plateYZ([[0.09, s * 0.078 - 0.052], [0.09, s * 0.078 + 0.052], [-0.03, s * 0.078 + 0.084],
+             [-0.29, s * 0.078 + 0.092], [-0.345, s * 0.078 + 0.010], [-0.29, s * 0.078 - 0.092],
+             [-0.03, s * 0.078 - 0.084]], 0.010, 0.011);
+    setSkin(C_FINT, 0);
+    plateYZ([[-0.285, s * 0.078 + 0.086], [-0.348, s * 0.078 + 0.010],
+             [-0.285, s * 0.078 - 0.086], [-0.262, s * 0.078]], 0.010, 0.017);
+    setGear(0);
+  }
+  // ---- the mask and the snorkel: the two bright things at the surface ----
+  setPart(0, [0, HIPY, 0]); setGear(1, HEAD);
+  setSkin(C_SIL, 0);
+  plateYZ([[1.590, -0.078], [1.590, 0.078], [1.610, 0.088], [1.676, 0.070],
+           [1.682, 0.0], [1.676, -0.070], [1.610, -0.088]], 0.094, 0.020);
+  setSkin(C_GLASS, 0);
+  plateYZ([[1.602, -0.062], [1.602, 0.062], [1.668, 0.052], [1.668, -0.052]], 0.116, 0.011);
+  setSkin(C_SNORK, 0);
+  /* The snorkel runs from the mouth up past the temple and its top stands DORSAL of the
+     head. That is not decoration: prone, the body's local -x is world up, so a tube
+     whose tip is at local x = -0.262 stands 0.26 m above the hip plane, i.e. about 0.16 m
+     of orange above the water once the hip is 0.10 m under it. A tube built along local
+     +y would lie flat on the water and be invisible, which is the whole of why this
+     geometry is shaped the way it is. */
+  tube([[0.100, 1.560, 0.098], [0.070, 1.660, 0.112], [-0.040, 1.752, 0.112],
+        [-0.175, 1.790, 0.108], [-0.262, 1.800, 0.104]],
+       [0.0145, 0.0145, 0.0145, 0.0145, 0.0150], 6);
+  setGear(0);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(A.P, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(A.N, 3));
+  geo.setAttribute('aCol', new THREE.Float32BufferAttribute(A.C, 3));
+  geo.setAttribute('aPivot', new THREE.Float32BufferAttribute(A.PIV, 3));
+  geo.setAttribute('aGearP', new THREE.Float32BufferAttribute(A.GP, 3));
+  const FL = new Float32Array(A.PART.length * 3);
+  for (let i = 0; i < A.PART.length; i++){
+    FL[i * 3] = A.PART[i]; FL[i * 3 + 1] = A.GEAR[i]; FL[i * 3 + 2] = A.TINT[i];
+  }
+  geo.setAttribute('aFlags', new THREE.Float32BufferAttribute(FL, 3));
+  geo.setIndex(A.I);
+  const triPer = A.I.length / 3;
+
+  /* ---- one program, two materials. uAbove is a uniform and not a define, so both
+     materials share one compiled program and the page pays for one more shader, not
+     two. The cache key is explicit for the same reason the fish's is. ---- */
+  const GLSL_PPL_V = /* glsl */`
+    attribute vec3 aCol; attribute vec3 aPivot; attribute vec3 aGearP;
+    attribute vec3 aFlags;                 // (part, gearFlag, tintFlag)
+    attribute vec3 aTintP; attribute vec2 aStroke;
+    attribute vec4 aInst;                  // (gear, beat, limbPhase, waterY)
+    varying vec3 vP; varying vec3 vN; varying vec3 vC; varying float vCut;
+    void main(){
+      float aPart = aFlags.x, aGearV = aFlags.y, aTintV = aFlags.z;
+      float aGear = aInst.x, aBeat = aInst.y, aLimbPh = aInst.z, aWaterY = aInst.w;
+      /* Limb swing about the part's own pivot, in the body's sagittal plane. Arms and
+         legs take opposite signs left to right and a quarter period between the pair,
+         so a flutter kick alternates and a walk swings. The amplitude is per instance,
+         so one geometry is a walker, a wader and a swimmer without a second buffer. */
+      float amp = aPart < 0.5 ? 0.0 : (aPart < 2.5 ? aStroke.x : aStroke.y);
+      float sgn = mod(aPart, 2.0) > 0.5 ? 1.0 : -1.0;
+      float off = aPart < 2.5 ? 0.0 : 1.5707963;
+      float ang = amp * sin(aBeat * uTime + aLimbPh + off) * sgn;
+      float c = cos(ang), s = sin(ang);
+      vec3 q = position - aPivot;
+      vec3 p = aPivot + vec3(q.x * c - q.y * s, q.x * s + q.y * c, q.z);
+      vec3 n = vec3(normal.x * c - normal.y * s, normal.x * s + normal.y * c, normal.z);
+      // gear collapses onto its own attachment - the ankle for a fin, the head for a
+      // mask - so a person with none draws zero-area triangles where they would be
+      vec3 gp = aGearP + vec3((aGearP.x - aPivot.x) * (c - 1.0) - (aGearP.y - aPivot.y) * s,
+                              (aGearP.x - aPivot.x) * s + (aGearP.y - aPivot.y) * (c - 1.0), 0.0);
+      p = mix(p, gp, aGearV * (1.0 - aGear));
+      vec4 wp = instanceMatrix * vec4(p, 1.0);
+      vP = wp.xyz;
+      vN = normalize((instanceMatrix * vec4(n, 0.0)).xyz);
+      vC = aCol * mix(vec3(1.0), aTintP, aTintV);
+      vCut = aWaterY;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`;
+  const GLSL_PPL_F = /* glsl */`
+    uniform float uAbove;
+    varying vec3 vP; varying vec3 vN; varying vec3 vC; varying float vCut;
+    void main(){
+      /* The waterline split. vCut is the swell height at this person's own x,z, so the
+         cut follows the wave the surface is drawing. The two tests are exact
+         complements: every fragment of the figure is painted by exactly one of the two
+         meshes, so there is no seam and no doubled pixel. */
+      float below = step(vP.y, vCut);
+      if (mix(below, 1.0 - below, uAbove) < 0.5) discard;
+      vec3 N = normalize(vN);
+      if (!gl_FrontFacing) N = -N;
+      vec3 alb = clamp(vC, 0.0, 1.0);
+      vec3 col;
+      if (uAbove > 0.5){
+        /* Above the surface. Shaded from irradiance and omitting the 1/PI diffuse
+           factor, which CONVENTIONS requires a component to declare: the same
+           convention WaterSurface, SeaFloor and subColumn use, and not three's own
+           BRDF. wallFill is WaterSurface's own term and the same constant, because
+           what occludes the sky over this cove is a sunlit limestone wall. */
+        float sunVis = clamp(waveAt(vP.xz).w, 0.0, 1.0);
+        float skyVis = clamp(bathyAt(vP.xz).w, 0.0, 1.0);
+        vec3 wallFill = vec3(0.620, 0.585, 0.510) * (1.0 - skyVis) * 0.80;
+        float ndl = max(dot(N, uSunDir), 0.0);
+        col = alb * (uSunIrr * ndl * sunVis
+                   + (uSkyIrr * skyVis + uBounce * 0.32 + wallFill * 0.55) * 0.75);
+        // wet skin and neoprene coming out of the water carry a narrow highlight
+        vec3 V = normalize(cameraPosition - vP);
+        vec3 H = normalize(V + uSunDir);
+        col += uSunIrr * sunVis * pow(max(dot(N, H), 0.0), 46.0) * 0.20;
+      } else {
+        // Below it: round 23's composite, the same three terms a damselfish takes.
+        vec3 sr = refract(-uSunDir, vec3(0.0, 1.0, 0.0), 1.0 / 1.34);
+        vec3 sd = normalize(vec3(sr.x, min(sr.y, -0.30), sr.z));
+        float ndl = max(dot(N, -sd), 0.07);
+        col = subColumn(vP, alb, ndl, vec3(0.0));
+      }
+      gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      gl_FragColor.a = 1.0;
+    }`;
+
+  function pplMaterial(above){
+    const m = new THREE.ShaderMaterial({
+      fog: false, side: THREE.DoubleSide, transparent: false, depthWrite: true,
+      uniforms: Object.assign(submergedUniforms(), { uAbove: { value: above } }),
+      vertexShader: GLSL_COMMON + GLSL_PPL_V,
+      fragmentShader: GLSL_COMMON + GLSL_SUBMERGED + GLSL_PPL_F
+    });
+    m.customProgramCacheKey = () => 'navPeople1';
+    return m;
+  }
+
+  const aTintP = new Float32Array(PPL_MAX * 3), aStroke = new Float32Array(PPL_MAX * 2),
+        aInst = new Float32Array(PPL_MAX * 4);
+  const SKINS = [[1.00, 1.00, 1.00], [0.86, 0.83, 0.86], [1.14, 1.06, 0.94],
+                 [0.72, 0.66, 0.63], [1.05, 0.94, 0.82]];
+  peopleAttr = {
+    aTintP: new THREE.InstancedBufferAttribute(aTintP, 3),
+    aStroke: new THREE.InstancedBufferAttribute(aStroke, 2),
+    aInst: new THREE.InstancedBufferAttribute(aInst, 4)
+  };
+  for (const k in peopleAttr){ peopleAttr[k].setUsage(THREE.DynamicDrawUsage); geo.setAttribute(k, peopleAttr[k]); }
+
+  peopleMeshSub = new THREE.InstancedMesh(geo, pplMaterial(0.0), PPL_MAX);
+  peopleMeshAir = new THREE.InstancedMesh(geo, pplMaterial(1.0), PPL_MAX);
+  peopleMeshSub.name = 'people-sub'; peopleMeshAir.name = 'people-air';
+  peopleMeshSub.layers.set(SUBMERGED_LAYER);
+  // the air mesh shares the sub mesh's instance buffer: one pose, written once
+  peopleMeshAir.instanceMatrix = peopleMeshSub.instanceMatrix;
+  for (const M of [peopleMeshSub, peopleMeshAir]){
+    M.frustumCulled = false;
+    M.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    M.count = 0; M.visible = false;
+    scene.add(M);
+  }
+
+  PPL.built = true;
+  peopleStats = {
+    cast: CAST.length, trianglesEach: triPer, verticesEach: A.P.length / 3,
+    trianglesAtMax: triPer * PPL_MAX * 2, drawCallsWhenActive: 2,
+    people: CAST.map(P => ({
+      key: P.key, party: P.party, gear: P.gear, cycleS: +P.durS.toFixed(2),
+      phase: +P.ph.toFixed(4), scale: +P.scale.toFixed(3),
+      routeM: +P.legs.reduce((a, l) => a + l.lengthM, 0).toFixed(1),
+      stations: P.legs.map(l => ({ state: l.state, move: l.move,
+                                   xz: [+l.x.toFixed(2), +l.z.toFixed(2)],
+                                   dwellS: +l.dwell.toFixed(1),
+                                   legM: +l.lengthM.toFixed(2),
+                                   travelS: +l.travelS.toFixed(2) }))
+    })),
+    stations: PPL.stations, buildMs: +(performance.now() - t0).toFixed(0)
+  };
+
+  /* ---- the tick. One pass writes the poses, the instance attributes, the ring
+     emitters and the repulsor list, in that order, because the fish read the last of
+     them and everything else feeds it. ---- */
+  const _M = new THREE.Matrix4(), _Q = new THREE.Quaternion(), _E = new THREE.Euler(),
+        _S = new THREE.Vector3(), _R2 = new THREE.Matrix4(), _pose = {};
+  peopleTick = function (t){
+    const want = FLEET.density <= 0 ? 0
+               : Math.min(PPL_MAX, CAST.length, 5 + FLEET.density);
+    PPL.n = want;
+    PPL_STATE.length = 0;
+    if (!want){
+      peopleMeshSub.count = 0; peopleMeshSub.visible = false;
+      peopleMeshAir.count = 0; peopleMeshAir.visible = false;
+      // density 0: both published lists empty, and both are bit-exact no-ops downstream
+      waterSetRings([]);
+      window.__navRepulsors.length = 0;
+      return;
+    }
+    const rings = [];
+    for (let i = 0; i < want; i++){
+      const P = CAST[i], S = pplPose(P, t, _pose), st = S.state;
+      /* Limb amplitude per state, radians. A recreational flutter kick is about 16
+         degrees at the hip and the arms recover over the top at about 34; a walker
+         swings both at about 16; a person standing still swings neither. */
+      const armA = st === 'swim' ? 0.60 : st === 'hold' ? 0.10 : st === 'enter' ? 0.42
+                 : st === 'walk' ? 0.28 : st === 'wade' ? 0.20 : st === 'board' ? 0.34 : 0.045;
+      const legA = st === 'swim' ? 0.28 : st === 'hold' ? 0.10 : st === 'enter' ? 0.22
+                 : st === 'walk' ? 0.30 : st === 'wade' ? 0.26 : st === 'board' ? 0.18 : 0.030;
+      /* The pose matrix: translate to the hip, yaw to the heading, lay the body down
+         about the hip by PPL_PRONE_MAX * prone, then drop the figure's own hip height
+         so the feet land on the anchor when it is upright. */
+      _E.set(S.roll, 0, -PPL_PRONE_MAX * S.prone, 'YZX');
+      _Q.setFromEuler(_E);
+      _M.makeTranslation(S.x + S.lurch * Math.sin(S.yaw), S.hipY, S.z + S.lurch * Math.cos(S.yaw));
+      _R2.makeRotationY(S.yaw);                       _M.multiply(_R2);
+      _R2.makeRotationFromQuaternion(_Q);             _M.multiply(_R2);
+      _R2.makeTranslation(0, -PPL_HIP * P.scale, 0);  _M.multiply(_R2);
+      _M.scale(_S.set(P.scale, P.scale, P.scale));
+      peopleMeshSub.setMatrixAt(i, _M);
+      const sk = SKINS[P.skin] || SKINS[0];
+      aTintP[i * 3] = sk[0]; aTintP[i * 3 + 1] = sk[1]; aTintP[i * 3 + 2] = sk[2];
+      /* Gear appears as the body goes horizontal. Smooth, so nothing pops, and gated
+         below 0.12 of prone so no blade is ever inside the sand a walker stands on. */
+      aInst[i * 4] = P.gear * THREE.MathUtils.smoothstep(S.prone, 0.12, 0.34);
+      aInst[i * 4 + 1] = P.beat * (st === 'swim' ? 1.25 : st === 'walk' ? 0.95 : 0.7);
+      aInst[i * 4 + 2] = P.limbPh;
+      aInst[i * 4 + 3] = S.waterY;
+      aStroke[i * 2] = armA; aStroke[i * 2 + 1] = legA;
+      const ringA = PPL_RING[st] || 0;
+      if (ringA > 0) rings.push({ i, x: S.x, z: S.z, amp: ringA, phase: P.ringPh });
+      PPL_STATE.push({ key: P.key, party: P.party, i, x: S.x, z: S.z, yaw: S.yaw,
+                       hipY: S.hipY, prone: S.prone, state: st, waterY: S.waterY,
+                       bedY: S.bedY, footY: S.footY, deckY: S.deckY,
+                       onDeck: S.onDeckW > 0.5, inWater: S.inWater, depthM: S.depthM,
+                       tt: S.tt, seg: S.seg, cycleS: P.durS, gear: P.gear,
+                       scale: P.scale, lurchM: Math.abs(S.lurch), armA, legA,
+                       ringAmpM: ringA });
+    }
+    peopleMeshSub.count = want; peopleMeshSub.visible = true;
+    peopleMeshAir.count = want; peopleMeshAir.visible = true;
+    peopleMeshSub.instanceMatrix.needsUpdate = true;
+    for (const k in peopleAttr) peopleAttr[k].needsUpdate = true;
+    waterSetRings(rings);
+    pplRepulsors();
+  };
+  console.info('[navagio] people', CAST.length + ' cast',
+    '| cycles ' + CAST.map(P => P.durS.toFixed(0)).join('/') + ' s',
+    '| tris each ' + triPer, '|', peopleStats.buildMs + 'ms');
+})();
+
+/* ---- the repulsors. Round 23 left window.__navRepulsors and a falloff of
+   1 - smoothstep(0, r, d); this is the driver it was built for. Two kinds, and the
+   difference between them is the whole point of `tight`:
+
+     a swimmer   tight 1 - the school stays where it is and a hole opens round her,
+                 because a fish gets out of the way of a body and comes back
+     a hull      tight 0 - the whole cloud slides aside and keeps its shape, because
+                 a shadow is not something a fish swims through the middle of
+
+   The shadow's own position is NOT under the hull. Light entering the water refracts,
+   so the patch on the bed is offset down-sun by tan(w) metres per metre of depth,
+   0.621 at the reference hour, and the repulsor sits at the middle of the column it
+   darkens rather than on the surface or on the bed.
+
+   Rebuilt from scratch on every tick, and EMPTY at density 0, which is what makes the
+   shipped default state bit-identical to round 23's. ---- */
+function pplRepulsors(){
+  const L = window.__navRepulsors;
+  L.length = 0;
+  if (!PPL.n) return;
+  for (const S of PPL_STATE){
+    if (S.inWater < 0.5) continue;
+    L.push({ x: S.x, y: Math.max(S.bedY + 0.5, S.waterY - 1.0), z: S.z,
+             r: PPL_REP_SWIM.r, k: PPL_REP_SWIM.k, tight: PPL_REP_SWIM.tight });
+  }
+  const SH = pplSunShadow();
+  const shadow = (x, z, loa) => {
+    const off = SH.tanW * Math.max(0.8, -bedAt(x, z));
+    const sx = x + SH.dx * off, sz = z + SH.dz * off;
+    L.push({ x: sx, y: -0.5 * Math.max(0.8, -bedAt(sx, sz)), z: sz,
+             r: loa * 0.75 + 3.0, k: PPL_REP_HULL.k, tight: PPL_REP_HULL.tight });
+  };
+  /* The two Wallys lie at anchor at every density but only cast into this list once
+     the cove has people in it. That is a declared consequence of the density-0
+     contract, not an oversight: the whole living layer is one switch, so the state the
+     regression is read at is the state round 23 shipped. */
+  for (const Y of YACHTS) shadow(Y.x, Y.z, Y.loa);
+  for (const J of FJOURNEY){
+    if (J.k >= FLEET.density || J.stateAt === 'under way' || !J._p) continue;
+    shadow(J._p.x, J._p.z, FLEET_TYPES[J.type].loa);
+  }
+}
+
+/* ---- 4. the people, measured over time rather than looked at ---------------------
+   No photograph exists, so every claim is an invariant checked in code at three clocks
+   at least 3.5 s apart:
+
+   - present and moving: every person's world position at each clock and the
+     displacement between them. stillPeople counts those that did not move by 1 cm.
+   - no two on the same phase: the smallest pairwise gap in normalised cycle position
+     over the active cast at every clock, and the smallest gap in cycle LENGTH, which
+     is what stops two people drifting into step later.
+   - nobody standing on water: for every person in a ground state, the distance from
+     the feet to the bed and the depth of water over that bed. A person is standing
+     only where the bed holds their feet and the water is at most chest deep.
+   - nobody inside rock, the wreck or a hull: wallDist, wreckClearance and
+     yachtClearance at every person at every clock. A person on the boarding platform
+     is excluded from the hull test by construction and tested against the boat's own
+     deck instead, because standing on a boat is what that station means.
+   - every swimmer's depth is consistent with the bed under them: the bed height at
+     their own x,z, the surface height there, and the clearance from the lowest point
+     of a floating body - the chest, 0.34 m under the hip - to the bed. */
+window.__navPeople = function (times){
+  if (!PPL.built) return { error: 'no people built' };
+  const T = times && times.length ? times : [0, 3.5, 7.0];
+  const saveT = waterMat.uniforms.uTime.value;
+  const clocks = [], pos = [];
+  let standOnWater = 0, insideRock = 0, insideWreck = 0, insideHull = 0,
+      swimmerOnBed = 0, deckOff = 0, boarding = 0;
+  const worst = { standFootM: 0, standDepthM: 0, rockM: 1e9, wreckM: 1e9, hullM: 1e9,
+                  swimClearM: 1e9, deckM: 0, pairM: 1e9, sternM: 0 };
+  /* The three states of the boarding sequence. A person on the boarding platform is
+     INSIDE the boat's solid by definition - standing on a boat is what that station
+     means - and one sliding aft off the transom is inside its swept envelope, which
+     `yachtClearance` widens by the 2.51 m swing reach so that a berth solved once is
+     clear at every phase. Counting either as "inside a hull" would make the invariant
+     meaningless, so they are excluded from that count and measured instead by their
+     distance from the transom they are getting on and off: the number that says they
+     are AT the boat rather than lost in the cove. */
+  const BOARDING = { deck: 1, enter: 1, board: 1 };
+  const stern = (peopleStats.stations && peopleStats.stations.sternXZ) || [0, 0];
+  for (const t of T){
+    updateYachts(t);
+    const snap = [], rows = [];
+    for (let i = 0; i < PPL_STATE.length; i++)
+      for (let j = i + 1; j < PPL_STATE.length; j++){
+        const a = PPL_STATE[i], b = PPL_STATE[j];
+        const d = Math.hypot(a.x - b.x, a.z - b.z);
+        if (d < worst.pairM) worst.pairM = d;
+      }
+    for (const S of PPL_STATE){
+      snap.push(S.x, S.hipY, S.z);
+      const depth = Math.max(0, S.waterY - S.bedY);
+      if (S.onDeck){
+        const d = Math.abs(S.footY - (S.deckY === null ? S.footY : S.deckY));
+        if (d > worst.deckM) worst.deckM = d;
+        if (d > 0.05) deckOff++;
+      } else if (S.inWater < 0.5){
+        const foot = Math.abs(S.footY - S.bedY);
+        if (foot > worst.standFootM) worst.standFootM = foot;
+        if (depth > worst.standDepthM) worst.standDepthM = depth;
+        if (foot > 0.05 || depth > 1.35) standOnWater++;
+      } else {
+        const clear = (S.hipY - 0.34) - S.bedY;
+        if (clear < worst.swimClearM) worst.swimClearM = clear;
+        if (clear <= 0) swimmerOnBed++;
+      }
+      const wd = wallDist(S.x, S.z);
+      if (wd < worst.rockM) worst.rockM = wd;
+      if (wd < 4) insideRock++;
+      const wc = wreckClearance(S.x, S.hipY, S.z, 90);
+      if (wc < worst.wreckM) worst.wreckM = wc;
+      if (wc < 0.4) insideWreck++;
+      if (BOARDING[S.state]){
+        boarding++;
+        const d = Math.hypot(S.x - stern[0], S.z - stern[1]);
+        if (d > worst.sternM) worst.sternM = d;
+      } else {
+        const yc = yachtClearance(S.x, S.hipY, S.z, 90);
+        if (yc < worst.hullM) worst.hullM = yc;
+        if (yc < 0.2) insideHull++;
+      }
+      rows.push({ key: S.key, party: S.party, state: S.state,
+                  xz: [+S.x.toFixed(2), +S.z.toFixed(2)],
+                  hipY: +S.hipY.toFixed(3), prone: +S.prone.toFixed(3),
+                  bedY: +S.bedY.toFixed(2), waterY: +S.waterY.toFixed(3),
+                  waterDepthM: +depth.toFixed(2),
+                  bedClearM: +((S.hipY - 0.34) - S.bedY).toFixed(3),
+                  cyclePos: +(S.tt / S.cycleS).toFixed(4),
+                  gear: S.gear, lurchM: +S.lurchM.toFixed(4),
+                  ringAmpM: S.ringAmpM });
+    }
+    pos.push(snap);
+    clocks.push({ t, people: rows.length, rows });
+  }
+  const moves = [];
+  for (let k = 1; k < pos.length; k++){
+    const a = pos[k - 1], b = pos[k];
+    let still = 0, mn = 1e9, mean = 0, mx = 0;
+    for (let i = 0; i < a.length; i += 3){
+      const d = Math.hypot(b[i] - a[i], b[i + 1] - a[i + 1], b[i + 2] - a[i + 2]);
+      if (d < 0.01) still++;
+      if (d < mn) mn = d;
+      if (d > mx) mx = d;
+      mean += d;
+    }
+    /* `still` on its own would be read as a failure and is not: a person standing on
+       the sand is a body that is present and is meant to be standing, and her limbs
+       still swing. What must be zero is a person in a TRAVELLING state that did not
+       travel, so both are reported and the states are named. */
+    const stillKeys = [], stillMoving = [];
+    const MOVE = { walk: 1, wade: 1, swim: 1, enter: 1, board: 1 };
+    for (let i = 0; i < clocks[k - 1].rows.length; i++){
+      const d = Math.hypot(b[i * 3] - a[i * 3], b[i * 3 + 1] - a[i * 3 + 1], b[i * 3 + 2] - a[i * 3 + 2]);
+      if (d >= 0.01) continue;
+      const r = clocks[k - 1].rows[i];
+      stillKeys.push(r.key + ':' + r.state);
+      if (MOVE[r.state]) stillMoving.push(r.key + ':' + r.state);
+    }
+    moves.push({ from: T[k - 1], to: T[k], stillPeople: still, stillKeys,
+                 stillInTravellingState: stillMoving.length, stillMoving,
+                 minM: +mn.toFixed(4), meanM: +(mean / Math.max(a.length / 3, 1)).toFixed(4),
+                 maxM: +mx.toFixed(4) });
+  }
+  const gapOf = (arr, wrap) => {
+    const s = arr.slice().sort((x, y) => x - y);
+    if (s.length < 2) return null;
+    let g = 1e9;
+    for (let i = 1; i < s.length; i++) g = Math.min(g, s[i] - s[i - 1]);
+    if (wrap) g = Math.min(g, 1 - (s[s.length - 1] - s[0]));
+    return g;
+  };
+  const phaseGaps = clocks.map(c => ({
+    t: c.t, minCyclePosGap: +(gapOf(c.rows.map(r => r.cyclePos), true) || 0).toFixed(5),
+    statesOccupied: new Set(c.rows.map(r => r.state)).size,
+    states: c.rows.map(r => r.key + ':' + r.state).join(' ')
+  }));
+  const cycles = PPL.cast.map(P => +P.durS.toFixed(3));
+  /* ---- and the routes themselves, re-walked at 1 m. Three clocks sample a cycle of
+     130-290 s at three points; a leg that passes through the wreck for six metres is
+     invisible to them about nineteen times out of twenty. This is the invariant that
+     actually holds: every metre of every leg of every person, against the same
+     primitives the solve used. ---- */
+  let legM = 0, badM = 0;
+  const worstLeg = { wreckM: 1e9, wallM: 1e9, hullM: 1e9, depthM: 1e9 };
+  const badLegs = [];
+  for (const P of PPL.cast){
+    for (let i = 0; i < P.legs.length; i++){
+      const a = P.legs[i], b = P.legs[(i + 1) % P.legs.length];
+      if (a.state === 'deck' || b.state === 'deck') continue;
+      const water = !!PPL.waterState[a.move];
+      const L = Math.hypot(b.x - a.x, b.z - a.z), n = Math.max(2, Math.ceil(L));
+      let bad = 0;
+      for (let k = 0; k <= n; k++){
+        const u = k / n, x = a.x + (b.x - a.x) * u, z = a.z + (b.z - a.z) * u;
+        legM += L / n;
+        if (!PPL.legPointOk(x, z, water)){ bad++; badM += L / n; }
+        const wk = PPL.bodyWreckClear(x, z); if (wk < worstLeg.wreckM) worstLeg.wreckM = wk;
+        const wl = wallDist(x, z); if (wl < worstLeg.wallM) worstLeg.wallM = wl;
+        if (water){
+          const yc = yachtClearance(x, -0.4, z, 60); if (yc < worstLeg.hullM) worstLeg.hullM = yc;
+          const dp = -bedAt(x, z); if (dp < worstLeg.depthM) worstLeg.depthM = dp;
+        }
+      }
+      if (bad) badLegs.push(P.key + '#' + i + ':' + bad + '/' + (n + 1));
+    }
+  }
+  waterMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT);
+  return {
+    built: peopleStats.cast, active: PPL.n, density: FLEET.density,
+    trianglesEach: peopleStats.trianglesEach, verticesEach: peopleStats.verticesEach,
+    cycleLengthsS: cycles,
+    minCycleLengthGapS: +(gapOf(cycles, false) || 0).toFixed(4),
+    sharedCycleLengths: cycles.length - new Set(cycles).size,
+    minDeclaredPhaseGap: +(gapOf(PPL.cast.map(P => P.ph), true) || 0).toFixed(5),
+    clocks, moves, phaseGaps,
+    invariants: { standOnWater, insideRock, insideWreck, insideHull, swimmerOnBed,
+                  deckOff, boardingSamples: boarding, worst: {
+                    minPairDistM: +worst.pairM.toFixed(3),
+                    boardingMaxSternDistM: +worst.sternM.toFixed(2),
+                    standFootErrM: +worst.standFootM.toFixed(4),
+                    standWaterDepthM: +worst.standDepthM.toFixed(3),
+                    minWallDistM: +worst.rockM.toFixed(2),
+                    minWreckClearM: +worst.wreckM.toFixed(2),
+                    minHullClearM: +worst.hullM.toFixed(2),
+                    minSwimBedClearM: +worst.swimClearM.toFixed(3),
+                    deckFootErrM: +worst.deckM.toFixed(4) } },
+    routes: { totalM: +legM.toFixed(1), failingM: +badM.toFixed(2), failingLegs: badLegs,
+              minWreckClearM: +worstLeg.wreckM.toFixed(2),
+              minWallDistM: +worstLeg.wallM.toFixed(2),
+              minHullClearM: +worstLeg.hullM.toFixed(2),
+              minSwimDepthM: +worstLeg.depthM.toFixed(2) },
+    stations: peopleStats.stations,
+    people: peopleStats.people
+  };
+};
+window.__navPeopleStations = () => (peopleStats ? peopleStats.stations : null);
+window.__navPeopleCast = () => (peopleStats ? peopleStats.people : null);
+/* The live pose, so a framing search and a close-up can aim at a body rather than at
+   a coordinate somebody typed. Synchronous, and it puts the clock back. */
+window.__navPeopleAt = function (t){
+  const saveT = waterMat.uniforms.uTime.value;
+  updateYachts(t === undefined ? saveT : t);
+  const out = PPL_STATE.map(S => ({ key: S.key, party: S.party, state: S.state,
+    x: +S.x.toFixed(3), y: +S.hipY.toFixed(3), z: +S.z.toFixed(3),
+    prone: +S.prone.toFixed(3), depthM: +S.depthM.toFixed(2), gear: S.gear }));
+  updateYachts(saveT);
+  return out;
+};
+
+/* ---- how much of a person the water is actually carrying ------------------------
+   The clause machinery counts ids and the people carry none - the submerged half is
+   drawn into the submerged image, which the id pass cannot see. So presence is
+   asserted the way round 23 asserted the fish's: by rendering the same framing twice
+   and counting what changed. Two separate A/B pairs, because the two halves answer
+   two different questions:
+
+     subPx  the submerged mesh on and off. This is the body seen THROUGH the water,
+            carrying the column's own attenuation.
+     airPx  the above-water mesh on and off - the snorkel, the crown, the back and the
+            fins where they break the surface.
+
+   A snorkeller that reads correctly has both nonzero, and the ratio between them is
+   the brief's own picture in one number: mostly submerged. */
+window.__navPeopleVisible = function (name, tSec){
+  if (!PPL.built) return { error: 'no people built' };
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  const t = tSec === undefined ? saveT : tSec;
+  waterMat.uniforms.uTime.value = t; seaFloorMat.uniforms.uTime.value = t;
+  updateYachts(t); updateFish(t);
+  const vS = peopleMeshSub.visible, vA = peopleMeshAir.visible;
+  const shot = () => Uint8Array.from(canvasRead(pr, W, H));
+  const both = shot();
+  peopleMeshSub.visible = false;
+  const noSub = shot();
+  peopleMeshSub.visible = vS; peopleMeshAir.visible = false;
+  const noAir = shot();
+  peopleMeshAir.visible = vA;
+  const diff = (a, b) => {
+    let n = 0, sum = 0, mx = 0;
+    for (let i = 0; i < a.length; i += 4){
+      const d = (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])) / 3;
+      if (d > 0.7){ n++; sum += d; if (d > mx) mx = d; }
+    }
+    return { px: n, meanDelta: n ? +(sum / n).toFixed(2) : 0, maxDelta: +mx.toFixed(1) };
+  };
+  const sub = diff(both, noSub), air = diff(both, noAir);
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT); updateFish(saveT);
+  renderer.info.reset();
+  return { framing: name, t, canvasPx: [W, H], active: PPL.n,
+           subPx: sub.px, subMeanDelta: sub.meanDelta, subMaxDelta: sub.maxDelta,
+           airPx: air.px, airMeanDelta: air.meanDelta, airMaxDelta: air.maxDelta,
+           submergedFraction: (sub.px + air.px) ? +(sub.px / (sub.px + air.px)).toFixed(3) : 0 };
+};
+
+/* ---- the fish reaction, measured on, off and after ------------------------------
+   The claim this round has to support is not "a repulsor list exists" - round 23
+   proved that - it is that the schools REACT and then REFORM. Three states of the
+   same schools at one clock:
+
+     off     the repulsor list emptied
+     on      one swimmer-sized repulsor at each school's own centroid, inside its
+             radius, all of them applied at once, which is the harder case
+     after   the list emptied again
+
+   and two numbers per state: polarisation, which is the length of the mean unit
+   heading over the school and is what "turns as one body" means, and spread, the mean
+   distance of a fish from its own school's centroid, which is what a hole in a cloud
+   changes. If `after` does not return to `off` the school stayed deformed, and the
+   handle says so in one number instead of in a picture. */
+window.__navFishReact = function (tSec, opts){
+  if (!fishMeshes.length) return { error: 'no fish built' };
+  const O = opts || {};
+  const t = tSec === undefined ? 0 : tSec;
+  const saveT = waterMat.uniforms.uTime.value;
+  const saveList = window.__navRepulsors.slice();
+  const R = O.r === undefined ? PPL_REP_SWIM.r : O.r;
+  const K = O.k === undefined ? PPL_REP_SWIM.k : O.k;
+  const tight = O.tight === undefined ? 1 : O.tight;
+  const measure = () => {
+    updateFish(t);
+    const out = [];
+    for (const S of fishMeshes) for (const sc of S.schools){
+      let mx = 0, my = 0, mz = 0, cx = 0, cy = 0, cz = 0;
+      const M = S.mesh.instanceMatrix.array;
+      for (let i = 0; i < sc.n; i++){
+        const k = (sc.i0 + i) * 16;
+        const L = Math.hypot(M[k], M[k + 1], M[k + 2]) || 1;
+        mx += M[k] / L; my += M[k + 1] / L; mz += M[k + 2] / L;
+        cx += M[k + 12]; cy += M[k + 13]; cz += M[k + 14];
+      }
+      cx /= sc.n; cy /= sc.n; cz /= sc.n;
+      let spread = 0, near = 1e9;
+      for (let i = 0; i < sc.n; i++){
+        const k = (sc.i0 + i) * 16;
+        const d = Math.hypot(M[k + 12] - cx, M[k + 13] - cy, M[k + 14] - cz);
+        spread += d; if (d < near) near = d;
+      }
+      out.push({ key: S.sp.key, i0: sc.i0, n: sc.n, cx, cy, cz,
+                 pol: Math.hypot(mx, my, mz) / sc.n, spread: spread / sc.n, hole: near });
+    }
+    return out;
+  };
+  window.__navRepulsors.length = 0;
+  const off = measure();
+  window.__navRepulsors.length = 0;
+  for (const s of off) window.__navRepulsors.push({ x: s.cx, y: s.cy, z: s.cz, r: R, k: K, tight });
+  const on = measure();
+  window.__navRepulsors.length = 0;
+  const after = measure();
+  for (const o of saveList) window.__navRepulsors.push(o);
+  waterMat.uniforms.uTime.value = saveT;
+  updateFish(saveT);
+  const rows = off.map((o, i) => ({
+    school: o.key + '#' + o.i0, n: o.n,
+    polOff: +o.pol.toFixed(4), polOn: +on[i].pol.toFixed(4), polAfter: +after[i].pol.toFixed(4),
+    spreadOff: +o.spread.toFixed(3), spreadOn: +on[i].spread.toFixed(3),
+    spreadAfter: +after[i].spread.toFixed(3),
+    nearestOff: +o.hole.toFixed(3), nearestOn: +on[i].hole.toFixed(3),
+    spreadGainPct: +((on[i].spread / Math.max(o.spread, 1e-6) - 1) * 100).toFixed(2),
+    holeGainM: +(on[i].hole - o.hole).toFixed(3),
+    reformErrM: +Math.abs(after[i].spread - o.spread).toFixed(6),
+    reformPolErr: +Math.abs(after[i].pol - o.pol).toFixed(6)
+  }));
+  return { t, repulsor: { r: R, k: K, tight }, schools: rows,
+           maxReformErrM: +Math.max.apply(null, rows.map(r => r.reformErrM)).toFixed(6),
+           maxReformPolErr: +Math.max.apply(null, rows.map(r => r.reformPolErr)).toFixed(6),
+           meanSpreadGainPct: +(rows.reduce((a, r) => a + r.spreadGainPct, 0) / rows.length).toFixed(2),
+           meanHoleGainM: +(rows.reduce((a, r) => a + r.holeGainM, 0) / rows.length).toFixed(3) };
+};
+
+
+/* ---------------------------------------------------------------------
    9.  CONTROLS, PRESETS, INSTRUMENTATION, LOOP
    --------------------------------------------------------------------- */
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -9427,6 +10943,14 @@ function idPass(p, t, fov, mode){
      collar, the berm, the cliff class and the swash coverage are counts of other
      components and a hull standing in front of one of them must not be scored as it -
      hiding the boats instead would let a cliff-tone measurement average in a topside. */
+  /* The people, on the same rule and for the same reason as the wreck's contact
+     shadow: a body standing in front of the rock must not be scored as rock, and the
+     clause machinery has no id for it. Hidden in every mask mode, left alone in 'real'
+     where the frame's own colour is what is being read. The submerged half needs no
+     entry here - it lives on SUBMERGED_LAYER, and this pass renders that layer in
+     'real' only. */
+  const vPA = peopleMeshAir ? peopleMeshAir.visible : false;
+  if (mode !== 'real' && peopleMeshAir) peopleMeshAir.visible = false;
   const mY = yachtMesh.material, vY = yachtMesh.visible, vYM = yachtMirror.visible;
   if (mode !== 'real'){
     yachtMesh.material = (mode === undefined || mode === 'id') ? idMats.yacht : idMats.black;
@@ -9498,6 +11022,7 @@ function idPass(p, t, fov, mode){
   waterMeshes[0].material = mW0; waterMeshes[1].material = mW1;
   waterMeshes[0].visible = vW0; waterMeshes[1].visible = vW1;
   wreckMesh.material = mK; wreckMesh.visible = vK; wreckShadow.visible = vKS;
+  if (peopleMeshAir) peopleMeshAir.visible = vPA;
   yachtMesh.material = mY; yachtMesh.visible = vY; yachtMirror.visible = vYM;
   camera.position.copy(_idSaveP); controls.target.copy(_idSaveT);
   camera.fov = saveFov; camera.aspect = saveAsp;
@@ -10362,8 +11887,52 @@ const FRAMINGS = {
     need: { water: [0.35, 1], rock: [0, 0.35], sky: [0, 0.20] },
     prefer: s => s.water,
     cands: () => fishCands('sandsmelt', [7, 12], [1.2, 2.4], [30, 40])
+  },
+
+  /* ---- the people's own close-up. CONVENTIONS: every component registers one, and a
+     wide framing does not show what this bar asks about - a 1.8 m body at the `overhead`
+     framing's 1.13 m pixel footprint is two pixels.
+
+     Same honest limit as the three fish framings, and for the same reason: the clause
+     machinery counts ids and the people carry none, because half of every figure is
+     drawn into the submerged image the id pass cannot see and the other half is hidden
+     in every mask mode so it cannot be scored as rock. What this framing asserts is
+     therefore what the machinery CAN assert - a legal camera, over water, close enough
+     to resolve a snorkel - and the bodies' own presence is asserted separately and
+     numerically by __navPeopleVisible on this same framing, which __navRegress carries
+     as people.snorkellers.subPx and .airPx. Both halves are counted; neither is judged.
+
+     Every candidate is AIMED at the first boat swimmer's own hold station, which is
+     solved from the fields at build time and is a constant, so the framing this places
+     is the same on every load and does not depend on the density the page happens to
+     be at when placeFramings() runs. ---- */
+  'snorkellers': {
+    clear: 3,
+    note: 'close-up: the party off the small Wally holding over the shelf, from 7-16 m ' +
+          'at eye height and a little above, so a snorkel stands at more than one pixel ' +
+          'and the body under it is seen through the water.',
+    need: { water: [0.50, 1], rock: [0, 0.32], sky: [0, 0.20] },
+    prefer: s => s.water,
+    cands: peopleCands
   }
 };
+
+/* Candidate cameras on a ring about the boat party's own hold station. Deterministic:
+   the station is solved once at build time from `bedAt`, `wallDist` and the two
+   clearance functions, so the search runs over the same list on every load. */
+function peopleCands(){
+  const P = (PPL && PPL.cast && PPL.cast.length) ? PPL.cast[0] : null;
+  if (!P) return [{ p: [-30, 3, 100], t: [-40, 0, 112], fov: 40 }];
+  const c = [P.look[0], -0.15, P.look[1]];
+  const o = [];
+  for (const d of [7, 11, 16]) for (let a = 0; a < 8; a++){
+    const th = 2 * Math.PI * a / 8;
+    for (const y of [1.5, 2.6, 4.2]) for (const fov of [32, 42])
+      o.push({ p: [+(c[0] + d * Math.cos(th)).toFixed(2), y, +(c[2] + d * Math.sin(th)).toFixed(2)],
+               t: [+c[0].toFixed(2), c[1], +c[2].toFixed(2)], fov });
+  }
+  return o;
+}
 
 /* Candidate cameras on a ring about one school's centroid at t = 0. Deterministic: the
    centroid is a closed form in t and the search runs once, so the framing a preset lands
@@ -13633,7 +15202,7 @@ window.__navFish = function (times, opts){
   const clocks = [], pos = [];
   let outOfWater = 0, belowBed = 0, outOfSea = 0;
   for (const t of T){
-    updateFish(t);
+    updateYachts(t); updateFish(t);
     const snap = [];
     for (const S of fishMeshes) for (const f of S.F){
       const p = f.p;
@@ -13707,7 +15276,7 @@ window.__navFish = function (times, opts){
                  searchedLagS: [LAG0 * DT, LAG1 * DT], windowS: N * DT });
   }
   // polarisation: how tightly one school points the same way
-  updateFish(T[0]);
+  updateYachts(T[0]); updateFish(T[0]);
   const pol = [];
   for (const S of fishMeshes){
     for (const sc of S.schools){
@@ -13728,7 +15297,7 @@ window.__navFish = function (times, opts){
                  meanAngleToSchoolDeg: +(Math.acos(Math.min(1, R)) * 180 / Math.PI).toFixed(1) });
     }
   }
-  waterMat.uniforms.uTime.value = saveT; updateFish(saveT);
+  waterMat.uniforms.uTime.value = saveT; updateYachts(saveT); updateFish(saveT);
   return {
     species: fishStats.species, totals: { fish: fishStats.totalFish,
       triangles: fishStats.totalTriangles, drawCalls: fishStats.drawCalls },
@@ -14046,6 +15615,51 @@ window.__navRegress = function (){
       put('act.sun.' + j.key + '.pathMin', j.sunVisPathMin);
     }
     put('act.panelRows', window.__navActPanel ? window.__navActPanel().rows.length : 0);
+  }
+
+  /* ---- 10c. the people and the ring term, added in round 24. Every key here is new.
+     Nothing time-varying is read for the same reason section 10b reads none: this
+     handle has to return the same object twice on the same build, and a swimmer
+     halfway down her route does not. What is read is the solve - the stations, the
+     route lengths, the cycle lengths that come out of them - plus the ring train's
+     own four constants, so a later round cannot quietly retune the surface term or
+     move a station without the diff saying so. ---- */
+  if (window.__navPeople && window.__navPeopleCast){
+    const cast = window.__navPeopleCast() || [];
+    const st = window.__navPeopleStations() || {};
+    put('people.cast', cast.length);
+    put('people.active', PPL.n);
+    put('people.trianglesEach', peopleStats ? peopleStats.trianglesEach : 0);
+    put('people.verticesEach', peopleStats ? peopleStats.verticesEach : 0);
+    put('people.drawCallsWhenActive', peopleStats ? peopleStats.drawCallsWhenActive : 0);
+    for (const k in st) flat('people.station.' + k, st[k]);
+    for (const P of cast){
+      put('people.cycleS.' + P.key, P.cycleS);
+      put('people.routeM.' + P.key, P.routeM);
+      put('people.phase.' + P.key, P.phase);
+      put('people.gear.' + P.key, P.gear);
+      out['people.stations.' + P.key] = P.stations.map(q => q.state + '>' + q.move).join(' ');
+    }
+    if (window.__navRings){
+      const R = window.__navRings();
+      put('rings.slots', R.slots); put('rings.on', R.on ? 1 : 0);
+      put('rings.active', R.active);
+      put('rings.wavelengthM', R.wavelengthM); put('rings.celerityMS', R.celerityMS);
+      put('rings.omegaRadS', R.omegaRadS); put('rings.reachM', R.reachM);
+      put('rings.decayM', R.decayM);
+      out['rings.bound'] = R.bound.join(',');
+    }
+    /* And the composite itself, on the framing this round registered: the two A/B
+       pairs that say a body is being carried up through the water and that something
+       of it stands above the surface. Zero at density 0 by construction, which is the
+       state this ships in; a later round that breaks the split sends them to zero at
+       every density and the diff catches it. */
+    if (PRESETS['snorkellers']){
+      const v = window.__navPeopleVisible('snorkellers', REGRESS.t);
+      put('people.vis.subPx', v.subPx); put('people.vis.subMeanDelta', v.subMeanDelta);
+      put('people.vis.airPx', v.airPx); put('people.vis.airMeanDelta', v.airMeanDelta);
+      put('people.vis.submergedFraction', v.submergedFraction);
+    }
   }
 
   // ---- 11. draw calls and triangles, off a frame this handle drives itself ----
