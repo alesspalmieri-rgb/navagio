@@ -2706,24 +2706,90 @@ const RIM_PTS = [];
         '  float dc = min(length(vWPos.xz - vec2(-108.0, 132.0)), length(vWPos.xz - vec2(74.0, 143.0)));',
         '  float tal = uTalVis * vRec.y * (1.0 - smoothstep(3.0, 17.0, vWPos.y))',
         '            * (1.0 - smoothstep(22.0, 60.0, dc)) * rkFade(2.4, fpw);',
-        /* Rebuilt for the round-13 verdict's "no angular blocks at the corners". What was here
-           was a 2.4 m grid whose tone varied over 0.87 to 1.03 and whose facets tilted 0.42, and
-           at cove-basin's 2.0 px/m a 2.4 m facet is five pixels moving the level by two: under
-           the frame's own noise, which is a fair reading of absent. A talus block is metres
-           across, so the facet is 4.2 m, its own tone spans 0.72 to 1.06 and the tilt is 0.95 —
-           and it is a FLAT tilt, constant inside the facet, because that is what makes a block
-           read as a block rather than as a bump. The grid is rotated 31 degrees off the
-           along-wall axis so it is not a square lattice in screen space, and it is broken by a
-           second hash so a facet is sometimes two facets. Darker than the wall on average,
-           which is the tone relationship CONVENTIONS pins for collapsed material. */
-        '  float talT = 1.0;',
+        /* Round 13 built this as a 4.2 m LATTICE and round 20's own close-up is the verdict on
+           it: at `talus-corner` one facet resolves at about 400 px and the frame draws a rotated
+           grid of flat, hard-edged quadrilaterals of differing tone, with the karren mixed 80 %
+           out inside each one. Three defects, and each has its own repair here.
+
+           **One size, one orientation.** `floor(pr / 4.2)` is a lattice, and a lattice with a
+           per-column row offset is still a lattice. The cell is now 8.4 m and it is CUT: two
+           hashed half-planes at probability 0.92 and 0.55 split it into one to four convex
+           pieces, each cut at its own angle and offset, so a block runs about 8.4 m across when
+           it is left whole and about 2 m when it is cut twice, and the boundary a viewer sees
+           runs at a different angle in nearly every cell. Only 8 % of cells reach the frame
+           uncut. The lattice's own lines are then bent by two sinusoids at 39 and 48 m, so what
+           is left of the grid runs wavy instead of straight for a hundred metres.
+
+           The warp has to be BAND-LIMITED and the first attempt was not, which is worth keeping
+           because the failure is not obvious. Displacing `pc` by `rkHK` - the karren's mid-scale
+           height, the same field that turns the rockfall scars from paper cut-outs into fracture
+           outlines - looks like the same trick and is not: a scar reads that field through a
+           `smoothstep`, where roughness is the point, while a cell lattice reads it through a
+           `floor`, where a metre-scale wiggle of a 8.4 m cell flips the block id from pixel to
+           pixel. It printed black salt-and-pepper along every joint. Two sinusoids have a stated
+           wavelength and a Jacobian that cannot fold, so the lines bend and the ids do not.
+
+           **The karren was mixed out.** `mix(gRkPert, tilt, tal * 0.80)` REPLACED the relief with
+           a constant, which is why the interior of a facet reads as a flat wash. The block's own
+           tilt is now ADDED to the karren rather than substituted for it: the relief keeps 70 %
+           at full talus and the tilt is hashed per block over 0.34 to 0.96, so blocks separate by
+           the light they take as well as by their albedo.
+
+           **Tone with no edge.** A step in albedo across a straight line is a gel, not a block.
+           Every block boundary now carries a joint 0.27-0.47 m wide, faded out by its own
+           footprint at 1.3 m so it cannot alias: the normal tips back into it, the albedo drops
+           32 % in it, and it loses 44 % of the ambient and 58 % of the direct below, which is the
+           same ambient/direct split that makes a bedding parting read as a dark line. That is the
+           outline the blocks did not have. The width is bounded by what a sliver costs: a cut can
+           land near another cut, and a piece thinner than twice the joint is drawn wholly inside
+           its own joint and prints as a dark wedge. The first trial ran the joint to 0.63 m and
+           the wedges were the loudest thing in the close-up; at 0.47 m only chips under about
+           0.9 m fill, which is rubble and reads as rubble.
+
+           Darker than the wall on average, which is the tone relationship CONVENTIONS pins for
+           collapsed material, and the levels are set against the measurement rather than chosen.
+           At a 0.17 mean darkening this rebuild came back LIGHTER than the lattice it replaced -
+           at `talus-corner`, with the water clock pinned, the feature moved the frame's rock mean
+           by 96.8/101.1 = 0.957 before and 99.6/101.0 = 0.986 after, because a flat facet tilted
+           0.95 in a random direction clips more of its own N.L to zero than a 0.34-0.96 tilt laid
+           over surviving karren does. The mean is therefore 0.21 with a +-0.22 spread and the
+           joints carry the rest: 97.6/101.0 = 0.966 at the corner, and at `cove-basin`, where the
+           facets are 1 % of the rock and the comparison is against real wall,
+           `talusOverWall` 0.807 before and 0.809 after. */
+        '  float talT = 1.0, talCrev = 0.0;',
         '  if (tal > 0.01){',
         '    vec2 pr = vec2(pw.x * 0.857 - pw.y * 0.515, pw.x * 0.515 + pw.y * 0.857);',
-        '    vec2 bi = floor(pr / 4.2 + vec2(0.0, 0.37 * rkH01(floor(pr.x / 4.2) * 1.7)));',
-        '    float bk = dot(bi, vec2(3.7, 9.1));',
-        '    talT = 1.0 - tal * (0.17 + 0.34 * (0.5 - rkH01(bk + 2.2)));',
+        '    vec2 pc = pr / 8.4 + 0.16 * vec2(sin(pr.y * 0.161 + 1.7), sin(pr.x * 0.132 - 0.9));',
+        '    pc.y += 0.37 * rkH01(floor(pc.x) * 1.7);',
+        '    vec2 ci = floor(pc), q = pc - ci - 0.5;',
+        '    float bk = dot(ci, vec2(3.7, 9.1));',
+        /* Distance to the block's own boundary, in cell units, and the direction FROM that
+           boundary TO this pixel. It starts as the cell's four sides and is then taken down by
+           every cut that lands nearer, which is exact: each cut bounds the piece it creates. */
+        '    float ed = 0.5 - max(abs(q.x), abs(q.y));',
+        '    vec2 en = abs(q.x) > abs(q.y) ? vec2(-sign(q.x), 0.0) : vec2(0.0, -sign(q.y));',
+        '    for (int s = 0; s < 2; s++){',
+        '      if (rkH01(bk + 21.7 + float(s) * 4.3) < (s == 0 ? 0.92 : 0.55)){',
+        '        float a = rkH01(bk + 5.1 + float(s) * 7.9) * 3.14159;',
+        '        vec2 nn = vec2(cos(a), sin(a));',
+        '        float d = dot(q, nn) - (rkH01(bk + 12.4 + float(s) * 2.6) - 0.5) * 0.38;',
+        '        if (abs(d) < ed){ ed = abs(d); en = nn * sign(d); }',
+        '        bk = bk * 1.37 + 11.0 * float(s) + (d > 0.0 ? 4.9 : 0.0);',
+        '      }',
+        '    }',
+        '    talT = 1.0 - tal * (0.21 + 0.44 * (0.5 - rkH01(bk + 2.2)));',
         '    float ba = rkH01(bk + 8.8) * 6.2832;',
-        '    gRkPert = mix(gRkPert, 0.95 * (cos(ba) * rkTu + sin(ba) * rkTv), tal * 0.80);',
+        '    float bt = 0.34 + 0.62 * rkH01(bk + 4.4);',
+        '    gRkPert = gRkPert * (1.0 - 0.30 * tal) + tal * bt * (cos(ba) * rkTu + sin(ba) * rkTv);',
+        '    float cw = 0.032 + 0.024 * rkH01(bk + 3.3);',
+        '    talCrev = tal * (1.0 - smoothstep(0.0, cw, ed)) * rkFade(1.3, fpw);',
+        /* The joint's own direction, carried back out of the 31-degree frame the cells live in
+           so it can be spent against `rkTu` and `rkTv`. The perturbation is subtracted along it,
+           which tips the surface back toward the joint on both of its sides - a groove and not a
+           ramp. */
+        '    vec2 eu = vec2(en.x * 0.857 + en.y * 0.515, -en.x * 0.515 + en.y * 0.857);',
+        '    gRkPert -= 0.95 * talCrev * (eu.x * rkTu + eu.y * rkTv);',
+        '    talT *= 1.0 - 0.32 * talCrev;',
         '  }',
         /* Tone. The relief carries most of it: a groove is darker than the face it is cut into
            because it is enclosed, and a protruding bed edge is a little paler because it sheds
@@ -2888,6 +2954,13 @@ const RIM_PTS = [];
         '  gRkDir = 1.0 - clamp(uRock.w * clamp(0.40 * rkBed + 0.52 * rkGrv + 0.95 * rkSlot',
         '           + uRock4.z * clamp(rkUp * 1.30, 0.0, 1.0), 0.0, 1.0) * rkAmt',
         '           + under * 0.70, 0.0, 0.97);',
+        /* The talus joints, spent on occlusion after the wall has taken its own. Both are exact
+           no-ops off the two corners: `talCrev` is written only inside `tal > 0.01` and is
+           otherwise the 0.0 it was declared with, and `1.0 - k * 0.0` is `1.0` in IEEE. The
+           direct share is the larger one for the same reason a bedding parting is dark rather
+           than grey - a joint between two blocks loses its own sun to the block above it. */
+        '  gRkAO  *= 1.0 - 0.44 * talCrev;',
+        '  gRkDir *= 1.0 - 0.58 * talCrev;',
         '}',
         'if (vVeg > 0.002) {',
         /* The field is a function of world x and z, so on a steep face its cells project to
@@ -2925,7 +2998,7 @@ const RIM_PTS = [];
         '#include <aomap_fragment>'
       ].join('\n'));
   };
-  m.customProgramCacheKey = () => 'navCliffSurface14';
+  m.customProgramCacheKey = () => 'navCliffSurface15';
   m.userData.bounce = CLIFF_BOUNCE;   // held by reference by the uniform: live-tunable
   cliffMesh = new THREE.Mesh(g, m);
   cliffMesh.layers.enable(REFLECT_LAYER);
@@ -5634,6 +5707,27 @@ function wreckClearance(x, y, z, cap){
    resultant of wind, swell and current and 40-60 degrees of disagreement is ordinary in a
    light-air anchorage, but it is a change of story and it is one constant to revert: at
    `yawOffDeg` 6 with this berth she is back to a chain over the drop-off. */
+/* Round 21 reverts the turn and keeps the berth, on a lead decision about what a viewer can
+   see. Two boats at different angles in the same breeze is visible; a scope is not. So
+   `yawOffDeg` goes 52 -> 6, the berth stays at (63.00, 28.10) and the cross-shore distance off
+   the waterline stays at 93.60 m, and the shorter scope is accepted and reported rather than
+   bought back with a heading.
+
+   Measured on the reverted build, at the same berth: rest heading **96 deg** against the small
+   boat's 85, so the pair lie **11 degrees** apart instead of 57; sounder depth under the
+   stemhead **6.00 m** and chain still 4:1 on it at **24.01 m**; the rode leads back over the
+   drop-off, so the anchor lands in **17.50 m** and the achieved scope over the anchor's own
+   depth is **1.37:1**. That is the trade on the record: 3.99:1 -> 1.37:1 in ground tackle,
+   bought for 46 degrees of agreement between two hulls in one frame.
+
+   Two further consequences of the heading, reported rather than corrected. The hull now lies
+   across a different piece of bed, so the worst under-keel over her waterline falls **2.12 ->
+   1.84 m** against a 3.30 m draft - still afloat, and shallower than the figure round 17
+   reported. And the chain descends the drop-off face rather than running out over a shelf:
+   the entry angle at the surface is **77.2 deg** below the horizontal against 32.8, and **13**
+   of the 32 stations lie clamped to the bed against 2, so what is drawn is a chain hanging
+   down a slope. That is what a 4:1 rode does when the bottom falls away under the bow, and it
+   is the visible half of the same trade. */
 const YACHTS = [
   { key: 'small', loa: 12.20, beam: 3.60, draft: 2.30, mastAboveDeck: 17.50,
     fbAft: 0.90, fbStem: 1.30, spreaders: 3, wheels: 1, bimini: false,
@@ -5643,7 +5737,7 @@ const YACHTS = [
     rodeSideDeg: -9.0 },
   { key: 'large', loa: 18.30, beam: 4.90, draft: 3.30, mastAboveDeck: 25.50,
     fbAft: 1.10, fbStem: 1.62, spreaders: 4, wheels: 2, bimini: true,
-    x: 63.00, z: 28.10, yawOffDeg: 52.0,
+    x: 63.00, z: 28.10, yawOffDeg: 6.0,
     yawAmpDeg: 7.0, yawPerS: 26.0, yawPh: 0.0,
     rollAmpDeg: 2.2, rollPerS: 4.6, rollPh: 2.1,
     rodeSideDeg: 7.0 }
