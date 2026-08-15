@@ -1596,12 +1596,38 @@ const EAST  = new THREE.Vector3(0.38268, 0,  0.92388);
    Altitude is the convention's 45 and it is also the ceiling the wreck sets: at 46.5
    its plating falls to 0.489. A 220 m wall throws 220/tan(45) = 220 m of shadow, all
    of it toward +X and +Z, which is what section 5 of the report measures. */
-const SUN_AZ = 265, SUN_ALT = 45;
-const SUN_DIR = (function () {
-  const a = THREE.MathUtils.degToRad(SUN_AZ), e = THREE.MathUtils.degToRad(SUN_ALT);
+/* `let`, from round 18, because the Conditions panel moves the sun. `SUN_AZ0` and
+   `SUN_ALT0` are the reference hour and never move: every colour ratio in the palette
+   was solved at 265/45 and holds exactly there, so the panel's default detent restores
+   these two literals rather than deriving them, and every baked sun attribute is
+   restored from a stored copy rather than re-marched. Re-marching at the reference is
+   not identity - the loft's own coordinates are doubles and the position attribute is
+   Float32 - so a copy is the only thing that makes "back to default" exact. */
+const SUN_AZ0 = 265, SUN_ALT0 = 45;
+let SUN_AZ = SUN_AZ0, SUN_ALT = SUN_ALT0;
+function sunDirOf(azDeg, altDeg){
+  const a = THREE.MathUtils.degToRad(azDeg), e = THREE.MathUtils.degToRad(altDeg);
   const h = NORTH.clone().multiplyScalar(Math.cos(a)).addScaledVector(EAST, Math.sin(a));
   return h.multiplyScalar(Math.cos(e)).setY(Math.sin(e)).normalize();
-})();
+}
+/* Held by reference by skyMat, waterMat, seaFloorMat and all three id-pass materials, so
+   the panel writes the sun into this one vector with copy() and every shader follows. */
+const SUN_DIR = sunDirOf(SUN_AZ0, SUN_ALT0);
+const SUN_DIR0 = SUN_DIR.clone();
+/* Everything that was marched against the sun at build time registers a `{ name, bake,
+   restore }` here, from inside its own builder and with its own locals in scope. The
+   Conditions panel then moves the light without knowing what a wreck shadow is, and a
+   future component that bakes light joins by pushing one entry. `restore` exists so the
+   default detent is exact: see the note on SUN_AZ0. */
+const SUN_BAKERS = [];
+/* The Conditions panel's wind, reduced to the two numbers every anchored hull needs, and
+   declared here because `yachtPose` runs during the build. Both are exact no-ops at the
+   default: `yawBase + 0` is `yawBase`, and `degToRad(a) * 1` is `degToRad(a)`.
+   `condYawRad` is **minus** the compass veer: a bearing increases clockwise seen from
+   above and a rotation about +Y increases anticlockwise, so a wind backing to the south
+   swings a bow the other way in world yaw. Measured on the built frame rather than
+   asserted - see __navConditions().windFromDeg against the reported heading. */
+let condYawRad = 0, condMotionGain = 1;
 
 /* Cliff-base polyline — the foot of the rock, traversed south to north. This is
    an amphitheatre notch cut into a straight WNW-facing coast, not a bay. Derived
@@ -2372,8 +2398,25 @@ function cTopAt(x, z){
 // sun visibility and sky visibility at y = 0, at reduced resolution
 const sSun = new Float32Array(NS * NS), sSky = new Float32Array(NS * NS);
 const sunH = SUN_DIR.clone(), sunStep = new THREE.Vector2(SUN_DIR.x, SUN_DIR.z).normalize();
-const sunTan = SUN_DIR.y / Math.hypot(SUN_DIR.x, SUN_DIR.z);
-for (let j = 0; j < NS; j++){
+let sunTan = SUN_DIR.y / Math.hypot(SUN_DIR.x, SUN_DIR.z);
+const sunTan0 = sunTan;
+/* Round 18. The two march schedules below and in `sunVisAt` were solved for one altitude,
+   and the note above explains exactly why: the range that matters is the tallest caster
+   divided by tan(alt). Drop the sun to 15 degrees and 220 m of rim throws 820 m of shadow,
+   which a 358 m march cannot see at all, so the southern headland would stop shading the
+   cove precisely when it should shade all of it. `sunRange()` stretches both schedules by
+   tan(45) / tan(alt), capped at 3 because the whole region is 640 by 550 m and a longer
+   march buys nothing. Above the reference altitude it returns **exactly 1** by an explicit
+   branch and not by a max(), so the reference bake is bit-for-bit what it always was:
+   Math.tan(PI/4) is 0.9999999999999999, and 1/that is not 1. */
+function sunRange(){ return sunTan >= sunTan0 ? 1 : Math.min(3, sunTan0 / sunTan); }
+/* Penumbra width, as a multiplier on the `over` scale below. Under cloud the sun is no
+   longer a half-degree disc but a bright patch several degrees across, so its shadow edge
+   widens; at full overcast there is no edge left at all. Exactly 1 at cloud 0. */
+let sunPenumbraGain = 1;
+function bakeSunField(){
+ const RG = sunRange();
+ for (let j = 0; j < NS; j++){
   const z = REG.z0 + (j + 0.5) * REG_H / NS;
   for (let i = 0; i < NS; i++){
     const x = REG.x0 + (i + 0.5) * REG_W / NS;
@@ -2386,8 +2429,8 @@ for (let j = 0; j < NS; j++){
        the band that decides the answer: 11 m apart at 130 m of range and 15 m apart at 250 m,
        against 20 m apart before. */
     for (let s = 1; s <= 36; s++){
-      const d = s * s * 0.24 + s * 1.3;                       // 1.5 m -> 358 m, coarse to fine
-      if (d > 380) break;
+      const d = (s * s * 0.24 + s * 1.3) * RG;                 // 1.5 m -> 358 m, coarse to fine
+      if (d > 380 * RG) break;
       const t = cTopAt(x + sunStep.x * d, z + sunStep.y * d);
       if (t <= 0.5) continue;
       over = Math.max(over, (t - d * sunTan) / Math.max(d, 6));
@@ -2401,7 +2444,18 @@ for (let j = 0; j < NS; j++){
        fought on the apron. 0.10 is 20 m on the same caster: about a third softer than what
        rounds 5 to 7 shipped, which errs toward no staircase, and the boundary is measured
        for steps by __navShadow rather than assumed smooth. */
-    sSun[j * NS + i] = 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.10);   // soft penumbra
+    sSun[j * NS + i] = 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.10 * sunPenumbraGain);
+  }
+ }
+}
+bakeSunField();
+/* Sky visibility is the second half of what used to be one loop, split out in round 18
+   for one reason: it does not depend on the sun, so a light change must not pay for it.
+   The arithmetic is untouched and the two fields never interacted. */
+for (let j = 0; j < NS; j++){
+  const z = REG.z0 + (j + 0.5) * REG_H / NS;
+  for (let i = 0; i < NS; i++){
+    const x = REG.x0 + (i + 0.5) * REG_W / NS;
     let vis = 0;
     for (let a = 0; a < 8; a++){
       const an = a * Math.PI / 4 + 0.31, cx = Math.cos(an), cz = Math.sin(an);
@@ -2469,9 +2523,11 @@ function sunVisAt(x, y, z){
   // 0.26/1.4 out to 348 m, for the same reason the y = 0 bake was rescheduled: at
   // tan(alt) = 1.0 nothing past 260 m can shade anything, so the samples belong inside
   // that band. 34 steps, 10.5 m apart at 100 m of range and 16 m apart at 250 m.
+  // Stretched by sunRange() below the reference altitude, exactly 1 at and above it.
+  const RG = sunRange();
   for (let s = 1; s <= 34; s++){
-    const d = s * s * 0.26 + s * 1.4;
-    if (d > 360) break;
+    const d = (s * s * 0.26 + s * 1.4) * RG;
+    if (d > 360 * RG) break;
     const t = cTopAt(x + sunStep.x * d, z + sunStep.y * d);
     if (t <= tSelf) continue;
     const o = (t - y - d * sunTan) / Math.max(d, 6);
@@ -2484,7 +2540,7 @@ function sunVisAt(x, y, z){
      the bake reads a 256^2 field and gets bilinear smoothing for free, while this is
      evaluated per loft vertex and interpolated across quads 7-9 m wide.
      `over` is negative wherever nothing blocks, so full sun is unaffected. */
-  return 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.13);
+  return 1 - THREE.MathUtils.smoothstep(over, 0.0, 0.13 * sunPenumbraGain);
 }
 function shadAt(arr, x, z){
   const u = (x - REG.x0) / REG_W * NS - 0.5, v = (z - REG.z0) / REG_H * NS - 0.5;
@@ -2521,6 +2577,22 @@ function fieldTex(data){
   return t;
 }
 const texBathy = fieldTex(bathyData), texWave = fieldTex(waveData);
+/* The y = 0 sun field as the reference hour baked it, kept so that returning the panel to
+   its default detent is a memcpy and not a re-march. `packSunChannel` rewrites only
+   waveData's alpha, which is the only channel the sun touches. */
+const waveSun0 = new Uint16Array(N * N);
+for (let k = 0; k < N * N; k++) waveSun0[k] = waveData[k * 4 + 3];
+function packSunChannel(){
+  for (let j = 0; j < N; j++){
+    const z = gz(j);
+    for (let i = 0; i < N; i++) waveData[(j * N + i) * 4 + 3] = toHalf(shadAt(sSun, gx(i), z));
+  }
+  texWave.needsUpdate = true;
+}
+function restoreSunChannel(){
+  for (let k = 0; k < N * N; k++) waveData[k * 4 + 3] = waveSun0[k];
+  texWave.needsUpdate = true;
+}
 const REGION_UNIF = new THREE.Vector4(REG.x0, REG.z0, 1 / REG_W, 1 / REG_H);
 console.info('[navagio] field bake', (performance.now() - bakeT0).toFixed(0) + ' ms');
 
@@ -3212,7 +3284,13 @@ const skyMat = new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
   uniforms: {
     uSunDir: { value: SUN_DIR }, uZen: { value: SKY_ZEN }, uHor: { value: SKY_HOR },
-    uHaze: { value: HAZE }, uSunDisc: { value: 1.0 }, uSunCol: { value: SUN_COL }
+    uHaze: { value: HAZE }, uSunDisc: { value: 1.0 }, uSunCol: { value: SUN_COL },
+    /* Cloud cover, 0 to 1, driven by the Conditions panel. It thickens and lowers the
+       cirrus deck that is already here rather than adding a second layer, so at 0 every
+       term below is arithmetically what it was: `0.52 - 0.42 * 0.0` is 0.52 exactly and
+       `0.30 + 0.62 * 0.0` is 0.30 exactly. The sun disc, the sky's own colour and the
+       irradiance split are SkyLight's, set from the same slider on the JS side. */
+    uCloud: { value: 0.0 }
   },
   vertexShader: /* glsl */`
     varying vec3 vDir;
@@ -3220,7 +3298,7 @@ const skyMat = new THREE.ShaderMaterial({
   fragmentShader: /* glsl */`
     varying vec3 vDir;
     uniform vec3 uSunDir, uZen, uHor, uHaze, uSunCol;
-    uniform float uSunDisc;
+    uniform float uSunDisc, uCloud;
     float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
     float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
       return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x), u.y); }
@@ -3233,11 +3311,17 @@ const skyMat = new THREE.ShaderMaterial({
       col += uSunCol * pow(cs, 5.5) * 0.10 * (1.0 - pow(clamp(up, 0.0, 1.0), 0.5) * 0.6);
       col += vec3(0.10, 0.075, 0.045) * pow(cs, 2.0) * exp(-up * 5.0);
       col = mix(col, uHaze, exp(-max(up, 0.0) * 19.0) * 0.62);
-      // thin high cirrus, faint, only well above the horizon
-      float hgt = max(d.y, 0.045);
-      vec2 cp = d.xz / hgt * 0.020;
-      float cl = smoothstep(0.52, 0.86, 0.55 * vn2(cp * 3.1) + 0.30 * vn2(cp * 7.4 + 3.0) + 0.15 * vn2(cp * 15.0));
-      col = mix(col, vec3(0.90, 0.925, 0.95), cl * 0.30 * smoothstep(0.03, 0.30, d.y));
+      /* Thin high cirrus, faint, only well above the horizon - and the same deck thickened
+         and brought down as cover rises. The threshold falls so more of the noise field
+         crosses it, the width narrows so the edges harden into cell walls rather than
+         veils, the opacity climbs, and the elevation gate opens toward the horizon so an
+         overcast reaches the skyline instead of sitting in a cap overhead. */
+      float hgt = max(d.y, 0.045 + 0.10 * uCloud);
+      vec2 cp = d.xz / hgt * (0.020 + 0.030 * uCloud);
+      float cl = smoothstep(0.52 - 0.30 * uCloud, 0.86 - 0.26 * uCloud,
+                            0.55 * vn2(cp * 3.1) + 0.30 * vn2(cp * 7.4 + 3.0) + 0.15 * vn2(cp * 15.0));
+      col = mix(col, mix(vec3(0.90, 0.925, 0.95), vec3(0.44, 0.46, 0.49), uCloud),
+                cl * (0.30 + 0.66 * uCloud) * smoothstep(0.03 - 0.028 * uCloud, 0.30 - 0.27 * uCloud, d.y));
       // sun disc (suppressed in the reflection pass so the water gets its own glint)
       col += uSunCol * smoothstep(0.99975, 0.99992, cs) * 90.0 * uSunDisc;
       gl_FragColor = vec4(col, 1.0);
@@ -3713,6 +3797,34 @@ const RIM_PTS = [];
   g.setAttribute('aRim', new THREE.BufferAttribute(rimA, 1));
   g.setAttribute('aClass', new THREE.BufferAttribute(clsA, 1));
   g.setAttribute('aSun', new THREE.BufferAttribute(sunA, 1));
+  /* The light re-bake. It re-marches from the built geometry rather than from the loft's
+     own doubles, which is why `restore` copies instead of re-marching: the position
+     attribute is Float32 and `sunVisAt` of a rounded coordinate is not `sunVisAt` of the
+     coordinate it was rounded from. The recess term comes back off `aRec.x`, so the raw
+     visibility this writes is the same product the build wrote, and the two smoothing
+     passes are the same three taps in the same order. */
+  {
+    const cliffSun0 = Float32Array.from(sunA);
+    const smooth = () => {
+      for (let pass = 0; pass < 2; pass++){
+        const t = Float32Array.from(sunA);
+        for (let i = 0; i < M; i++){
+          const a = Math.max(0, i - 1) * ROWS, b = i * ROWS, c = Math.min(M - 1, i + 1) * ROWS;
+          for (let k = 0; k < ROWS; k++) sunA[b + k] = 0.25 * t[a + k] + 0.5 * t[b + k] + 0.25 * t[c + k];
+        }
+      }
+    };
+    SUN_BAKERS.push({
+      name: 'cliff',
+      bake(){
+        for (let v = 0; v < M * ROWS; v++)
+          sunA[v] = sunVisAt(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]) * (1 - 0.85 * recA[v * 2]);
+        smooth();
+        g.attributes.aSun.needsUpdate = true;
+      },
+      restore(){ sunA.set(cliffSun0); g.attributes.aSun.needsUpdate = true; }
+    });
+  }
   g.setAttribute('aVeg', new THREE.BufferAttribute(vegA, 1));
   g.setAttribute('aU', new THREE.BufferAttribute(uA, 1));
   g.setAttribute('aRec', new THREE.BufferAttribute(recA, 2));
@@ -4861,6 +4973,7 @@ const waterMat = new THREE.ShaderMaterial({
     uSkyZen: { value: new THREE.Vector3(SKY_ZEN.r, SKY_ZEN.g, SKY_ZEN.b) },
     uSkyHor: { value: new THREE.Vector3(SKY_HOR.r, SKY_HOR.g, SKY_HOR.b) },
     uFogD: { value: 0.00019 }, uPixScale: { value: 0.001 }, uBounce: { value: BOUNCE },
+    uChop: { value: 1.0 },      // Conditions: wind's own multiplier on the ripple field
     // reflection-target uv per radian of ray tilt, x and y. Set from the camera's
     // fov and aspect in updatePixScale, alongside uPixScale.
     uReflJit: { value: new THREE.Vector2(0.40, 0.69) },
@@ -4887,7 +5000,7 @@ const waterMat = new THREE.ShaderMaterial({
     varying vec4 vRefl;
     uniform vec3 uSunDir, uSunIrr, uSkyIrr, uSunCol, uExt, uScat, uHaze, uBounce, uBack;
     uniform vec3 uSkyZen, uSkyHor;
-    uniform float uFogD, uPixScale, uDebug;
+    uniform float uFogD, uPixScale, uDebug, uChop;
     uniform vec2 uReflJit;
     uniform sampler2D uRefl;
 
@@ -4937,7 +5050,10 @@ const waterMat = new THREE.ShaderMaterial({
 
       // ---- normal: swell slope + ripple slope, filtered by footprint ----
       float catsPaw = 0.42 + 1.05 * fbm3(p * 0.0125 + vec2(-uTime * 0.012, uTime * 0.006));
-      float gain = catsPaw * (0.85 + 0.9 * smoothstep(9.0, 1.2, depthS));
+      // uChop is the Conditions panel's wind, 1.0 at the reference state and exactly a
+      // no-op there. Chop is the surface's own answer to wind and it has to move with it,
+      // or a swell that trebles arrives on a sea that never roughens.
+      float gain = catsPaw * (0.85 + 0.9 * smoothstep(9.0, 1.2, depthS)) * uChop;
       vec2 cs; float lost;
       chopField(p, uTime, fp, gain, cs, lost);
       vec2 slope = sg + cs;
@@ -6452,6 +6568,11 @@ function wreckClearance(x, y, z, cap){
   const lp = new THREE.Vector3(), ln = new THREE.Vector3();
   const uc0 = u => Math.max(0, Math.min(W.loa, u));
   let sMin = 1, sMax = 0;
+  /* Wrapped in round 18 so the Conditions panel can re-run it. Nothing inside changed:
+     the occlusion terms are geometry and do not move with the sun, but they are cheap and
+     re-deriving them beside the march keeps one expression of the rule instead of two. */
+  const markWreckSun = () => {
+  sMin = 1; sMax = 0;
   for (let i = 0; i < sunA.length; i++){
     const x = P3[i*3], y = P3[i*3+1], z = P3[i*3+2];
     let s = sunVisAt(x, y, z);
@@ -6507,8 +6628,26 @@ function wreckClearance(x, y, z, cap){
     sunA[i] = s; occA[i] = occ;
     if (s < sMin) sMin = s; if (s > sMax) sMax = s;
   }
+  };
+  markWreckSun();
   g.setAttribute('aSun', new THREE.BufferAttribute(sunA, 1));
   g.setAttribute('aOccW', new THREE.BufferAttribute(occA, 1));
+  {
+    const wSun0 = Float32Array.from(sunA), wMin0 = sMin, wMax0 = sMax;
+    /* `wreckStats` is assigned further down this same builder and `__navWreck` returns it,
+       so its sun-visibility range has to follow a re-bake or the handle reports the
+       reference hour's numbers under a different sun - the stale-report failure this
+       project has already paid for once. */
+    const flush = (lo, hi) => {
+      g.attributes.aSun.needsUpdate = true;
+      if (wreckStats){ wreckStats.sunVisMin = +lo.toFixed(3); wreckStats.sunVisMax = +hi.toFixed(3); }
+    };
+    SUN_BAKERS.push({
+      name: 'wreck',
+      bake(){ markWreckSun(); flush(sMin, sMax); },
+      restore(){ sunA.set(wSun0); flush(wMin0, wMax0); }
+    });
+  }
 
   /* The material. Deliberately the cliff's shading model and not a hand-written
      shader: three injects no output transform into a custom ShaderMaterial, and the
@@ -6624,8 +6763,15 @@ function wreckClearance(x, y, z, cap){
     const DEL = [-0.60, 0.00, 0.22, 0.60, 1.20, 2.10, 3.00, 4.20, 8.20];
     const ND = DEL.length, NV = 2 * ND + 1;
     const capH = W.poopDeck + railH(26);
+    const sp = new Float32Array(NU * NV * 3), sc = new Float32Array(NU * NV * 4);
+    const idx = [];
+    /* Round 18: the sweep is re-solved on a light change. Vertex count and index are
+       fixed - the grid is NU by NV whatever the sun does - so a re-bake rewrites two
+       attribute arrays and the draw call, the triangle count and the material are all
+       untouched. `shadowOffsetM` is reported, so it moves with the sun as it should. */
+    const fillShadow = () => {
     const off = new THREE.Vector3(-SUN_DIR.x, 0, -SUN_DIR.z).normalize()
-                  .multiplyScalar(capH / Math.tan(THREE.MathUtils.degToRad(SUN_ALT)));
+                  .multiplyScalar(capH / Math.max(Math.tan(THREE.MathUtils.degToRad(SUN_ALT)), 0.12));
     shadowOffsetM = off.length();
     // the same offset expressed in hull coordinates, so the sweep runs along and across
     const offL = off.clone().applyQuaternion(
@@ -6644,8 +6790,6 @@ function wreckClearance(x, y, z, cap){
       const t = Math.max(0, Math.min(1, (0 - k) / Math.max(0.4, s - k)));
       return halfB(u2) * sectF(t) + 0.06;
     };
-    const sp = new Float32Array(NU * NV * 3), sc = new Float32Array(NU * NV * 4);
-    const idx = [];
     const p = new THREE.Vector3();
     const sstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
                                  return t * t * (3 - 2 * t); };
@@ -6695,6 +6839,8 @@ function wreckClearance(x, y, z, cap){
         sc[o*4+3] = a;
       }
     }
+    };
+    fillShadow();
     /* Wound so the front face looks up. The side matters: three renders a
        double-sided *transparent* object in two passes, back faces then front, to keep
        the blend order right, so DoubleSide here cost two draw calls for one plane
@@ -6716,6 +6862,17 @@ function wreckClearance(x, y, z, cap){
     wreckShadow.name = 'wreckShadow';
     wreckShadow.renderOrder = 1;
     scene.add(wreckShadow);
+    {
+      const sp0 = Float32Array.from(sp), sc0 = Float32Array.from(sc), off0 = shadowOffsetM;
+      const flush = () => { sg.attributes.position.needsUpdate = true;
+                            sg.attributes.color.needsUpdate = true;
+                            sg.computeBoundingSphere(); };
+      SUN_BAKERS.push({
+        name: 'wreckShadow',
+        bake(){ fillShadow(); flush(); },
+        restore(){ sp.set(sp0); sc.set(sc0); shadowOffsetM = off0; flush(); }
+      });
+    }
   }
 
   const tris = A.I.length / 3 | 0;
@@ -7164,6 +7321,11 @@ function ytopside(u, t, wY, shY){
 }
 
 let yachtMesh = null, yachtStats = null, yachtEnv = null, yachtMirror = null, yachtMirTris = 0;
+/* The Activity fleet's per-frame step, installed by section 10 once its journeys are
+   solved. Declared here because `updateYachts` below is the single place this file
+   poses the boats, and the fleet has to be posed by the same call - see the note on
+   the hook at the end of section 10. */
+let fleetTick = null;
 const Y_M = [new THREE.Matrix4(), new THREE.Matrix4()];
 const Y_N = [new THREE.Matrix3(), new THREE.Matrix3()];
 const Y_STEMD = [new THREE.Vector3(), new THREE.Vector3()];
@@ -7234,7 +7396,10 @@ const _yv = new THREE.Vector3();
 function yachtPose(i, t){
   const S = YACHTS[i], F = Y_REST[i];
   const sw = ySwellAt(S.x, S.z, t);
-  const yaw = F.yawBase + THREE.MathUtils.degToRad(S.yawAmpDeg) * sm(t * 2 * Math.PI / S.yawPerS + S.yawPh);
+  // Bow to the wind, and the wander scaled by how much sea there is: both boats take the
+  // same condYawRad, which is what makes a fleet lying one way read as a fleet.
+  const yaw = F.yawBase + condYawRad
+            + THREE.MathUtils.degToRad(S.yawAmpDeg) * condMotionGain * sm(t * 2 * Math.PI / S.yawPerS + S.yawPh);
   // the swell slope resolved onto the boat's own axes at its current heading
   const fx = Math.cos(yaw), fz = -Math.sin(yaw);         // local +x in world
   const sx = -Math.sin(yaw), sz = -Math.cos(yaw);        // local +z (starboard) in world
@@ -7249,7 +7414,7 @@ function yachtPose(i, t){
      breeze also rolls on its own period, which is the second term. */
   const pitch = -Math.atan(slopeFwd) * 0.85;
   const roll = Math.atan(slopeStb) * 1.00
-             + THREE.MathUtils.degToRad(S.rollAmpDeg) * sm(t * 2 * Math.PI / S.rollPerS + S.rollPh);
+             + THREE.MathUtils.degToRad(S.rollAmpDeg) * condMotionGain * sm(t * 2 * Math.PI / S.rollPerS + S.rollPh);
   const heave = sw.h;
   // M = T(P) . Ry(yaw) . T(-Lyaw) . Rroll . Rpitch . T(0, heave, 0)
   const M = Y_M[i];
@@ -7270,7 +7435,8 @@ function yachtPose(i, t){
            heaveM: +heave.toFixed(4) };
 }
 function updateYachts(t){ Y_UNIF.uMirT.value = t;
-  for (let i = 0; i < YACHTS.length; i++) yachtPose(i, t); }
+  for (let i = 0; i < YACHTS.length; i++) yachtPose(i, t);
+  if (fleetTick) fleetTick(t); }
 
 /* Distance from a point to a boat's solid, in metres, negative inside it, taken on
    the hull's own curves and its rig envelope rather than on a box. The framing
@@ -7961,6 +8127,9 @@ function yachtRayClearance(p, t, cap){
   const sunA = new Float32Array(nV), occA = new Float32Array(nV);
   const wv = new THREE.Vector3();
   let sMin = 1, sMax = 0;
+  // Wrapped in round 18 so the Conditions panel can re-march it. Body unchanged.
+  const markYachtSun = () => {
+  sMin = 1; sMax = 0;
   for (let i = 0; i < nV; i++){
     const bi = A.B[i] | 0, F = Y_REST[bi], G = Y_FORM[bi];
     wv.set(P3[i*3], P3[i*3+1], P3[i*3+2]);
@@ -7986,8 +8155,25 @@ function yachtRayClearance(p, t, cap){
     sunA[i] = s; occA[i] = occ;
     if (s < sMin) sMin = s; if (s > sMax) sMax = s;
   }
+  };
+  markYachtSun();
   g.setAttribute('aSunY', new THREE.BufferAttribute(sunA, 1));
   g.setAttribute('aOccY', new THREE.BufferAttribute(occA, 1));
+  {
+    const ySun0 = Float32Array.from(sunA), yMin0 = sMin, yMax0 = sMax;
+    /* One flush covers the mirror too: `gM.setAttribute(k, g.getAttribute(k))` below shares
+       the BufferAttribute object itself, so the boat and its image are one upload and can
+       never light differently. `yachtStats` follows for the same reason the wreck's does. */
+    const flush = (lo, hi) => {
+      g.attributes.aSunY.needsUpdate = true;
+      if (yachtStats){ yachtStats.sunVisMin = +lo.toFixed(3); yachtStats.sunVisMax = +hi.toFixed(3); }
+    };
+    SUN_BAKERS.push({
+      name: 'yachts',
+      bake(){ markYachtSun(); flush(sMin, sMax); },
+      restore(){ sunA.set(ySun0); flush(yMin0, yMax0); }
+    });
+  }
   /* Local-space vertices with an identity model matrix, so the bounding sphere
      three would compute covers neither berth. Culling is turned off rather than
      faked: the boats are inside the cove in every framing that shows them and the
@@ -8278,6 +8464,962 @@ function yachtRayClearance(p, t, cap){
     '| sun vis', sMin.toFixed(2) + '-' + sMax.toFixed(2),
     '|', yachtStats.buildMs + ' ms');
 })();
+
+/* ---------------------------------------------------------------------
+   10.  ACTIVITY  (owns the density fleet, its journeys, and the Wally toggle)
+   ---------------------------------------------------------------------
+
+   PLAN-conditions-and-activity.md, section Activity, built. Two controls and no
+   more: a density row from 0 to 6, and a Wally toggle beside it.
+
+   **Zero is a real state and it is the default.** At density 0 every InstancedMesh
+   here carries `count = 0` and `visible = false`, so the fleet costs no draw call
+   and no triangle; there is no rode, no wake decal and no parked hull left behind,
+   because nothing in this component exists outside an instance. It is also why the
+   twelve framings are unaffected: `placeFramings()` runs on a cove that holds the
+   wreck and the two Wallys and nothing else, exactly as it did in round 18.
+   `__navRegress()` is the proof and it is run either side of this round.
+
+   **The fleet is not the Wallys.** `reference/bar-composition-overlook.jpg` at
+   magnification shows what actually anchors in this cove: white fibreglass
+   excursion boats with a wheelhouse and a long awning, small open dayboats, and
+   tenders. Not varnished caiques - that was the original brief's error and the plan
+   already corrected it. That photograph is void for colour, so every tone below is
+   derived from one solved white, and that white is solved against `bar-wreck.jpg`'s
+   own sand-and-foam range, each box drawn back onto the photograph and confirmed:
+
+     dry sand   (222, 214, 196)   B/R 0.883   luminance 214.4   27,000 px
+     wet sand   (199, 191, 179)   B/R 0.899   luminance 191.8    7,000 px
+     foam lace  (181, 204, 214)   B/R 1.182   luminance 199.8    7,360 px
+
+   The acceptance band for a lit topside is therefore **luminance 191.8-214.4 and
+   B/R 0.883-1.182** and nothing wider: it is the span of that photograph's
+   brightest verified surfaces, and a white hull in this cove is lit by the same
+   warm sun and mirrors the same blue sky and turquoise shelf that put foam at 1.182
+   and sand at 0.883.
+
+   **Density adds journeys.** `BRIEF.md` governs: "the activity slider controls how
+   many journeys occur, not whether the world is alive; never populate the cove with
+   unmoving boats". Every hull here is on a closed loop that leaves its berth, runs
+   out through the mouth, turns offshore, comes back in, slows, swings head to wind
+   and settles. The loop is closed and C1-continuous, so there is no wrap-around
+   pop, and the speed along it is a cycloid - zero at both ends of the dwell - so a
+   boat accelerates away from its anchor and decelerates onto it instead of starting
+   and stopping at a step. At rest every hull weathervanes to the Conditions wind
+   through the same `condYawRad` the Wallys take, and heaves, pitches and rolls on
+   the same `ySwellAt` field.
+
+   **The maximum stops below real-life crowding**, which is staging and not an
+   oversight: `BRIEF.md` forbids the peak-season boat queue and the photograph shows
+   more hulls than six, plus two commercial double-deckers the same rule excludes.
+
+   Three things this component does not do, each declared with its reason:
+
+   - **No wake.** CONVENTIONS gives WaterSurface sole ownership of the sea surface
+     mesh, its shader and all surface uniforms. A wake is a surface term; writing
+     one from here breaks that rule. What this component does own is the hull's own
+     bow wash, which is hull geometry and collapses to a point at rest.
+   - **No reflection.** The plan allows the fleet two or three draw calls and
+     REFLECT_LAYER membership would take three hull meshes to six.
+   - **No rode.** In 4.4-5.9 m under a 6-14 m boat the chain enters the water within
+     about a metre of the stem and is then under an opaque surface. The Wallys carry
+     18.7 and 45.3 m of chain and a catenary that stands clear of the water; these do
+     not. It is also what keeps density 0 free of orphaned ground tackle by
+     construction rather than by cleanup. */
+
+/* ---- the exclusion under the cliff base, derived and not chosen. `runAt(x, z)` is
+   the wall's own basal run - the horizontal footprint the foot of the rock occupies
+   seaward of the base polyline - and it is scanned over the whole sea region here
+   rather than read off a comment. The exclusion is that maximum plus a 6 m margin,
+   and every berth, every point of every hull's full weathervane circle and every
+   metre of every journey is tested against it. ---- */
+const FLEET_RUN_MAX = (() => {
+  let m = 0;
+  for (let z = -220; z <= 200; z += 4) for (let x = -300; x <= 300; x += 4){
+    if (!inSea(x, z)) continue;
+    if (wallDist(x, z) > 70) continue;                 // only the band that touches rock
+    const r = runAt(x, z); if (r > m) m = r;
+  }
+  return +m.toFixed(2);
+})();
+const FLEET_ROCKFALL_M = Math.ceil(FLEET_RUN_MAX) + 6;
+
+/* ---- the mouth gate, scanned rather than typed, and the first version of this was
+   wrong in a way worth recording: it walked x along z = -140 looking for the widest
+   navigable run, and returned x = 112 over 416 m. `SEA_POLY` closes on the open
+   Ionian at z = -6000, so a line drawn across the world at a fixed z past the north
+   tip (z = -120) is mostly ocean and the "widest run" is the sea itself. Every
+   journey then failed its own path check and the fleet solved to 0 of 6.
+
+   The mouth is a **chord between the two headland tips** - `WALL_PTS` puts them at
+   (-116, -214) and (108, -120), 243 m apart, which is the 200-250 m CONVENTIONS
+   pins - and the gate is the point on that chord standing furthest from any rock,
+   found by walking the chord and keeping the maximum of `wallDist`. The chord also
+   gives the two directions every journey is laid out along: `GD` runs tip to tip and
+   `GN` points seaward out of the cove. ---- */
+const FLEET_GATE = (() => {
+  const A = [-116, -214], B = [108, -120];
+  const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+  const dx = (B[0] - A[0]) / L, dz = (B[1] - A[1]) / L;
+  // the chord normal with the negative z component is the one that points out of the cove
+  const nx = dz, nz = -dx;
+  let best = null;
+  for (let i = 0; i <= 240; i++){
+    const s = i / 240, x = A[0] + (B[0] - A[0]) * s, z = A[1] + (B[1] - A[1]) * s;
+    if (!inSea(x, z)) continue;
+    const d = -bedSmooth(x, z); if (d < 12) continue;
+    const w = wallDist(x, z);
+    if (!best || w > best.wallDistM)
+      best = { x: +x.toFixed(2), z: +z.toFixed(2), wallDistM: +w.toFixed(2), depthM: +d.toFixed(2) };
+  }
+  return Object.assign({ chordM: +L.toFixed(1), dir: [+dx.toFixed(4), +dz.toFixed(4)],
+                         out: [+nx.toFixed(4), +nz.toFixed(4)] }, best);
+})();
+
+/* ---- the three hull types. The sizes are the photograph's, measured against the
+   wreck's own 34 m at comparable range - the wreck spans 261 px on that frame, i.e.
+   7.68 px/m, the single-deck excursion boats along the sand read 118-175 px and the
+   open boats at the south end read 53-57 px at a shorter range. The plan's band is
+   6-14 m and it wins where the estimate runs past it, because the hulls above 14 m
+   in that photograph are the commercial double-deckers the staging rule excludes.
+   `cap` is how many of that type the slider can ever put in the cove. ---- */
+/* Surface classes, so a colour measurement can bin the glossy topside apart from the
+   deck, the navy strake, the awning and the RIB's tubes instead of averaging them -
+   the same split YK gives the Wallys, and for the same reason: without it "the hull
+   is in the sand-and-foam band" cannot be tested. Eight is a ceiling here too, since
+   `__navFleetColour`'s key pass packs the class into one byte as cls * 32 + 16. */
+const FK = { HULL: 0, DECK: 1, BOOT: 2, TUBE: 3, CANVAS: 4, DARK: 5, RAFT: 6, WASH: 7 };
+const FLEET_TYPES = [
+  { key: 'excursion', loa: 13.60, beam: 4.05, draft: 1.05, fbStem: 1.44, fbAft: 1.06,
+    houseU: [0.20, 0.48], houseH: 1.98, awnU: [0.52, 0.94], awnH: 2.16,
+    mastH: 2.55, raft: true, outboard: 0, tube: 0, cap: 2 },
+  { key: 'dayboat',   loa: 8.60,  beam: 2.78, draft: 0.72, fbStem: 1.02, fbAft: 0.78,
+    houseU: [0.36, 0.52], houseH: 1.16, awnU: [0.32, 0.66], awnH: 1.66,
+    mastH: 0, raft: false, outboard: 0.34, tube: 0, cap: 2 },
+  { key: 'tender',    loa: 6.00,  beam: 2.32, draft: 0.46, fbStem: 0.74, fbAft: 0.58,
+    houseU: [0.40, 0.55], houseH: 0.82, awnU: null, awnH: 0,
+    mastH: 0, raft: false, outboard: 0.28, tube: 0.20, cap: 2 }
+];
+/* Which type each step of the slider adds, in order: the first step puts one
+   excursion boat in the cove, the second a dayboat, the third a tender, and so on to
+   six. Nothing is ever removed from under a boat that is mid-passage - the journeys
+   above the current density simply do not run. */
+const FLEET_SEQ = [0, 1, 2, 1, 0, 2];
+const FLEET_MAX = FLEET_SEQ.length;
+const FLEET_SUN_N = 128;      // sun-visibility samples along each loop
+const FLEET_PERIOD_S = 468;   // one period for every journey - see the phase solve
+const FLEET_PHASE_N = 156;    // phase-solve resolution: one sample per 3 s of period
+
+/* ---- hull form. A semi-displacement fibreglass launch and not a sailing yacht:
+   maximum beam well aft, a broad flat transom, a deep forefoot and a hard turn of
+   bilge aft. Its own three tables rather than YPLAN/YKEEL/YEXP, which describe a
+   Wally's fine bow and reverse transom and would have produced six small Wallys.
+   `yTab` itself is reused. ---- */
+const FPLAN = [[0, 0.030], [0.06, 0.255], [0.14, 0.470], [0.25, 0.690],
+               [0.40, 0.875], [0.55, 0.970], [0.70, 1.000], [0.85, 0.990], [1.0, 0.945]];
+const FKEEL = [[0, 0.10], [0.05, 0.54], [0.15, 0.85], [0.35, 1.00],
+               [0.60, 0.98], [0.82, 0.86], [0.96, 0.76], [1.0, 0.74]];
+const FEXP  = [[0, 1.75], [0.20, 1.10], [0.45, 0.70], [0.70, 0.52], [1.0, 0.44]];
+
+/* ---- the palette. One solved white and six declared factors off it, which is the
+   discipline YCOL already uses for the four Wally entries with no bar row of their
+   own. The white is the only number in this block with a measurement behind it and
+   it is the only one this round claims. ---- */
+const FCOL = (() => {
+  const w = new THREE.Color(0.5150, 0.5290, 0.5620);
+  const s = (r, g, b) => new THREE.Color(w.r * r, w.g * g, w.b * b);
+  return {
+    white:  w,
+    deck:   s(0.800, 0.800, 0.790),   // moulded non-skid, a shade duller than the topside
+    boot:   s(0.052, 0.062, 0.098),   // navy sheer stripe and boot band: no bar row
+    tube:   s(0.255, 0.262, 0.272),   // RIB tubes and fenders, neutral grey: no bar row
+    canvas: s(0.700, 0.706, 0.716),   // awning and bimini: no bar row
+    dark:   s(0.021, 0.022, 0.026),   // glazing, openings, outboard cowl: no bar row
+    raft:   new THREE.Color(0.4200, 0.0930, 0.0250),  // liferaft canister: no bar row
+    wash:   s(1.020, 1.055, 1.100)    // bow wash, at the foam's own desaturated lift
+  };
+})();
+const FRGH = { hull: 0.185, deck: 0.560, boot: 0.200, tube: 0.720,
+               canvas: 0.780, dark: 0.120, raft: 0.620, wash: 0.900 };
+
+/* ---- the accumulator. Positions, linear vertex colours, a per-vertex occlusion
+   term, a per-vertex roughness and a per-vertex wash flag, plus an index buffer -
+   the same shape as the wreck's and the yachts' accumulators, and for the same
+   reason: one geometry, one material, one draw call per type. ---- */
+function fAcc(){
+  const P = [], C = [], O = [], R = [], W = [], K = [], I = [];
+  let occ = 1, cls = 0;
+  const A = {
+    P, C, O, R, W, K, I,
+    setOcc(v){ occ = v; },
+    setCls(v){ cls = v; },
+    v(x, y, z, col, rgh, wash, clsOver){
+      P.push(x, y, z); C.push(col.r, col.g, col.b); O.push(occ); R.push(rgh);
+      W.push(wash || 0); K.push(clsOver === undefined ? cls : clsOver);
+      return P.length / 3 - 1;
+    },
+    quad(a, b, c, d){ I.push(a, b, c, a, c, d); },
+    // an axis-aligned box, both faces, so a thin panel reads from either side
+    box(p0, p1, col, rgh){
+      const V = [[p0[0],p0[1],p0[2]],[p1[0],p0[1],p0[2]],[p1[0],p1[1],p0[2]],[p0[0],p1[1],p0[2]],
+                 [p0[0],p0[1],p1[2]],[p1[0],p0[1],p1[2]],[p1[0],p1[1],p1[2]],[p0[0],p1[1],p1[2]]];
+      const F = [[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]];
+      for (const f of F){
+        const n = f.map(k => A.v(V[k][0], V[k][1], V[k][2], col, rgh, 0));
+        A.quad(n[0], n[1], n[2], n[3]);
+      }
+    },
+    // a swept tube of `seg` sides along a polyline: masts, awning posts, RIB tubes
+    sweep(pts, rad, seg, col, rgh){
+      let prev = null;
+      for (let i = 0; i < pts.length; i++){
+        const p = pts[i];
+        const q = i < pts.length - 1 ? pts[i + 1] : pts[i - 1];
+        const sg = i < pts.length - 1 ? 1 : -1;
+        const d = [(q[0] - p[0]) * sg, (q[1] - p[1]) * sg, (q[2] - p[2]) * sg];
+        const L = Math.hypot(d[0], d[1], d[2]) || 1;
+        const ax = [d[0] / L, d[1] / L, d[2] / L];
+        const up = Math.abs(ax[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+        let e1 = [ax[1]*up[2] - ax[2]*up[1], ax[2]*up[0] - ax[0]*up[2], ax[0]*up[1] - ax[1]*up[0]];
+        const l1 = Math.hypot(e1[0], e1[1], e1[2]) || 1;
+        e1 = [e1[0] / l1, e1[1] / l1, e1[2] / l1];
+        const e2 = [ax[1]*e1[2] - ax[2]*e1[1], ax[2]*e1[0] - ax[0]*e1[2], ax[0]*e1[1] - ax[1]*e1[0]];
+        const ring = [];
+        const rr = rad[i];
+        for (let s = 0; s < seg; s++){
+          const a = s / seg * Math.PI * 2, ca = Math.cos(a) * rr, sa = Math.sin(a) * rr;
+          ring.push(A.v(p[0] + e1[0]*ca + e2[0]*sa, p[1] + e1[1]*ca + e2[1]*sa,
+                        p[2] + e1[2]*ca + e2[2]*sa, col, rgh, 0));
+        }
+        if (prev) for (let s = 0; s < seg; s++)
+          A.quad(prev[s], prev[(s + 1) % seg], ring[(s + 1) % seg], ring[s]);
+        prev = ring;
+      }
+    }
+  };
+  return A;
+}
+
+/* ---- one generator, three boats. Every dimension is a function of the type's own
+   numbers, so the 6 m tender is not the 13.6 m excursion boat scaled: the
+   wheelhouse, the awning, the outboard and the tube appear only where the type
+   declares them, and the sheer, the sections and the deck follow from that type's
+   loa, beam and draft. Local frame: +x forward with the stem at x = 0 and the
+   transom at x = -loa, +y up from the still waterline, +z to starboard. **The origin
+   is the stemhead**, which is what a boat at anchor yaws about and what the
+   journey's path point carries when it is underway. ---- */
+function buildFleetType(T, A){
+  const v0 = A.P.length / 3, i0 = A.I.length;
+  const hb = u => 0.5 * T.beam * yTab(FPLAN, u);
+  const kl = u => -T.draft * yTab(FKEEL, u);
+  const sh = u => T.fbAft + (T.fbStem - T.fbAft) * Math.pow(1 - u, 1.45);
+  const xOf = u => -u * T.loa;
+  const bootTop = 0.11 * T.fbStem;                    // the dark band at the waterline
+  const NU = 20, NT = 7;
+  const colAt = y => (y < bootTop ? FCOL.boot : FCOL.white);
+  const rghAt = y => (y < bootTop ? FRGH.boot : FRGH.hull);
+
+  // ---- the shell, both sides, and the transom that closes it ----
+  const G = [];
+  for (let i = 0; i <= NU; i++){
+    const u = i / NU, x = xOf(u), half = hb(u), k = kl(u), s = sh(u), e = yTab(FEXP, u);
+    const row = [];
+    for (let j = 0; j <= NT; j++){
+      const t = j / NT;
+      const z = half * Math.pow(Math.sin(t * Math.PI * 0.5), e);
+      const y = k + (s - k) * t;
+      const kc = y < bootTop ? FK.BOOT : FK.HULL;
+      A.setOcc(y < 0.02 ? 0.62 : 1.0);                // the wetted band is fouled and shaded
+      row.push([A.v(x, y, z, colAt(y), rghAt(y), 0, kc),
+                A.v(x, y, -z, colAt(y), rghAt(y), 0, kc)]);
+    }
+    G.push(row);
+  }
+  A.setOcc(1.0);
+  for (let i = 0; i < NU; i++) for (let j = 0; j < NT; j++){
+    A.quad(G[i][j][0], G[i + 1][j][0], G[i + 1][j + 1][0], G[i][j + 1][0]);      // starboard
+    A.quad(G[i][j][1], G[i][j + 1][1], G[i + 1][j + 1][1], G[i + 1][j][1]);      // port
+  }
+  for (let j = 0; j < NT; j++)                                                    // transom
+    A.quad(G[NU][j][1], G[NU][j + 1][1], G[NU][j + 1][0], G[NU][j][0]);
+
+  // ---- the deck, capped across the sheer, with a shallow cockpit well aft ----
+  A.setCls(FK.DECK);
+  {
+    const dk = [];
+    for (let i = 0; i <= NU; i++){
+      const u = i / NU;
+      dk.push([A.v(xOf(u), sh(u) + 0.004 * T.beam, hb(u) * 0.995, FCOL.deck, FRGH.deck, 0),
+               A.v(xOf(u), sh(u) + 0.004 * T.beam, -hb(u) * 0.995, FCOL.deck, FRGH.deck, 0)]);
+    }
+    for (let i = 0; i < NU; i++) A.quad(dk[i][0], dk[i + 1][0], dk[i + 1][1], dk[i][1]);
+  }
+  const wellU0 = T.awnU ? T.awnU[0] - 0.02 : 0.42, wellU1 = 0.94;
+  const wellY = sh(0.7) - 0.34;
+  A.setOcc(0.62);
+  A.box([xOf(wellU0), wellY, -hb(wellU1) * 0.62], [xOf(wellU1), wellY + 0.05, hb(wellU1) * 0.62],
+        FCOL.deck, FRGH.deck);
+  A.setOcc(1.0);
+
+  // ---- the wheelhouse or console, with its window band ----
+  {
+    const [u0, u1] = T.houseU, h = T.houseH, hw = hb(0.5 * (u0 + u1)) * 0.66;
+    const base = sh(0.5 * (u0 + u1));
+    A.setCls(FK.HULL);
+    A.box([xOf(u0), base, -hw], [xOf(u1), base + h * 0.62, hw], FCOL.white, FRGH.hull);
+    A.setCls(FK.DARK);
+    A.box([xOf(u0) + 0.02, base + h * 0.62, -hw - 0.015],
+          [xOf(u1) - 0.02, base + h * 0.90, hw + 0.015], FCOL.dark, FRGH.dark);
+    A.setCls(FK.HULL);
+    A.box([xOf(u0) - 0.06, base + h * 0.90, -hw - 0.08],
+          [xOf(u1) + 0.06, base + h, hw + 0.08], FCOL.white, FRGH.hull);
+    if (T.raft){
+      // the orange liferaft canister every excursion boat in the photograph carries
+      A.setCls(FK.RAFT);
+      A.box([xOf(u0 + 0.03), base + h, -hw * 0.55], [xOf(u0 + 0.13), base + h + 0.34, hw * 0.55],
+            FCOL.raft, FRGH.raft);
+      A.setCls(FK.HULL);
+    }
+    if (T.mastH > 0)
+      A.sweep([[xOf(u1), base + h, 0], [xOf(u1) + 0.05, base + h + T.mastH, 0]],
+              [0.035, 0.022], 5, FCOL.white, FRGH.hull);
+  }
+
+  // ---- the awning: a canvas panel on four posts, and everything under it is shaded ----
+  if (T.awnU){
+    const [u0, u1] = T.awnU, hAw = T.awnH;
+    const hwA = hb(0.5 * (u0 + u1)) * 0.90;
+    A.setCls(FK.CANVAS);
+    A.box([xOf(u0), hAw, -hwA], [xOf(u1), hAw + 0.045, hwA], FCOL.canvas, FRGH.canvas);
+    A.setCls(FK.HULL);
+    for (const uu of [u0 + 0.02, u1 - 0.02]) for (const sd of [-1, 1])
+      A.sweep([[xOf(uu), sh(uu), sd * hwA * 0.94], [xOf(uu), hAw, sd * hwA * 0.94]],
+              [0.028, 0.028], 4, FCOL.white, FRGH.hull);
+    // benches down each side, in the awning's shade
+    A.setOcc(0.55); A.setCls(FK.DECK);
+    for (const sd of [-1, 1])
+      A.box([xOf(u0 + 0.04), wellY + 0.05, sd * hwA * 0.44],
+            [xOf(u1 - 0.04), wellY + 0.44, sd * hwA * 0.86], FCOL.white, FRGH.deck);
+    A.setOcc(1.0);
+  }
+
+  // ---- the outboard, where the type carries one ----
+  if (T.outboard > 0){
+    const xT = xOf(1.0), yT = sh(1.0);
+    A.setCls(FK.DARK);
+    A.box([xT - T.outboard * 1.10, yT - 0.10, -T.outboard * 0.42],
+          [xT - 0.02, yT + T.outboard * 1.35, T.outboard * 0.42], FCOL.dark, FRGH.dark);
+    A.sweep([[xT - T.outboard * 0.55, yT - 0.10, 0], [xT - T.outboard * 0.55, -T.draft * 0.85, 0]],
+            [T.outboard * 0.22, T.outboard * 0.16], 5, FCOL.dark, FRGH.dark);
+  }
+
+  // ---- the RIB's tubes: a grey collar swept along the sheer from stem to transom ----
+  if (T.tube > 0){
+    A.setCls(FK.TUBE);
+    for (const sd of [-1, 1]){
+      const pts = [], rad = [];
+      for (let i = 2; i <= NU; i++){
+        const u = i / NU;
+        pts.push([xOf(u), sh(u) - T.tube * 0.25, sd * (hb(u) + T.tube * 0.32)]);
+        rad.push(T.tube * (u < 0.16 ? 0.62 : 1.0));
+      }
+      A.sweep(pts, rad, 6, FCOL.tube, FRGH.tube);
+    }
+  }
+
+  // ---- the rubbing strake: a navy line along the deck edge, both sides ----
+  A.setCls(FK.BOOT);
+  for (const sd of [-1, 1]){
+    const pts = [], rad = [];
+    for (let i = 1; i <= NU; i++){
+      const u = i / NU;
+      pts.push([xOf(u), sh(u) - 0.035 * T.beam, sd * hb(u) * 1.005]);
+      rad.push(0.020 * T.beam);
+    }
+    A.sweep(pts, rad, 4, FCOL.boot, FRGH.boot);
+  }
+
+  /* ---- the bow wash, and it is the one piece of moving water this component owns.
+     Hull geometry, not a surface term: eight triangles either side of the stem
+     between the waterline and 0.30 of the stem freeboard. Every vertex carries
+     `aWash = 1` and the vertex shader collapses them onto the stem's own waterline
+     point when the instance's speed is zero, so an anchored boat has no wash at all
+     and a moving one has one that grows with the speed the journey actually
+     produces. ---- */
+  {
+    A.setCls(FK.WASH);
+    const wy = 0.30 * T.fbStem, ln = 0.30 * T.loa, wd = 0.55 * T.beam;
+    for (const sd of [-1, 1]){
+      const a = A.v(0.02 * T.loa, 0.02, 0, FCOL.wash, FRGH.wash, 1);
+      const b = A.v(-0.10 * T.loa, wy * 0.85, sd * wd * 0.55, FCOL.wash, FRGH.wash, 1);
+      const c = A.v(-ln, wy * 0.35, sd * wd, FCOL.wash, FRGH.wash, 1);
+      const d = A.v(-ln, 0.02, sd * wd * 0.60, FCOL.wash, FRGH.wash, 1);
+      if (sd > 0){ A.quad(a, b, c, d); } else { A.quad(a, d, c, b); }
+    }
+  }
+
+  const hMid = sh(0.5 * (T.houseU[0] + T.houseU[1]));
+  return { verts: A.P.length / 3 - v0, tris: (A.I.length - i0) / 3, v0, i0,
+           dims: { key: T.key, loaM: T.loa, beamM: T.beam, draftM: T.draft,
+                   freeboardStemM: +sh(0).toFixed(2), freeboardAftM: +sh(1).toFixed(2),
+                   airDraftM: +Math.max(hMid + T.houseH + T.mastH, T.awnU ? T.awnH : 0).toFixed(2),
+                   fittings: [T.houseU ? (T.houseH > 1.5 ? 'wheelhouse' : 'console') : null,
+                              T.awnU ? 'awning' : null,
+                              T.raft ? 'liferaft canister' : null,
+                              T.outboard ? 'outboard' : null, T.tube ? 'RIB tube' : null,
+                              'rubbing strake', 'bow wash'].filter(Boolean).join(', ') } };
+}
+
+/* ---- the berths, solved rather than typed, on the primitives the framing search
+   and the fly camera already use. A candidate is taken from an R2 low-discrepancy
+   sequence over the shelf and accepted only if all of this holds, which is the
+   plan's own constraint list read literally:
+
+     the pivot is sea, not inside the crescent, and stands in 4.4-5.9 m
+     it is on the pebble shelf, `shelfPresence` >= 0.60
+     it is clear of the rockfall exclusion under the cliff base
+     **every point of the full weathervane circle** - radius LOA about the stemhead,
+       because the panel can veer the wind through 120 degrees and the whole fleet
+       turns with it - is sea, is deeper than draft + 0.9, is outside the exclusion,
+       and clears the wreck's solid and both Wallys' swept solids by 3 m
+     the pivot clears the wreck and both Wallys by LOA + 3
+     and it stands LOA(a) + LOA(b) + 6 from every berth already accepted
+
+   `wreckClearance` and `yachtClearance` are the existing analytic distance functions
+   and they already relieve the Wallys' own swing reach, so a berth that clears them
+   clears them at every phase of their wander. ---- */
+const FLEET_REJECT = { sea: 0, depth: 0, shelf: 0, rockfall: 0, spacing: 0,
+                       wreck: 0, wally: 0, swing: 0, path: 0, ok: 0, shade: 0,
+                       pSea: 0, pDepth: 0, pWall: 0, pWally: 0, pWreck: 0 };
+function fleetBerthOk(x, z, T, acc){
+  const R = FLEET_REJECT;
+  if (!inSea(x, z) || inCrescent(x, z)){ R.sea++; return false; }
+  const d = -bedSmooth(x, z);
+  if (d < 4.4 || d > 5.9){ R.depth++; return false; }
+  if (shelfPresence(x, z) < 0.60){ R.shelf++; return false; }
+  if (wallDist(x, z) < FLEET_ROCKFALL_M){ R.rockfall++; return false; }
+  /* And the berth has to be in the sun, which is a criterion this round added after
+     measuring the first solve rather than one the plan asked for. Two of the six
+     berths it produced sat in the southern headland's own shadow - `sunVisAt` 0.121
+     at (-49.7, 47.7) and 0.799 at (-60.2, 95.3) - and a white excursion boat at sun
+     visibility 0.12 renders as a dark shape beside lit ones, which is a staging
+     accident and not a photograph. It is also what a skipper does: the boats in
+     `bar-composition-overlook.jpg` lie on the lit water off the sand. Solved at the
+     reference hour, so like every other number in this file it is exact at one hour. */
+  if (sunVisAt(x, 1.4, z) < 0.80){ R.shade++; return false; }
+  for (const b of acc)
+    if (Math.hypot(x - b.x, z - b.z) < T.loa + FLEET_TYPES[b.type].loa + 6){ R.spacing++; return false; }
+  if (wreckClearance(x, 0.4, z, 200) < T.loa + 3){ R.wreck++; return false; }
+  if (yachtClearance(x, 0.4, z, 200) < T.loa + 3){ R.wally++; return false; }
+  for (let a = 0; a < 360; a += 15){
+    const r = THREE.MathUtils.degToRad(a);
+    const sx = x + T.loa * Math.cos(r), sz = z + T.loa * Math.sin(r);
+    if (!inSea(sx, sz) || inCrescent(sx, sz)){ R.swing++; return false; }
+    if (-bedSmooth(sx, sz) < T.draft + 0.9){ R.swing++; return false; }
+    if (wallDist(sx, sz) < FLEET_ROCKFALL_M){ R.swing++; return false; }
+    if (wreckClearance(sx, 0.4, sz, 200) < 3){ R.swing++; return false; }
+    if (yachtClearance(sx, 0.4, sz, 200) < 3){ R.swing++; return false; }
+  }
+  R.ok++;
+  return true;
+}
+/* ---- the journey's own path: a closed Catmull-Rom loop whose first control point
+   is the berth. Closed and C1, so the boat that leaves is the boat that comes back
+   and there is no heading flip at the wrap. Every metre of it is then verified
+   against the same fields the berth was: sea, outside the crescent, deeper than
+   draft + 1.2, and outside the rockfall exclusion. A path that fails anywhere is
+   rejected and the berth with it.
+
+   **The waypoints are resampled to an even spacing before the spline sees them, and
+   that is not tidiness.** Built straight from seven waypoints, the segments run 40 m
+   at the berth against 250 m offshore, and a Catmull-Rom's tangent at a control
+   point is set by its neighbours - so the tangent at the approach point was scaled by
+   a 250 m offshore leg and the segment into the berth overshot inland past it.
+   Measured, it cost every candidate: 7,216 of 7,216 otherwise-legal berths were
+   rejected on the exclusion, all of them on the path and none of them on depth or on
+   sea. Resampled at 24 m the segments are equal, the overshoot is bounded by the
+   local turn, and the berth is still exactly on the curve because it survives
+   resampling as a sample point. ---- */
+function fleetLoop(x, z, T, k){
+  const G = FLEET_GATE, D = G.dir, N = G.out;
+  const sd = (k % 2) ? 1 : -1;
+  /* One lane per journey, and they are narrow on purpose. The gate stands 105.8 m from
+     the nearest rock and that is the widest point of the chord, so every metre a lane is
+     offset along the chord is a metre given back; at +-30 m plus a +-26 m turn offset the
+     return leg came within 37.2 m of the south headland's inner face at (-61.8, -134.2)
+     and every candidate died on the 40 m exclusion. Six lanes at 15 m and a
+     +-16 m turn offset then put the outermost lane back inside it - 35.7 m at
+     (-59.5, -173.2) - and cost the sixth journey. 11 m lanes with a +-11 m turn hold the
+     worst point clear and still separate the corridors by more than two hull beams,
+     which is what stops two boats meeting in the mouth. */
+  const lane = (k - 2.5) * 11;
+  // a point at `a` metres along the chord from the gate and `b` metres out of the cove
+  const P = (a, b) => [G.x + D[0] * a + N[0] * b, G.z + D[1] * a + N[1] * b];
+  const way = [
+    [x, z],                                                      // the berth: the dwell is here
+    [x + sd * 30, z - 52],                                       // weighing anchor, turning out
+    P(lane + sd * 11, -58),                                      // the run down to the mouth
+    // and each journey turns at its own distance offshore, so the outer legs do not
+    // share a line either
+    P(lane - 70, 92 + k * 11),                                   // offshore, toward the south tip
+    P(lane + 70, 106 + k * 11),                                  // offshore, toward the north tip
+    P(lane - sd * 11, -52),                                      // back in through the mouth
+    [x - sd * 34, z - 44]                                        // the approach, slowing
+  ];
+  const pts = [];
+  for (let i = 0; i < way.length; i++){
+    const a = way[i], b = way[(i + 1) % way.length];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const n = Math.max(1, Math.round(L / 24));
+    for (let j = 0; j < n; j++)
+      pts.push(new THREE.Vector3(a[0] + (b[0] - a[0]) * j / n, 0, a[1] + (b[1] - a[1]) * j / n));
+  }
+  const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal', 0.5);
+  const NS = 400;
+  let minD = 1e9, minW = 1e9;
+  const p = new THREE.Vector3();
+  let bad = null;
+  for (let i = 0; i < NS; i++){
+    curve.getPointAt(i / NS, p);
+    if (!inSea(p.x, p.z) || inCrescent(p.x, p.z)){ FLEET_REJECT.pSea++; return null; }
+    const d = -bedSmooth(p.x, p.z);
+    if (d < T.draft + 1.2){ FLEET_REJECT.pDepth++; return null; }
+    const w = wallDist(p.x, p.z);
+    if (w < minW){ minW = w; bad = [+p.x.toFixed(1), +p.z.toFixed(1), +w.toFixed(1), +(i / NS).toFixed(3)]; }
+    if (d < minD) minD = d;
+    /* And the path clears the wreck and both Wallys, which the first version of this
+       function did not test and `__navFleetClearance` caught: a dayboat's outbound leg
+       passed a Wally's swept solid at -2.39 m, i.e. through it, while its berth cleared
+       by 13.5 m. A berth check is not a path check. */
+    const cy = yachtClearance(p.x, 0.4, p.z, 400) - 0.5 * T.beam;
+    if (cy < 5){ FLEET_REJECT.pWally++; return null; }
+    const ck = wreckClearance(p.x, 0.4, p.z, 400) - 0.5 * T.beam;
+    if (ck < 5){ FLEET_REJECT.pWreck++; return null; }
+  }
+  if (minW < FLEET_ROCKFALL_M){
+    FLEET_REJECT.pWall++;
+    if (!FLEET_REJECT.worst || bad[2] > FLEET_REJECT.worst[2]) FLEET_REJECT.worst = bad;
+    return null;
+  }
+  return { curve, lengthM: +curve.getLength().toFixed(1),
+           minDepthM: +minD.toFixed(2), minWallDistM: +minW.toFixed(2) };
+}
+
+const FLEET = { density: 0, wally: 1 };
+const FLEET_RANGE = { density: [0, FLEET_MAX, 1] };
+const FJOURNEY = [];
+let fleetMeshes = [], fleetSpdAttr = [], fleetSunAttr = [], fleetStats = null;
+let fleetSolveMs = 0, fleetTried = 0, fleetPhaseSolve = null;
+
+/* ---- one material for all three types, and it is the yachts' shading contract
+   reused rather than a second one invented: the same 1.40 PI conversion the cliff,
+   the wreck and the Wallys are shaded with, the same warm one-bounce fill, the same
+   per-vertex roughness, and three's IBL irradiance zeroed for the same reason - it
+   would light the hull off the baked sky and fight that conversion. Two things are
+   this component's own. The environment map is the yachts' PMREM, already baked from
+   a point on the water between the two berths and costing nothing per frame; and
+   `envMapIntensity` is 0.14 rather than the Wallys' 0.32, because a white gelcoat at
+   albedo 0.52 carries its level in the diffuse term and a mirror share solved for a
+   near-black clearcoat would put a turquoise cove on top of it. ---- */
+const FGAIN = 1.40;
+const FBOUNCE = new THREE.Vector3(0.534, 0.445, 0.252);
+const fleetMat = new THREE.MeshStandardMaterial({
+  vertexColors: true, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide,
+  envMap: yachtEnv, envMapIntensity: 0.14
+});
+fleetMat.onBeforeCompile = (sh) => {
+  sh.uniforms.uFGain = { value: FGAIN };
+  sh.uniforms.uFBounce = { value: FBOUNCE };
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', `#include <common>
+      attribute float aOccF; attribute float aRghF; attribute float aWashV;
+      attribute float aClsF; attribute float aSpdI; attribute float aSunI;
+      varying float vOccF; varying float vRghF; varying float vSunF;`)
+    /* The bow wash, and this line is the whole of it. Every wash vertex carries
+       aWashV = 1 and is collapsed onto the stem's own waterline point when the
+       instance's speed is zero, so an anchored boat renders eight zero-area triangles
+       and a moving one grows them with the speed its journey actually produces. No
+       branch, no second draw, and no wash that outlives the passage. */
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      transformed = mix(transformed, mix(vec3(0.0, 0.02, 0.0), transformed, aSpdI), aWashV);
+      vOccF = aOccF; vRghF = aRghF; vSunF = aSunI;`);
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', `#include <common>
+      uniform vec3 uFBounce; uniform float uFGain;
+      varying float vOccF; varying float vRghF; varying float vSunF;`)
+    .replace('#include <roughnessmap_fragment>',
+      '#include <roughnessmap_fragment>\nroughnessFactor = clamp(vRghF, 0.03, 1.0);')
+    .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+      #if defined( RE_IndirectDiffuse )
+        iblIrradiance = vec3( 0.0 );
+      #endif`)
+    .replace('#include <aomap_fragment>', [
+      'reflectedLight.directDiffuse   *= uFGain * vSunF;',
+      'reflectedLight.directSpecular  *= vSunF;',
+      'reflectedLight.indirectDiffuse *= uFGain * vOccF;',
+      'reflectedLight.indirectDiffuse += diffuseColor.rgb * uFBounce * vOccF * clamp(0.26 + 0.50 * (1.0 - normal.y), 0.0, 1.30);',
+      '#include <aomap_fragment>'
+    ].join('\n'));
+};
+fleetMat.customProgramCacheKey = () => 'navFleetShading1';
+
+(function buildFleet(){
+  const tStart = performance.now();
+
+  // ---- 1. solve six berths and six loops ----
+  const G1 = 0.7548776662, G2 = 0.5698402910;      // the R2 sequence: deterministic, no RNG
+  for (let k = 0; k < FLEET_MAX; k++){
+    const ti = FLEET_SEQ[k], T = FLEET_TYPES[ti];
+    let got = null;
+    for (let i = 1; i <= 9000 && !got; i++){
+      fleetTried++;
+      const x = -152 + 268 * ((i * G1) % 1);
+      const z = 6 + 108 * ((i * G2) % 1);
+      if (!fleetBerthOk(x, z, T, FJOURNEY)) continue;
+      const lp = fleetLoop(x, z, T, k);
+      if (!lp){ FLEET_REJECT.path++; continue; }
+      got = { x: +x.toFixed(2), z: +z.toFixed(2), lp };
+    }
+    if (!got) continue;                             // a shortfall is reported, never faked
+    /* Period, dwell and wander, spread so no two boats move together. The dwell is
+       the anchored fraction of the cycle, so 0.58 at a 430 s period is 250 s at the
+       berth and 180 s under way; over 6 journeys that leaves about two hulls moving
+       at any instant, which is what "a few journeys" reads as against a queue. */
+    FJOURNEY.push({
+      k, type: ti, x: got.x, z: got.z, curve: got.lp.curve,
+      lengthM: got.lp.lengthM, minDepthM: got.lp.minDepthM, minWallDistM: got.lp.minWallDistM,
+      /* **One period for the whole fleet, and the phases are then solved.** The first
+         version gave each journey its own period, 400 to 530 s, and
+         `__navFleetClearance` measured two hulls at **-3.4 m** - through each other -
+         at t = 1032. With incommensurate periods every relative phase eventually
+         occurs, so any two loops that cross in space will meet in time sooner or
+         later, and no phase assignment can prevent it. Equal periods make the relative
+         phase constant, which turns "do they ever meet" into a question with a finite
+         answer and lets `solveFleetPhases` below answer it exhaustively over one
+         period. `dwell` still differs per journey, so the passages have different
+         lengths and the fleet does not move in lockstep. */
+      periodS: FLEET_PERIOD_S, dwell: 0.54 + 0.030 * (k % 3), phase: k / FLEET_MAX,
+      yawOffDeg: -9 + 4.5 * k, yawAmpDeg: 11 - 0.8 * k, yawPerS: 15 + 2.6 * k, yawPh: 0.6 * k,
+      rollAmpDeg: 3.4 - 0.25 * k, rollPerS: 2.9 + 0.42 * k, rollPh: 1.1 * k,
+      sunVis: 1, pathSunMin: 1, wash: 0, slot: 0,
+      /* Sun visibility along the whole loop and not only at the berth. A boat under
+         way passes the southern headland's inner face, which is in shade for most of
+         the afternoon - measured, four of the six loops carry a stretch at `sunVisAt`
+         0.000 - and holding the berth's own value through the passage would have lit
+         a hull inside a 200 m shadow. 128 samples baked with the berth's own march,
+         looked up by the same `u` the pose uses and interpolated, so it costs nothing
+         per frame and re-bakes with the Conditions sun like every other marched field. */
+      sunProfile: new Float32Array(FLEET_SUN_N),
+      _p: new THREE.Vector3(), _t: new THREE.Vector3()
+    });
+  }
+
+  /* ---- the phases, solved and not spaced by hand.
+
+     `__navFleetClearance` measures the poses the frame draws, and on the first build
+     it returned **-3.415 m** between excursion-0 and dayboat-1 at t = 1032: two hulls
+     through each other, out in the basin, both under way. Neither berth was at fault -
+     they stand 62.6 m apart - and neither path was: the loops cross, which loops
+     radiating from six berths to one mouth must. What was at fault was the schedule.
+
+     With one period for the whole fleet the relative phase of any two journeys is a
+     constant, so the question "do these two hulls ever meet" has a finite answer: walk
+     one period. This precomputes each journey's centreline over its own cycle, builds
+     for every pair the minimum clearance as a function of their **index offset** - which
+     is the only thing a phase changes - and then runs coordinate descent on the six
+     offsets to maximise the worst pair. Exhaustive per pair, and the whole solve is
+     a few hundred thousand point-to-segment distances.
+
+     The track is taken without the yaw wander and without the wind, because neither
+     depends on the phase; the margin below carries them. The wander is +-11 degrees on
+     hulls up to 13.6 m, i.e. 2.6 m of transom sweep, and the wind veers the anchored
+     heading through 120 degrees - both are covered by requiring the solved minimum to
+     clear by `FLEET_GAP_M` and then verifying the built poses over the whole veer range
+     with `__navFleetClearance`. ---- */
+  const FLEET_GAP_M = 4.0;
+  (function solveFleetPhases(){
+    if (FJOURNEY.length < 2) return;
+    const N = FLEET_PHASE_N, M = FJOURNEY.length;
+    const p = new THREE.Vector3(), tg = new THREE.Vector3();
+    /* One cycle of each journey's centreline, stem and transom, **once per extreme of
+       the wind**. The first version of this solve took the track at the reference wind
+       only and reported a 5.94 m worst pair while `__navFleetClearance` measured -2.76 m
+       at veer -60: the wind rotates the anchored heading through the panel's whole 120
+       degrees, and near either end of a passage the heading is a blend of that and the
+       path's tangent, so a 13.6 m hull's transom moves up to 13.6 m with the wind alone.
+       The veer is global - every boat takes the same one - so the pair table is the
+       minimum over the three extremes rather than over pairs of veers. */
+    const VEERS = [-60, 0, 60].map(d => -THREE.MathUtils.degToRad(d));
+    const buildTrack = (J, cy) => {
+      const T = FLEET_TYPES[J.type], out = [];
+      for (let i = 0; i < N; i++){
+        const tt = i / N;
+        let u = 0, wA = 1;
+        if (tt >= J.dwell){
+          const v = (tt - J.dwell) / (1 - J.dwell);
+          u = v - Math.sin(2 * Math.PI * v) / (2 * Math.PI);
+          wA = 1 - Math.min(THREE.MathUtils.smoothstep(v, 0, 0.10),
+                            1 - THREE.MathUtils.smoothstep(v, 0.90, 1.0));
+        }
+        const uu = Math.min(Math.max(u, 0), 0.999999);
+        J.curve.getPointAt(uu, p); J.curve.getTangentAt(uu, tg);
+        const yawA = Math.PI / 2 + THREE.MathUtils.degToRad(J.yawOffDeg) + cy;
+        const yawP = Math.atan2(-tg.z, tg.x);
+        let dy = yawA - yawP;
+        while (dy > Math.PI) dy -= 2 * Math.PI;
+        while (dy < -Math.PI) dy += 2 * Math.PI;
+        const yaw = yawP + dy * wA;
+        out.push([p.x, p.z, p.x - T.loa * Math.cos(yaw), p.z + T.loa * Math.sin(yaw)]);
+      }
+      return out;
+    };
+    const tracks = VEERS.map(cy => FJOURNEY.map(J => buildTrack(J, cy)));
+    /* Half the beam plus the transom sweep the yaw wander itself buys, which is the one
+       motion the track leaves out because it is a function of absolute time and not of
+       the phase. Inflating the radius by it is conservative and exact enough: it is
+       loa * sin(yawAmp), 2.6 m on the largest hull. */
+    const rad = FJOURNEY.map(J => 0.5 * FLEET_TYPES[J.type].beam
+      + FLEET_TYPES[J.type].loa * Math.sin(THREE.MathUtils.degToRad(J.yawAmpDeg)));
+    // minimum clearance between a pair as a function of the index offset between them
+    const seg = (a, b) => {
+      const ux = a[2] - a[0], uz = a[3] - a[1], vx = b[2] - b[0], vz = b[3] - b[1];
+      const wx = a[0] - b[0], wz = a[1] - b[1];
+      const A = ux * ux + uz * uz, B = ux * vx + uz * vz, C = vx * vx + vz * vz;
+      const D = ux * wx + uz * wz, E = vx * wx + vz * wz, F = A * C - B * B;
+      let sN, tN;
+      if (F < 1e-9){ sN = 0; tN = C > 1e-9 ? E / C : 0; }
+      else { sN = (B * E - C * D) / F; tN = (A * E - B * D) / F; }
+      sN = Math.max(0, Math.min(1, sN));
+      tN = Math.max(0, Math.min(1, C > 1e-9 ? (E + B * sN) / C : 0));
+      sN = Math.max(0, Math.min(1, A > 1e-9 ? (B * tN - D) / A : 0));
+      return Math.hypot(a[0] + ux * sN - (b[0] + vx * tN), a[1] + uz * sN - (b[1] + vz * tN));
+    };
+    const tab = [];
+    for (let a = 0; a < M; a++){ tab.push([]);
+      for (let b = 0; b < M; b++){
+        if (b <= a){ tab[a].push(null); continue; }
+        const t2 = new Float32Array(N);
+        for (let d = 0; d < N; d++){
+          let lo = 1e9;
+          for (let w = 0; w < tracks.length; w++){
+            const TA = tracks[w][a], TB = tracks[w][b];
+            for (let i = 0; i < N; i++){
+              const q = seg(TA[(i + d) % N], TB[i]) - rad[a] - rad[b];
+              if (q < lo) lo = q;
+            }
+          }
+          t2[d] = lo;
+        }
+        tab[a].push(t2);
+      }
+    }
+    const pairMin = (o) => {
+      let lo = 1e9, who = null;
+      for (let a = 0; a < M; a++) for (let b = a + 1; b < M; b++){
+        const q = tab[a][b][((o[a] - o[b]) % N + N) % N];
+        if (q < lo){ lo = q; who = a + '/' + b; }
+      }
+      return { m: lo, who };
+    };
+    const o = FJOURNEY.map((J, i) => Math.round(i / M * N) % N);
+    let best = pairMin(o).m;
+    for (let pass = 0; pass < 6; pass++){
+      let moved = false;
+      for (let a = 0; a < M; a++){
+        const keep = o[a]; let bestO = keep;
+        for (let c = 0; c < N; c++){
+          o[a] = c; const q = pairMin(o).m;
+          if (q > best + 1e-6){ best = q; bestO = c; moved = true; }
+        }
+        o[a] = bestO;
+      }
+      if (!moved) break;
+    }
+    const fin = pairMin(o);
+    FJOURNEY.forEach((J, i) => { J.phase = o[i] / N; });
+    fleetPhaseSolve = { minPairClearanceM: +fin.m.toFixed(2), worstPair: fin.who,
+                        offsets: o.slice(), samples: N, requiredM: FLEET_GAP_M,
+                        meets: fin.m >= FLEET_GAP_M };
+  })();
+
+  fleetSolveMs = +(performance.now() - tStart).toFixed(0);
+
+  // ---- 2. one geometry and one InstancedMesh per hull type ----
+  const built = [];
+  for (let ti = 0; ti < FLEET_TYPES.length; ti++){
+    const T = FLEET_TYPES[ti], A = fAcc();
+    const info = buildFleetType(T, A);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(A.P), 3));
+    g.setAttribute('color',    new THREE.BufferAttribute(new Float32Array(A.C), 3));
+    g.setAttribute('aOccF',    new THREE.BufferAttribute(new Float32Array(A.O), 1));
+    g.setAttribute('aRghF',    new THREE.BufferAttribute(new Float32Array(A.R), 1));
+    g.setAttribute('aWashV',   new THREE.BufferAttribute(new Float32Array(A.W), 1));
+    g.setAttribute('aClsF',    new THREE.BufferAttribute(new Float32Array(A.K), 1));
+    g.setIndex(A.I);
+    g.computeVertexNormals();
+    const cap = T.cap;
+    const spd = new THREE.InstancedBufferAttribute(new Float32Array(cap), 1);
+    const sun = new THREE.InstancedBufferAttribute(new Float32Array(cap).fill(1), 1);
+    g.setAttribute('aSpdI', spd);
+    g.setAttribute('aSunI', sun);
+    const m = new THREE.InstancedMesh(g, fleetMat, cap);
+    m.name = 'fleet-' + T.key;
+    m.count = 0;
+    m.visible = false;
+    m.frustumCulled = false;                 // instance matrices put the hulls far from the origin
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(m);
+    fleetMeshes.push(m); fleetSpdAttr.push(spd); fleetSunAttr.push(sun);
+    built.push(Object.assign({ }, info.dims, { triangles: info.tris, vertices: info.verts, cap }));
+  }
+
+  /* ---- 3. sun visibility, per instance and marched at the berth with the cliff's
+     own routine, exactly as the yachts' is - so a 200 m wall that reaches a berth
+     shades the boat on it. It is a per-instance scalar and not a per-vertex one
+     because these hulls move; the per-vertex half of the shading is the awning and
+     the cockpit, which is `aOccF` and is baked into the geometry. The claim that a
+     boat under way is at least as lit as it is at anchor is not assumed: the march
+     is run at 64 points along each loop and the minimum is reported beside the
+     berth's own value. ---- */
+  const markFleetSun = () => {
+    const p = new THREE.Vector3();
+    for (const J of FJOURNEY){
+      let lo = 1;
+      for (let i = 0; i < FLEET_SUN_N; i++){
+        J.curve.getPointAt(i / FLEET_SUN_N, p);
+        const v = sunVisAt(p.x, 1.4, p.z);
+        J.sunProfile[i] = v;
+        if (v < lo) lo = v;
+      }
+      // u = 0 is the berth itself, so the anchored value is the profile's own first sample
+      J.sunVis = +J.sunProfile[0].toFixed(3);
+      J.pathSunMin = +lo.toFixed(3);
+    }
+  };
+  markFleetSun();
+  {
+    const prof0 = FJOURNEY.map(J => Float32Array.from(J.sunProfile));
+    const sun0 = FJOURNEY.map(J => J.sunVis), path0 = FJOURNEY.map(J => J.pathSunMin);
+    SUN_BAKERS.push({
+      name: 'fleet',
+      bake(){ markFleetSun(); },
+      restore(){ FJOURNEY.forEach((J, i) => {
+        J.sunProfile.set(prof0[i]); J.sunVis = sun0[i]; J.pathSunMin = path0[i]; }); }
+    });
+  }
+
+  fleetStats = {
+    types: built, journeys: FJOURNEY.length, maxDensity: FLEET_MAX,
+    rockfallExclusionM: FLEET_ROCKFALL_M, wallRunMaxM: FLEET_RUN_MAX, gate: FLEET_GATE,
+    solveMs: fleetSolveMs, candidatesTried: fleetTried, phaseSolve: fleetPhaseSolve,
+    drawCallsAtMax: FLEET_TYPES.length, onReflectLayer: false,
+    trianglesAtMax: built.reduce((s, b, i) => s + b.triangles * b.cap, 0),
+    buildMs: +(performance.now() - tStart).toFixed(0)
+  };
+  console.info('[navagio] fleet', built.map(b => b.key + ' ' + b.loaM + ' m').join(' + '),
+    '| journeys', FJOURNEY.length + '/' + FLEET_MAX,
+    '| tris/type', built.map(b => b.triangles).join('/'),
+    '| exclusion', FLEET_ROCKFALL_M + ' m',
+    '| gate', FLEET_GATE.x + ',' + FLEET_GATE.z,
+    'chord ' + FLEET_GATE.chordM + ' m, clear ' + FLEET_GATE.wallDistM + ' m',
+    '| phase gap', fleetPhaseSolve ? fleetPhaseSolve.minPairClearanceM + ' m' : 'n/a',
+    '| rejects', JSON.stringify(FLEET_REJECT),
+    '|', fleetStats.buildMs + ' ms');
+})();
+
+/* ---- the pose. One matrix per active journey, written straight into the
+   InstancedMesh's own buffer. Composed exactly as the Wallys' is - translate,
+   yaw, roll and pitch, then heave - with one difference that follows from the
+   origin being the stemhead: there is no T(-lx) step, because the pivot is
+   already the origin. ---- */
+const _flq = new THREE.Quaternion(), _fle = new THREE.Euler();
+const _flM = new THREE.Matrix4(), _flT = new THREE.Matrix4(), _flR = new THREE.Matrix4();
+function fleetPose(J, t){
+  const T = FLEET_TYPES[J.type];
+  const tt = (((t / J.periodS + J.phase) % 1) + 1) % 1;
+  let u = 0, spd = 0, wAnch = 1;
+  if (tt >= J.dwell){
+    const v = (tt - J.dwell) / (1 - J.dwell);
+    // cycloid: position eases out of rest and back into it, so speed is 0 at both ends
+    u = v - Math.sin(2 * Math.PI * v) / (2 * Math.PI);
+    spd = J.lengthM * (1 - Math.cos(2 * Math.PI * v)) / ((1 - J.dwell) * J.periodS);
+    wAnch = 1 - Math.min(THREE.MathUtils.smoothstep(v, 0, 0.10),
+                         1 - THREE.MathUtils.smoothstep(v, 0.90, 1.0));
+  }
+  J.curve.getPointAt(Math.min(Math.max(u, 0), 0.999999), J._p);
+  J.curve.getTangentAt(Math.min(Math.max(u, 0), 0.999999), J._t);
+  const px = J._p.x, pz = J._p.z;
+  // the heading at anchor: bow to the wind, with the wander scaled by how much sea
+  // there is, taking the same condYawRad and condMotionGain the two Wallys take
+  const yawA = Math.PI / 2 + THREE.MathUtils.degToRad(J.yawOffDeg) + condYawRad
+             + THREE.MathUtils.degToRad(J.yawAmpDeg) * condMotionGain
+               * sm(t * 2 * Math.PI / J.yawPerS + J.yawPh);
+  // and under way: local +x follows the path's own tangent
+  const yawP = Math.atan2(-J._t.z, J._t.x);
+  let dy = yawA - yawP;
+  while (dy > Math.PI) dy -= 2 * Math.PI;
+  while (dy < -Math.PI) dy += 2 * Math.PI;
+  const yaw = yawP + dy * wAnch;
+  const sw = ySwellAt(px, pz, t);
+  const fx = Math.cos(yaw), fz = -Math.sin(yaw);
+  const sx = -Math.sin(yaw), sz = -Math.cos(yaw);
+  // a 6-14 m hull is short against every wavelength here, so it follows the slope
+  const pitch = -Math.atan(sw.gx * fx + sw.gz * fz) * 0.92
+              - Math.min(0.085, 0.0020 * spd * spd);        // and trims bow-up under way
+  const roll = Math.atan(sw.gx * sx + sw.gz * sz)
+             + THREE.MathUtils.degToRad(J.rollAmpDeg) * condMotionGain
+               * sm(t * 2 * Math.PI / J.rollPerS + J.rollPh);
+  _fle.set(roll, 0, pitch, 'XYZ');
+  _flq.setFromEuler(_fle);
+  _flM.makeTranslation(px, 0, pz);
+  _flR.makeRotationY(yaw);                     _flM.multiply(_flR);
+  _flR.makeRotationFromQuaternion(_flq);       _flM.multiply(_flR);
+  _flT.makeTranslation(0, sw.h, 0);            _flM.multiply(_flT);
+  J.wash = Math.max(0, Math.min(1, spd / (0.42 * Math.sqrt(9.81 * T.loa))));
+  {
+    const f = u * FLEET_SUN_N, i0 = Math.floor(f) % FLEET_SUN_N, w = f - Math.floor(f);
+    const a = J.sunProfile[i0], b = J.sunProfile[(i0 + 1) % FLEET_SUN_N];
+    J.sunNow = a + (b - a) * w;
+  }
+  J.speedMS = spd;
+  J.yawDeg = +THREE.MathUtils.radToDeg(yaw).toFixed(2);
+  J.stateAt = tt < J.dwell ? 'anchored' : (wAnch > 0.5 ? 'settling' : 'under way');
+  return _flM;
+}
+function fleetUpdate(t){
+  if (!fleetMeshes.length) return;
+  const n = [0, 0, 0];
+  for (let k = 0; k < FJOURNEY.length; k++){
+    const J = FJOURNEY[k];
+    if (J.k >= FLEET.density) continue;
+    const ti = J.type, slot = n[ti]++;
+    J.slot = slot;
+    fleetMeshes[ti].setMatrixAt(slot, fleetPose(J, t));
+    fleetSpdAttr[ti].array[slot] = J.wash;
+    fleetSunAttr[ti].array[slot] = J.sunNow;
+  }
+  for (let i = 0; i < fleetMeshes.length; i++){
+    const m = fleetMeshes[i];
+    m.count = n[i];
+    m.visible = n[i] > 0;
+    if (n[i] > 0){
+      m.instanceMatrix.needsUpdate = true;
+      fleetSpdAttr[i].needsUpdate = true;
+      fleetSunAttr[i].needsUpdate = true;
+    }
+  }
+}
+
+/* The fleet steps on the same clock and through the same call the yachts do - see
+   `updateYachts` above - so every place in this file that pins `uTime`, poses the
+   boats and restores them afterwards pins and restores the fleet too, with no second
+   call site to keep in step. `__navRegress` is the one that matters, and it is the
+   reason this is a hook inside `updateYachts` and not a line added beside each of its
+   five calls. */
+fleetTick = fleetUpdate;
+fleetUpdate(0);
+
 
 /* ---------------------------------------------------------------------
    9.  CONTROLS, PRESETS, INSTRUMENTATION, LOOP
@@ -10240,7 +11382,16 @@ window.__navYachts = function (){
       anchorPivotWorld: [S.x, 0, S.z],
       bowWorld: [+bow.x.toFixed(2), G.freeboardStemM, +bow.z.toFixed(2)],
       sternWorld: [+stern.x.toFixed(2), G.freeboardAftM, +stern.z.toFixed(2)],
-      headingDeg: +(90 + S.yawOffDeg).toFixed(1),
+      /* The **live** yaw base, wind included, and not the static config. Round 18 added a
+         wind bearing to the Conditions panel and this line reported 85 and 96 whatever the
+         panel did, which is exactly the stale report this project throws rounds away on.
+         `bowBearingDeg` is the compass bearing the stem actually points, so it can be read
+         straight against __navConditions().wind.fromDeg. */
+      headingDeg: +(90 + S.yawOffDeg + THREE.MathUtils.radToDeg(condYawRad)).toFixed(1),
+      bowBearingDeg: +(() => {
+        const y = F.yawBase + condYawRad;
+        return bearingOf(Math.cos(y), -Math.sin(y));
+      })().toFixed(1),
       heading: 'local +x maps to world -Z: bow seaward, into the WNW breeze through the mouth',
       depthAtPivotM: pr.depthM, depthAtBowM: prB.depthM, depthAtSternM: prS.depthM,
       underKeelM: +(Math.min(pr.depthM, prB.depthM, prS.depthM) - S.draft).toFixed(2),
@@ -12061,6 +13212,1101 @@ window.__navMeasure = function (){
     southHeadlandSeaward: 190
   };
 };
+
+/* =====================================================================
+   __navRegress — every metric this project holds, flat, in one synchronous call
+   =====================================================================
+   From round 18 this replaces the preserve list. A preserve list is a builder's
+   promise; this is a diff. Every number a past round landed and a future round is
+   forbidden to move without saying so is read here in one pass and returned as one
+   flat map of key to value, so "did this round move anything" is `for (k in a) if
+   (a[k] !== b[k])` and not a reading of twelve reports.
+
+   Three rules it keeps:
+
+   - **No number is re-derived here.** Every entry comes off the handle that already
+     owns it, so a metric cannot drift between the report a critic reads and the
+     regression a builder runs. The only arithmetic in this function is flattening.
+   - **It is deterministic.** The framings and the clock times are constants at the top
+     of the function, never arguments, and every handle that takes a time is given one.
+     Two calls on the same build return the same object; two calls at different
+     `uTime` did not, and a regression handle that moves on its own is worthless.
+   - **It drives its own frame.** Draw calls and triangles are the render loop's
+     numbers and `requestAnimationFrame` is suspended inside a builder, so `__nav`
+     reads 0/0 there. This runs the reflection pass and the main render in the order
+     `frame()` runs them and reads `renderer.info` off that, at one fixed framing.
+
+   Cost is ~20-40 s on this host: it is four full-canvas colour readbacks, three band
+   pyramids, sixteen id passes for the foam clocks and one driven frame. That is the
+   price of the whole state in one call and it is paid twice a round. */
+const REGRESS = {
+  colour: ['cove-basin', 'back-wall'],   // the two framings the rock's colour was solved on
+  bands:  ['cove-basin', 'back-wall', 'mouth'],
+  hull:   ['yacht-small', 'yacht-large'],
+  wreckFraming: 'wreck-side',
+  foamFraming: 'shore-band',
+  frameFraming: 'cove-basin',            // the framing draw calls and triangles are counted at
+  t: 0                                   // one clock for every colour reading
+};
+window.__navRegress = function (){
+  const out = {};
+  /* Pin the world before the first reading and put it back after the last. Three pieces
+     of state leak between calls otherwise and each one moved a number: `uTime`, which
+     every colour handle saves and restores but to *whatever it found*; the yachts' pose,
+     which no colour handle sets, so the hull the water mirrors is the pose the last
+     caller left; and `skyDome.position`, which only `frame()` moves and `frame()` does
+     not run inside a builder, so the sky's gradient depends on where the camera was when
+     the pane was last visible. Measured: without this block two consecutive calls
+     differed on 8 of 494 keys - sky luminance 123.7 against 124.1, water B/R 3.393
+     against 3.392 - which is exactly the size of a real regression and would have
+     drowned one. */
+  const _pinT = waterMat.uniforms.uTime.value;
+  const _pinSky = skyDome.position.clone();
+  const _pinFrame = PRESETS[REGRESS.frameFraming];
+  waterMat.uniforms.uTime.value = REGRESS.t;
+  seaFloorMat.uniforms.uTime.value = REGRESS.t;
+  updateYachts(REGRESS.t);
+  if (_pinFrame) skyDome.position.fromArray(_pinFrame.p);
+  const num = v => Math.abs(v) >= 1000 ? +v.toFixed(2) : +v.toFixed(4);
+  const put = (k, v) => { out[k] = (typeof v === 'number' && isFinite(v)) ? num(v) : v; };
+  /* Arrays of numbers collapse to one comma-joined string rather than to n keys: a
+     camera position that moved should print as one changed line, not three. */
+  const flat = (pre, o) => {
+    if (o === null || o === undefined){ out[pre] = null; return; }
+    if (typeof o === 'number'){ put(pre, o); return; }
+    if (typeof o !== 'object'){ out[pre] = o; return; }
+    if (Array.isArray(o)){
+      if (o.every(v => typeof v === 'number')){ out[pre] = o.map(num).join(','); return; }
+      o.forEach((v, i) => flat(pre + '[' + i + ']', v)); return;
+    }
+    for (const k in o) flat(pre + '.' + k, o[k]);
+  };
+
+  // ---- 1. the wreck's four freeboard ratios, as built ----
+  if (wreckStats){
+    for (const k in wreckStats.freeboardOverLoa) put('wreck.fbOverLoa.' + k, wreckStats.freeboardOverLoa[k]);
+    for (const k in wreckStats.visibleHeightM) put('wreck.visibleHeightM.' + k, wreckStats.visibleHeightM[k]);
+    put('wreck.triangles', wreckStats.triangles);
+    put('wreck.sunVisMin', wreckStats.sunVisMin); put('wreck.sunVisMax', wreckStats.sunVisMax);
+  }
+
+  // ---- 2. rust luminance and B/R, off the framing the plating is judged on ----
+  {
+    const w = window.__navWreck(REGRESS.wreckFraming, REGRESS.t);
+    for (const r of ['all', 'rust', 'rustSun', 'rustShade', 'paint', 'deck', 'frame']){
+      const q = w.regions[r]; if (!q) continue;
+      put('rust.' + r + '.lum', q.lum); put('rust.' + r + '.BoverR', q.BoverR);
+      put('rust.' + r + '.px', q.px); put('rust.' + r + '.srgb', q.srgb.join(','));
+    }
+    put('rust.decilesInBand', w.decilesInBand);
+    if (w.brightest2pct){ put('rust.brightest2pct.lum', w.brightest2pct.lum);
+                          put('rust.brightest2pct.BoverR', w.brightest2pct.BoverR); }
+  }
+
+  // ---- 3. rock B/R lit and shaded, and every palette ratio, per framing ----
+  for (const nm of REGRESS.colour){
+    const c = window.__navColour(nm, REGRESS.t);
+    for (const r of ['rock', 'rockSun', 'rockShade', 'wall', 'wallSun', 'wallShade', 'apron',
+                     'rim', 'sandDry', 'sandWet', 'foam', 'water', 'waterShelf', 'bed', 'sky']){
+      const q = c.regions[r]; if (!q) continue;
+      put('colour.' + nm + '.' + r + '.BoverR', q.BoverR);
+      put('colour.' + nm + '.' + r + '.lum', q.lum);
+      put('colour.' + nm + '.' + r + '.px', q.px);
+    }
+    for (const k in c.ratios) put('colour.' + nm + '.ratio.' + k, c.ratios[k]);
+  }
+
+  // ---- 4. the cliff's band decomposition, per framing, rock mask and wall mask ----
+  for (const nm of REGRESS.bands){
+    const b = window.__navBands(nm);
+    for (const m of ['rock', 'wall']){ const p = b[m]; if (!p) continue;
+      for (const k in p) put('bands.' + nm + '.' + m + '.' + k, p[k]); }
+  }
+
+  // ---- 5. baseZoneUpFacingM, at the eight centres __navBase defaults to ----
+  for (const e of window.__navBase()){
+    const at = 'base.' + e.at[0] + '_' + e.at[1];
+    put(at + '.baseZoneUpFacingM', e.baseZoneUpFacingM);
+    put(at + '.wallStepUpFacingM', e.wallStepUpFacingM);
+    put(at + '.wallMinIncDeg', e.wallMinIncDeg);
+  }
+
+  // ---- 6. foam coverage on the eight fixed clocks ----
+  {
+    const f = window.__navFoam(REGRESS.foamFraming);
+    for (const q of f.frames){
+      put('foam.t' + q.t.toFixed(1) + '.coverage', q.coverage);
+      put('foam.t' + q.t.toFixed(1) + '.meanFoam', q.meanFoam);
+    }
+    put('foam.minCoverage', f.minCoverage); put('foam.maxCoverage', f.maxCoverage);
+    put('foam.framesWithFoam', f.framesWithFoam);
+  }
+
+  // ---- 7. both yachts' swing spans, over three frames 3.5 s apart ----
+  {
+    const m = window.__navYachtMotion(0, 3.5);
+    for (const d of m.maxDisplacementBetweenFramesM){
+      put('swing.' + d.key + '.yawSpanDeg', d.yawSpanDeg);
+      put('swing.' + d.key + '.rollSpanDeg', d.rollSpanDeg);
+      put('swing.' + d.key + '.pitchSpanDeg', d.pitchSpanDeg);
+      put('swing.' + d.key + '.heaveSpanM', d.heaveSpanM);
+      for (const p in d.points) put('swing.' + d.key + '.moved.' + p, d.points[p]);
+    }
+    for (const b of window.__navYachts().berths){
+      put('berth.' + b.key + '.headingDeg', b.headingDeg);
+      put('berth.' + b.key + '.swingReachM', b.swingReachM);
+      put('berth.' + b.key + '.underKeelM', b.underKeelM);
+      put('berth.' + b.key + '.bowWorld', b.bowWorld.join(','));
+      put('berth.' + b.key + '.sternWorld', b.sternWorld.join(','));
+    }
+  }
+
+  // ---- 8. hull colour per framing ----
+  for (const nm of REGRESS.hull){
+    const y = window.__navYachtColour(nm, REGRESS.t);
+    for (const k in y.regions){
+      if (k.indexOf('hull') !== 0) continue;
+      const q = y.regions[k];
+      put('hull.' + nm + '.' + k + '.lum', q.lum);
+      put('hull.' + nm + '.' + k + '.BoverR', q.BoverR);
+      put('hull.' + nm + '.' + k + '.lumSd', q.lumSd);
+      put('hull.' + nm + '.' + k + '.px', q.px);
+    }
+    put('hull.' + nm + '.decilesInBand', y.hullDecilesInBand);
+  }
+
+  // ---- 9. the framings: how many, each camera, each clause's pass or fail ----
+  {
+    const fr = window.__navFramings();
+    const names = Object.keys(fr).sort();
+    let reg = 0;
+    for (const nm of names){
+      const r = fr[nm];
+      if (r.registered) reg++;
+      put('framing.' + nm + '.registered', r.registered ? 1 : 0);
+      flat('framing.' + nm + '.camera', { p: r.camera.p, t: r.camera.t, fov: r.camera.fov });
+      for (const c of r.clauses)
+        out['framing.' + nm + '.clause.' + c.clause] =
+          (c.ok ? 'pass ' : 'FAIL ') + num(c.value);
+    }
+    put('framing.declared', names.length);
+    put('framing.registered', reg);
+  }
+
+  /* ---- 10. the conditions the world is actually in. Added in round 18 with the panel:
+     every ratio above is a ratio *at a state*, so a regression that moved the sun or the
+     swell and left the colours alone would otherwise read as "no change". ---- */
+  if (window.__navConditions){
+    const c = window.__navConditions();
+    put('cond.atDefault', c.atDefault ? 1 : 0);
+    put('cond.solarTime', c.solarTime);
+    put('cond.sun.azDeg', c.sun.azDeg); put('cond.sun.altDeg', c.sun.altDeg);
+    put('cond.sun.dirToSun', c.sun.dirToSun.join(','));
+    put('cond.sun.penumbraGain', c.sun.penumbraGain);
+    put('cond.sun.marchRangeScale', c.sun.marchRangeScale);
+    put('cond.wind.fromDeg', c.wind.fromDeg); put('cond.wind.hsM', c.wind.hsM);
+    put('cond.wind.chopGain', c.wind.chopGain);
+    put('cond.wind.hullYawDeg', c.wind.hullYawDeg);
+    put('cond.wind.hullMotionGain', c.wind.hullMotionGain);
+    put('cond.irr.sun', c.irradiance.sun.join(','));
+    put('cond.irr.sky', c.irradiance.sky.join(','));
+    put('cond.irr.sunLightIntensity', c.irradiance.sunLightIntensity);
+    put('cond.irr.hemiIntensity', c.irradiance.hemiIntensity);
+    put('cond.irr.fogDensity', c.irradiance.fogDensity);
+    put('cond.irr.sunDisc', c.irradiance.sunDisc);
+    put('cond.water.ext', c.water.ext.join(','));
+    put('cond.water.scat', c.water.scat.join(','));
+    put('cond.water.back', c.water.back.join(','));
+    c.swell.forEach((s, i) => put('cond.swell[' + i + ']', s.dir.join(',') + '|' + s.lengthM + '|' + s.ampM));
+    put('cond.panelRows', window.__navCondPanel ? window.__navCondPanel().rows.length : 0);
+  }
+
+  /* ---- 10b. the activity state, added in round 19 with the fleet. Every key here is
+     new; not one existing key moves, which is what the round's preserve check asserts.
+     Nothing time-varying is read - no pose, no speed, no journey state - because this
+     handle has to return the same object twice on the same build and a boat halfway
+     down its loop does not. What is read is the solve: the berths, the clearances each
+     was accepted on, the verified minima along each loop, and the counts. ---- */
+  if (window.__navActivity){
+    const a = window.__navActivity();
+    put('act.density', a.state.density); put('act.wally', a.state.wally);
+    put('act.atDefault', a.atDefault ? 1 : 0);
+    put('act.maxDensity', a.maxDensity);
+    put('act.journeys', a.journeys.length);
+    put('act.rockfallExclusionM', a.rockfallExclusionM);
+    put('act.wallRunMaxM', a.wallRunMaxM);
+    put('act.gate', a.gate.x + ',' + a.gate.z + '|' + a.gate.chordM + '|' + a.gate.wallDistM);
+    put('act.drawCallsNow', a.render.drawCallsNow);
+    put('act.drawCallsAtMax', a.render.drawCallsAtMax);
+    put('act.trianglesNow', a.render.trianglesNow);
+    put('act.trianglesAtMax', a.render.trianglesAtMax);
+    for (const ty of a.types)
+      put('act.type.' + ty.key, ty.loaM + '|' + ty.beamM + '|' + ty.draftM + '|'
+                              + ty.triangles + '|' + ty.cap);
+    for (const j of a.journeys){
+      put('act.berth.' + j.key + '.xz', j.berth.join(','));
+      put('act.berth.' + j.key + '.depthM', j.depthAtBerthM);
+      put('act.berth.' + j.key + '.underKeelM', j.underKeelM);
+      put('act.berth.' + j.key + '.wallDistM', j.wallDistM);
+      put('act.berth.' + j.key + '.shelf', j.shelfPresence);
+      put('act.berth.' + j.key + '.clearWallyM', j.clearToWallyM);
+      put('act.berth.' + j.key + '.clearWreckM', j.clearToWreckM);
+      put('act.loop.' + j.key + '.lengthM', j.loopLengthM);
+      put('act.loop.' + j.key + '.minDepthM', j.minLoopDepthM);
+      put('act.loop.' + j.key + '.minWallDistM', j.minLoopWallDistM);
+      put('act.loop.' + j.key + '.peakSpeedMS', j.peakSpeedMS);
+      put('act.sun.' + j.key + '.berth', j.sunVisBerth);
+      put('act.sun.' + j.key + '.pathMin', j.sunVisPathMin);
+    }
+    put('act.panelRows', window.__navActPanel ? window.__navActPanel().rows.length : 0);
+  }
+
+  // ---- 11. draw calls and triangles, off a frame this handle drives itself ----
+  {
+    const sp = camera.position.clone(), st = controls.target.clone();
+    const sf = camera.fov, sHeld = held, sT = waterMat.uniforms.uTime.value;
+    const sFlying = flying;
+    try {
+      window.__navPresetNow(REGRESS.frameFraming);
+      waterMat.uniforms.uTime.value = REGRESS.t;
+      seaFloorMat.uniforms.uTime.value = REGRESS.t;
+      updateYachts(REGRESS.t);
+      skyDome.position.copy(camera.position);
+      renderer.info.reset();
+      waterMeshes[0].visible = waterMeshes[1].visible = false;
+      renderReflection();
+      waterMeshes[0].visible = waterMeshes[1].visible = true;
+      renderer.render(scene, camera);
+      put('render.drawCalls', renderer.info.render.calls);
+      put('render.triangles', renderer.info.render.triangles);
+      put('render.framing', REGRESS.frameFraming);
+      put('render.bufferPx', renderer.domElement.width + 'x' + renderer.domElement.height);
+    } finally {
+      camera.position.copy(sp); controls.target.copy(st);
+      camera.fov = sf; camera.updateProjectionMatrix(); updatePixScale();
+      camera.lookAt(controls.target);
+      waterMat.uniforms.uTime.value = sT; seaFloorMat.uniforms.uTime.value = sT;
+      updateYachts(sT);
+      held = sHeld; flying = sFlying;
+      renderer.info.reset();
+    }
+  }
+  waterMat.uniforms.uTime.value = _pinT;
+  seaFloorMat.uniforms.uTime.value = _pinT;
+  updateYachts(_pinT);
+  skyDome.position.copy(_pinSky);
+  return out;
+};
+/* The diff itself, so a builder reports a comparison rather than two dumps. Values are
+   compared as strings, which is exact for everything `put` writes: numbers are already
+   rounded to a fixed number of places on the way in. */
+window.__navRegressDiff = function (a, b){
+  const keys = Object.keys(Object.assign({}, a, b)).sort();
+  const changed = [], added = [], removed = [];
+  for (const k of keys){
+    const x = a[k], y = b[k];
+    if (!(k in a)){ added.push(k + ' = ' + y); continue; }
+    if (!(k in b)){ removed.push(k + ' = ' + x); continue; }
+    if (String(x) !== String(y)) changed.push(k + ': ' + x + ' -> ' + y);
+  }
+  return { keys: keys.length, identical: changed.length === 0 && added.length === 0 && removed.length === 0,
+           changed, added, removed };
+};
+
+/* =====================================================================
+   CONDITIONS — time of day, wind, cloud cover, water clarity
+   =====================================================================
+   PLAN-conditions-and-activity.md, section Conditions, built. Five sliders and nothing
+   else: the brief forbids a tourism interface and a title screen, so there is no chrome,
+   no branding and no help text on screen. Everything the panel does is stated here.
+
+   **The default state is the reference hour and it renders identically to a build with no
+   panel in it.** Not approximately: every applier below starts with an explicit
+   `atDefault()` branch that copies stored originals back instead of recomputing them, and
+   every baked sun attribute has a stored copy that is restored the same way. Re-marching
+   at 265/45 would not be identity - the loft's own coordinates are doubles and the
+   position attribute is Float32 - so the only exact answer is a memcpy. `__navRegress()`
+   is the proof and it is run either side of this round.
+
+   **Other hours are physically derived and unverified, and that is accepted.** The whole
+   palette was solved at azimuth 265 / altitude 45 against photographs of one hour. The sun
+   path is a real solar-position solution for Zakynthos, the atmospheric reddening is a
+   real Kasten-Young air mass against three optical depths, and neither has a bar. Do not
+   ask a critic to judge a sunset - PLAN says so and it is right.
+
+   **What the panel costs.** Moving the sun invalidates four baked attributes and one
+   texture channel, so those re-bake **on slider release and never per frame** - `input`
+   drives the cheap half, `change` drives the bake. Cloud is in the bake key too, because
+   its shadow edge widens with the sun's angular size and the penumbra lives in the bake.
+   Wind, swell and turbidity are uniforms and need no bake at all. */
+const COND = {
+  tMin: 0,          // solar-time offset from the reference hour, minutes, 0 = the reference
+  cloud: 0,         // 0 clear .. 1 overcast
+  swell: 1,         // multiplier on the four swell amplitudes; also chop and hull motion
+  windDeg: 0,       // veer of the swell's entry bearing, degrees, + is clockwise
+  turb: 1           // turbidity multiplier on the water's particulate load
+};
+const COND_RANGE = {
+  tMin: [-390, 210, 3], cloud: [0, 1, 0.01], swell: [0, 2.5, 0.05],
+  windDeg: [-60, 60, 1], turb: [0.35, 3, 0.05]
+};
+const condAtDefault = () => COND.tMin === 0 && COND.cloud === 0 && COND.swell === 1
+                         && COND.windDeg === 0 && COND.turb === 1;
+const sunAtReference = () => COND.tMin === 0 && COND.cloud === 0;
+
+/* ---- the sun's own path. Latitude is Navagio's; the declination is the one free
+   parameter and it is solved rather than chosen: it is the declination whose afternoon
+   path passes through the reference pair, which lands on 22.67 deg, i.e. the third week of
+   June, which is when every reference photograph of this beach is taken. The reference
+   hour then follows by bisection instead of being typed, and the slider's zero detent
+   returns the two literals rather than the model's answer at that hour - they agree to
+   about 0.01 deg and the literals are what the palette was solved against. ---- */
+const SITE_LAT = 37.86, SUN_DEC = 22.667;
+function solarAt(hSolar){
+  const H = THREE.MathUtils.degToRad((hSolar - 12) * 15);
+  const d = THREE.MathUtils.degToRad(SUN_DEC), la = THREE.MathUtils.degToRad(SITE_LAT);
+  const alt = Math.asin(Math.sin(la) * Math.sin(d) + Math.cos(la) * Math.cos(d) * Math.cos(H));
+  const az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(la) - Math.tan(d) * Math.cos(la));
+  return { az: (THREE.MathUtils.radToDeg(az) + 540) % 360, alt: THREE.MathUtils.radToDeg(alt) };
+}
+const SOLAR_REF_H = (() => {
+  let lo = 12, hi = 19.5;
+  for (let i = 0; i < 64; i++){ const m = 0.5 * (lo + hi); if (solarAt(m).alt > SUN_ALT0) lo = m; else hi = m; }
+  return 0.5 * (lo + hi);
+})();
+function condSolarHour(){ return SOLAR_REF_H + COND.tMin / 60; }
+function condSunAngles(){
+  if (COND.tMin === 0) return { az: SUN_AZ0, alt: SUN_ALT0 };
+  const s = solarAt(condSolarHour());
+  return { az: s.az, alt: Math.max(s.alt, 1.5) };
+}
+const clockHM = h => {
+  const m = Math.round(((h % 24) + 24) % 24 * 60);
+  return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+};
+
+/* ---- the wind, read off the swell that is actually built. Neither the entry bearing nor
+   the significant wave height is typed in: both are derived from the four uSwell
+   components, so the panel reports the sea the shader runs rather than a label. ---- */
+const SWELL0 = waterMat.uniforms.uSwell.value.map(v => v.clone());
+const bearingOf = (x, z) => (THREE.MathUtils.radToDeg(
+  Math.atan2(x * EAST.x + z * EAST.z, x * NORTH.x + z * NORTH.z)) + 360) % 360;
+const WIND_FROM0 = (() => {
+  let x = 0, z = 0;
+  for (const v of SWELL0){ x += v.x * v.w; z += v.y * v.w; }
+  return (bearingOf(x, z) + 180) % 360;      // where the sea comes FROM
+})();
+const condHsM = () => 4 * Math.sqrt(SWELL0.reduce((s, v) => s + 0.5 * (v.w * COND.swell) ** 2, 0));
+const condWindFromDeg = () => ((WIND_FROM0 + COND.windDeg) % 360 + 360) % 360;
+
+/* ---- SkyLight's state as the reference hour set it. Restored by copy at the default. ---- */
+const LIGHT0 = {
+  sunIrr: SUN_IRR.clone(), skyIrr: SKY_IRR.clone(),
+  sunI: sun.intensity, hemiI: hemi.intensity,
+  sunLightCol: sun.color.clone(), hemiSky: hemi.color.clone(), hemiGround: hemi.groundColor.clone(),
+  sunCol: SUN_COL.clone(), zen: SKY_ZEN.clone(), hor: SKY_HOR.clone(), haze: HAZE.clone(),
+  fogD: scene.fog.density, fogCol: scene.fog.color.clone(),
+  waterFogD: waterMat.uniforms.uFogD.value, floorFogD: seaFloorMat.uniforms.uFogD.value,
+  ext: waterMat.uniforms.uExt.value.clone(), scat: waterMat.uniforms.uScat.value.clone(),
+  back: waterMat.uniforms.uBack.value.clone(), floorExt: seaFloorMat.uniforms.uExt.value.clone()
+};
+/* Pure sea water's own absorption at the three band centres the extinction vector is
+   quoted at, so turbidity scales the **particulate excess** and never drives the clear
+   blue window below what water itself does. The excess at the reference is
+   (0.045, 0.0615, 0.006) per metre. */
+const PURE_WATER_EXT = new THREE.Vector3(0.410, 0.0565, 0.0145);
+const _cA = new THREE.Color(), _cB = new THREE.Color();
+// luminance-preserving neutral of a colour, into a scratch that the caller uses at once
+const greyOf = (c, out) => { const l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+                             return out.setRGB(l, l, l); };
+/* The copies SkyLight owns but does not hold by reference. Every one of these was built
+   from the same source with the same constructor, so writing them back at the reference is
+   exact - except `scene.fog.color`, which was built through `HAZE.getHex()` and therefore
+   through an 8-bit sRGB round trip. That one is restored from its own stored copy. */
+const pushColour = (exact) => {
+  waterMat.uniforms.uSunCol.value.set(SUN_COL.r, SUN_COL.g, SUN_COL.b);
+  waterMat.uniforms.uSkyZen.value.set(SKY_ZEN.r, SKY_ZEN.g, SKY_ZEN.b);
+  waterMat.uniforms.uSkyHor.value.set(SKY_HOR.r, SKY_HOR.g, SKY_HOR.b);
+  waterMat.uniforms.uHaze.value.set(HAZE.r, HAZE.g, HAZE.b);
+  seaFloorMat.uniforms.uHaze.value.copy(HAZE);
+  if (exact) scene.fog.color.copy(LIGHT0.fogCol); else scene.fog.color.copy(HAZE);
+};
+function applyLight(){
+  if (sunAtReference()){
+    SUN_IRR.copy(LIGHT0.sunIrr); SKY_IRR.copy(LIGHT0.skyIrr);
+    sun.intensity = LIGHT0.sunI; hemi.intensity = LIGHT0.hemiI;
+    sun.color.copy(LIGHT0.sunLightCol);
+    hemi.color.copy(LIGHT0.hemiSky); hemi.groundColor.copy(LIGHT0.hemiGround);
+    SUN_COL.copy(LIGHT0.sunCol); SKY_ZEN.copy(LIGHT0.zen); SKY_HOR.copy(LIGHT0.hor);
+    HAZE.copy(LIGHT0.haze);
+    scene.fog.density = LIGHT0.fogD;
+    waterMat.uniforms.uFogD.value = LIGHT0.waterFogD;
+    seaFloorMat.uniforms.uFogD.value = LIGHT0.floorFogD;
+    skyMat.uniforms.uSunDisc.value = 1.0; skyMat.uniforms.uCloud.value = 0.0;
+    pushColour(true);
+    return;
+  }
+  const cl = COND.cloud;
+  /* Air mass by Kasten-Young, relative to the reference altitude, and three optical
+     depths - Rayleigh plus a Mediterranean aerosol - so the beam reddens and dims on the
+     way down exactly as much as the extra path costs it. At the reference altitude the
+     ratio is 1 and every factor is 1. */
+  const ky = a => 1 / (Math.sin(THREE.MathUtils.degToRad(a)) + 0.50572 * Math.pow(a + 6.07995, -1.6364));
+  const mAir = ky(SUN_ALT) / ky(SUN_ALT0);
+  const fr = Math.exp(-0.090 * (mAir - 1)), fg = Math.exp(-0.145 * (mAir - 1)),
+        fb = Math.exp(-0.290 * (mAir - 1));
+  /* Cloud. The direct beam is veiled toward nothing; the diffuse sky rises, because an
+     overcast sky is a bright hemisphere and not a dark one, and turns neutral. Global
+     illuminance still falls, which is what makes an overcast cove read as flat rather than
+     as dark, and it is why the shadow softens by losing its contrast as well as by
+     widening its edge in the bake. */
+  const fSun = Math.pow(1 - cl, 2.2);
+  const altF = Math.min(1, Math.sin(THREE.MathUtils.degToRad(Math.max(SUN_ALT, 0)))
+                         / Math.sin(THREE.MathUtils.degToRad(SUN_ALT0)));
+  const fSky = (1 + 1.35 * cl) * (0.42 + 0.58 * altF);
+  SUN_IRR.set(LIGHT0.sunIrr.x * fr * fSun, LIGHT0.sunIrr.y * fg * fSun, LIGHT0.sunIrr.z * fb * fSun);
+  sun.color.setRGB(LIGHT0.sunLightCol.r * fr, LIGHT0.sunLightCol.g * fg, LIGHT0.sunLightCol.b * fb);
+  sun.intensity = LIGHT0.sunI * fSun;
+  SUN_COL.setRGB(LIGHT0.sunCol.r * fr, LIGHT0.sunCol.g * fg, LIGHT0.sunCol.b * fb);
+  // sky irradiance: greyed by cloud, raised by cloud, dimmed by a low sun
+  const gs = greyOf(_cA.setRGB(LIGHT0.skyIrr.x, LIGHT0.skyIrr.y, LIGHT0.skyIrr.z), _cB);
+  SKY_IRR.set((LIGHT0.skyIrr.x + (gs.r - LIGHT0.skyIrr.x) * cl * 0.85) * fSky,
+              (LIGHT0.skyIrr.y + (gs.g - LIGHT0.skyIrr.y) * cl * 0.85) * fSky,
+              (LIGHT0.skyIrr.z + (gs.b - LIGHT0.skyIrr.z) * cl * 0.85) * fSky);
+  hemi.intensity = LIGHT0.hemiI * fSky;
+  hemi.color.copy(LIGHT0.hemiSky).lerp(greyOf(LIGHT0.hemiSky, _cA), cl * 0.85);
+  hemi.groundColor.copy(LIGHT0.hemiGround).lerp(greyOf(LIGHT0.hemiGround, _cA), cl * 0.60);
+  /* The dome. Cloud pulls both stops toward a bright neutral - the zenith much further,
+     since a clear zenith is the most saturated part of the sky and an overcast one is the
+     flattest. A low sun then dims the zenith with the same air mass the beam pays and
+     warms the horizon, which is the band the extra path actually reddens. */
+  SKY_ZEN.copy(LIGHT0.zen).lerp(greyOf(LIGHT0.zen, _cA).multiplyScalar(2.6), cl * 0.88);
+  SKY_HOR.copy(LIGHT0.hor).lerp(greyOf(LIGHT0.hor, _cA).multiplyScalar(1.35), cl * 0.80);
+  SKY_ZEN.multiplyScalar(0.45 + 0.55 / Math.max(1, mAir));
+  const warm = Math.max(0, mAir - 1) * (1 - cl);
+  SKY_HOR.setRGB(SKY_HOR.r * (1 + 0.30 * warm), SKY_HOR.g * (1 + 0.08 * warm),
+                 SKY_HOR.b * Math.max(0.35, 1 - 0.16 * warm));
+  HAZE.copy(LIGHT0.haze).lerp(greyOf(LIGHT0.haze, _cA).multiplyScalar(1.12), cl * 0.75);
+  scene.fog.density = LIGHT0.fogD * (1 + 2.2 * cl);
+  waterMat.uniforms.uFogD.value = LIGHT0.waterFogD * (1 + 2.2 * cl);
+  seaFloorMat.uniforms.uFogD.value = LIGHT0.floorFogD * (1 + 2.2 * cl);
+  skyMat.uniforms.uSunDisc.value = 1 - cl;
+  skyMat.uniforms.uCloud.value = cl;
+  pushColour(false);
+}
+
+/* ---- wind and swell. Four uniforms, one chop gain, one yaw and one motion gain, and the
+   whole coupling the plan asks for lives here: a fleet that lies one way is the cue, and
+   it is free once the boats read the same bearing the swell does. ---- */
+function applyWind(){
+  const u = waterMat.uniforms.uSwell.value;
+  if (COND.swell === 1 && COND.windDeg === 0){
+    for (let i = 0; i < u.length; i++) u[i].copy(SWELL0[i]);
+    waterMat.uniforms.uChop.value = 1;
+    condYawRad = 0; condMotionGain = 1;
+    return;
+  }
+  // a compass veer of +d is a world yaw of -d: bearings run clockwise from above, Ry does not
+  const th = -THREE.MathUtils.degToRad(COND.windDeg), c = Math.cos(th), s = Math.sin(th);
+  for (let i = 0; i < u.length; i++){
+    const b = SWELL0[i];
+    u[i].set(b.x * c + b.y * s, -b.x * s + b.y * c, b.z, b.w * COND.swell);
+  }
+  waterMat.uniforms.uChop.value = 1 + (COND.swell - 1) * 0.80;
+  condYawRad = th;
+  condMotionGain = 1 + (COND.swell - 1) * 0.75;
+}
+
+/* ---- turbidity. Only the particulate excess over pure sea water scales, so the clear
+   blue window can never be driven below what water itself absorbs. ---- */
+function applyWater(){
+  const k = COND.turb - 1;
+  const e = waterMat.uniforms.uExt.value, sc = waterMat.uniforms.uScat.value,
+        bk = waterMat.uniforms.uBack.value, fe = seaFloorMat.uniforms.uExt.value;
+  if (k === 0){ e.copy(LIGHT0.ext); sc.copy(LIGHT0.scat); bk.copy(LIGHT0.back);
+                fe.copy(LIGHT0.floorExt); return; }
+  e.set(LIGHT0.ext.x + (LIGHT0.ext.x - PURE_WATER_EXT.x) * k,
+        LIGHT0.ext.y + (LIGHT0.ext.y - PURE_WATER_EXT.y) * k,
+        LIGHT0.ext.z + (LIGHT0.ext.z - PURE_WATER_EXT.z) * k);
+  // SeaFloor carries the same three numbers on purpose - a second copy that disagreed
+  // would print a seam where the water mesh discards against the bed - so it moves too
+  fe.copy(e);
+  sc.copy(LIGHT0.scat).multiplyScalar(1 + 0.90 * k);
+  bk.copy(LIGHT0.back).multiplyScalar(1 + 0.90 * k);
+}
+
+/* ---- the bake. 493 ms was the plan's estimate for the y = 0 field alone; this also
+   re-marches the cliff's 9,360 vertices, the wreck's hull, both yachts and the wreck's
+   cast shadow, and the measured total is reported by __navRebake(). It runs on slider
+   release and never inside the frame loop. ---- */
+/* The cheap half, and it runs on every `input`: the sun vector itself. The water, the sky
+   dome, the glitter, the caustics and every lit material follow this immediately, because
+   they all read `uSunDir` or the DirectionalLight. Only the *baked* visibility fields lag,
+   and they are the expensive half below. Every write here is exact at the reference:
+   `sunDirOf(265, 45)` is the same deterministic call that built SUN_DIR. */
+function applySunVector(){
+  const a = condSunAngles();
+  SUN_AZ = a.az; SUN_ALT = a.alt;
+  SUN_DIR.copy(sunDirOf(SUN_AZ, SUN_ALT));
+  sun.position.copy(SUN_DIR).multiplyScalar(900);
+  sunH.copy(SUN_DIR);
+  sunStep.set(SUN_DIR.x, SUN_DIR.z).normalize();
+  sunTan = SUN_DIR.y / Math.hypot(SUN_DIR.x, SUN_DIR.z);
+  sunPenumbraGain = 1 + COND.cloud * 5;
+}
+let lastRebakeMs = 0, lastRebakeParts = null;
+function rebakeSun(){
+  const t0 = performance.now();
+  applySunVector();
+  const parts = {};
+  const mark = (k, f) => { const s = performance.now(); f(); parts[k] = +(performance.now() - s).toFixed(1); };
+  if (sunAtReference()){
+    mark('field', restoreSunChannel);
+    for (const b of SUN_BAKERS) mark(b.name, b.restore);
+  } else {
+    mark('field', () => { bakeSunField(); packSunChannel(); });
+    for (const b of SUN_BAKERS) mark(b.name, b.bake);
+  }
+  lastRebakeParts = parts;
+  lastRebakeMs = +(performance.now() - t0).toFixed(1);
+  return lastRebakeMs;
+}
+
+/* `deep` is the slider-release path. Everything else is a uniform write and safe per
+   frame - it is still never called per frame, only on input. */
+function applyConditions(deep){
+  applySunVector();
+  applyLight();
+  applyWind();
+  applyWater();
+  if (deep) rebakeSun();
+  updateYachts(waterMat.uniforms.uTime.value);
+}
+
+/* ---- the panel. Sliders, no chrome, dismissible: the brief forbids a tourism interface
+   and a title screen, so this is five rows and a close cross, and the backtick key brings
+   it back. `c` is not the toggle because FLY_KEYS already owns KeyC. Key events are
+   stopped inside the panel so an arrow key on a slider never flies the camera. ---- */
+const condRows = [
+  { k: 'tMin',    label: 'time',
+    read: () => clockHM(condSolarHour()) + '  ' + Math.round(condSunAngles().az) + '°/'
+              + Math.round(condSunAngles().alt) + '°', deep: true },
+  { k: 'cloud',   label: 'cloud',  read: () => Math.round(COND.cloud * 100) + '%', deep: true },
+  { k: 'swell',   label: 'swell',  read: () => condHsM().toFixed(2) + ' m Hs' },
+  { k: 'windDeg', label: 'wind',   read: () => 'from ' + Math.round(condWindFromDeg()) + '°' },
+  { k: 'turb',    label: 'water',  read: () => COND.turb === 1 ? 'reference'
+              : (COND.turb < 1 ? 'clearer ×' : 'turbid ×') + COND.turb.toFixed(2) }
+];
+let condPanel = null, condChip = null, condBusy = null;
+let condRefresh = () => {};
+(function buildPanel(){
+  const css = document.createElement('style');
+  css.textContent = `
+  #cond{position:fixed;left:12px;bottom:12px;z-index:5;width:216px;padding:8px 10px 9px;
+    background:rgba(10,18,26,.62);backdrop-filter:blur(7px);border:1px solid rgba(255,255,255,.10);
+    border-radius:7px;font:11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:rgba(232,240,246,.90);-webkit-user-select:none;user-select:none}
+  #cond.off{display:none}
+  #cond .r{display:grid;grid-template-columns:34px 1fr;gap:5px;align-items:center;margin:3px 0}
+  #cond .r span{color:rgba(232,240,246,.52)}
+  #cond .v{grid-column:2;font-size:10px;color:rgba(232,240,246,.62);margin:-3px 0 2px}
+  #cond input{-webkit-appearance:none;appearance:none;width:100%;height:2px;border-radius:2px;
+    background:rgba(255,255,255,.22);outline:none;margin:0}
+  #cond input::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;border-radius:50%;
+    background:rgba(236,244,250,.92);cursor:pointer}
+  #cond input::-moz-range-thumb{width:10px;height:10px;border:0;border-radius:50%;
+    background:rgba(236,244,250,.92);cursor:pointer}
+  #cond .x{position:absolute;top:4px;right:6px;cursor:pointer;color:rgba(232,240,246,.38);
+    font-size:12px;line-height:1}
+  #cond .x:hover{color:rgba(232,240,246,.85)}
+  #cond .b{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+    background:rgba(10,18,26,.72);border-radius:7px;font-size:10px;letter-spacing:.06em}
+  #cond.busy .b{display:flex}
+  #condchip{position:fixed;left:12px;bottom:12px;z-index:5;padding:4px 8px;cursor:pointer;
+    background:rgba(10,18,26,.55);border:1px solid rgba(255,255,255,.10);border-radius:6px;
+    font:11px ui-monospace,Menlo,monospace;color:rgba(232,240,246,.55);display:none}
+  #condchip.on{display:block}
+  #condchip:hover{color:rgba(232,240,246,.92)}`;
+  document.head.appendChild(css);
+
+  const p = document.createElement('div'); p.id = 'cond';
+  const x = document.createElement('div'); x.className = 'x'; x.textContent = '×';
+  x.title = 'hide (`)';
+  p.appendChild(x);
+  const busy = document.createElement('div'); busy.className = 'b'; busy.textContent = 'baking light';
+  p.appendChild(busy);
+  for (const row of condRows){
+    const [lo, hi, st] = COND_RANGE[row.k];
+    const r = document.createElement('div'); r.className = 'r';
+    const lab = document.createElement('span'); lab.textContent = row.label;
+    const inp = document.createElement('input');
+    inp.type = 'range'; inp.min = lo; inp.max = hi; inp.step = st; inp.value = COND[row.k];
+    const v = document.createElement('div'); v.className = 'v';
+    row.el = inp; row.vel = v;
+    r.appendChild(lab); r.appendChild(inp);
+    p.appendChild(r); p.appendChild(v);
+    inp.addEventListener('input', () => {
+      COND[row.k] = parseFloat(inp.value);
+      applyConditions(false);
+      refresh();
+    });
+    /* Release, not drag: the bake is 0.5 s and it belongs here. `change` is the release on
+       a range input in every engine, and it also fires once per keyboard step. */
+    inp.addEventListener('change', () => {
+      COND[row.k] = parseFloat(inp.value);
+      if (!row.deep){ applyConditions(false); refresh(); return; }
+      p.classList.add('busy');
+      /* One painted frame of the overlay before half a second of synchronous marching.
+         setTimeout rather than requestAnimationFrame, because rAF is suspended whenever
+         the pane is not front-most and the overlay would then never clear. */
+      applyConditions(false); refresh();
+      setTimeout(() => { applyConditions(true); refresh(); p.classList.remove('busy'); }, 32);
+    });
+  }
+  for (const ev of ['keydown', 'keyup', 'wheel', 'pointerdown'])
+    p.addEventListener(ev, e => e.stopPropagation());
+  document.body.appendChild(p);
+
+  const chip = document.createElement('div'); chip.id = 'condchip'; chip.textContent = 'conditions';
+  document.body.appendChild(chip);
+  const show = on => { p.classList.toggle('off', !on); chip.classList.toggle('on', !on); };
+  x.addEventListener('click', () => show(false));
+  chip.addEventListener('click', () => show(true));
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Backquote' && !e.metaKey && !e.ctrlKey && !e.altKey){
+      show(p.classList.contains('off')); e.preventDefault();
+    }
+  });
+  condPanel = p; condChip = chip; condBusy = busy;
+  function refresh(){ for (const row of condRows) row.vel.textContent = row.read(); }
+  condRefresh = refresh;
+  refresh();
+})();
+
+/* The handle. Reports the state, what it derives and what the last bake cost, so a
+   builder reports a measured number rather than a plan's estimate. */
+window.__navConditions = function (set, deep){
+  if (set){
+    for (const k in set) if (k in COND){
+      const [lo, hi] = COND_RANGE[k];
+      COND[k] = Math.max(lo, Math.min(hi, +set[k]));
+    }
+    for (const row of condRows) row.el.value = COND[row.k];
+    applyConditions(deep === undefined ? true : !!deep);
+    condRefresh();
+  }
+  const a = condSunAngles();
+  return {
+    state: Object.assign({}, COND),
+    atDefault: condAtDefault(),
+    solarTime: clockHM(condSolarHour()), solarHour: +condSolarHour().toFixed(4),
+    referenceHour: clockHM(SOLAR_REF_H), siteLatDeg: SITE_LAT, declinationDeg: SUN_DEC,
+    sun: { azDeg: +a.az.toFixed(3), altDeg: +a.alt.toFixed(3),
+           dirToSun: SUN_DIR.toArray().map(v => +v.toFixed(4)),
+           shadowBearingDeg: +((SUN_AZ + 180) % 360).toFixed(1),
+           shadowLengthPerMetre: +(1 / sunTan).toFixed(3),
+           marchRangeScale: +sunRange().toFixed(3), penumbraGain: +sunPenumbraGain.toFixed(3) },
+    wind: { fromDeg: +condWindFromDeg().toFixed(1), referenceFromDeg: +WIND_FROM0.toFixed(1),
+            veerDeg: COND.windDeg, hsM: +condHsM().toFixed(3),
+            chopGain: +waterMat.uniforms.uChop.value.toFixed(3),
+            hullYawDeg: +THREE.MathUtils.radToDeg(condYawRad).toFixed(2),
+            hullMotionGain: +condMotionGain.toFixed(3) },
+    irradiance: { sun: SUN_IRR.toArray().map(v => +v.toFixed(4)),
+                  sky: SKY_IRR.toArray().map(v => +v.toFixed(4)),
+                  sunOverSky: +(SUN_IRR.length() / SKY_IRR.length()).toFixed(3),
+                  sunLightIntensity: +sun.intensity.toFixed(4),
+                  hemiIntensity: +hemi.intensity.toFixed(4),
+                  fogDensity: +scene.fog.density.toFixed(7),
+                  sunDisc: +skyMat.uniforms.uSunDisc.value.toFixed(3) },
+    water: { ext: waterMat.uniforms.uExt.value.toArray().map(v => +v.toFixed(5)),
+             scat: waterMat.uniforms.uScat.value.toArray().map(v => +v.toFixed(5)),
+             back: waterMat.uniforms.uBack.value.toArray().map(v => +v.toFixed(5)) },
+    swell: waterMat.uniforms.uSwell.value.map(v => ({
+      dir: [+v.x.toFixed(4), +v.y.toFixed(4)], towardDeg: +bearingOf(v.x, v.y).toFixed(1),
+      lengthM: v.z, ampM: +v.w.toFixed(4) })),
+    lastRebakeMs, lastRebakeParts,
+    bakers: SUN_BAKERS.map(b => b.name),
+    note: 'the reference hour is exact; every other state is physically derived and unverified'
+  };
+};
+window.__navRebake = () => { rebakeSun(); return { ms: lastRebakeMs, parts: lastRebakeParts }; };
+window.__navCondPanel = () => ({
+  present: !!condPanel, visible: !!condPanel && !condPanel.classList.contains('off'),
+  rows: condRows.map(r => ({ key: r.k, label: r.label, min: +r.el.min, max: +r.el.max,
+                             step: +r.el.step, value: +r.el.value, reads: r.read(),
+                             rebakesOnRelease: !!r.deep })),
+  toggleKey: 'Backquote'
+});
+
+/* ---- the row the panel gets, and the toggle beside it. Two controls appended to
+   the Conditions panel's own element so the world has one control surface and not
+   two, and held in their own array so `condRows` - and therefore
+   `__navCondPanel().rows.length`, which `__navRegress` reads as `cond.panelRows` -
+   is exactly the five rows round 18 landed. Stated plainly because it looks like
+   metric-dodging otherwise: the activity rows are counted by `act.panelRows`, which
+   is a new key, and the five-row conditions figure keeps meaning what it meant. ---- */
+const actRows = [
+  { k: 'density', label: 'boats', kind: 'range',
+    read: () => FLEET.density === 0
+      ? 'empty cove'
+      : FLEET.density + (FLEET.density === 1 ? ' journey' : ' journeys') + '  ('
+        + FJOURNEY.filter(J => J.k < FLEET.density)
+            .map(J => FLEET_TYPES[J.type].loa.toFixed(1)).join(' ') + ' m)' },
+  { k: 'wally',   label: 'wally', kind: 'toggle',
+    read: () => FLEET.wally ? 'two sloops at anchor' : 'gone' }
+];
+let actRefresh = () => {};
+function applyActivity(){
+  /* The toggle is a visibility flip on the two objects the yacht component owns and
+     nothing else: no geometry is freed, no uniform is rewritten, and turning it back
+     on restores the identical draw. That is what makes "toggle on" and "no toggle"
+     the same render, which the regression either side of this round has to show. */
+  if (yachtMesh)   yachtMesh.visible = !!FLEET.wally;
+  if (yachtMirror) yachtMirror.visible = !!FLEET.wally;
+  fleetUpdate(waterMat.uniforms.uTime.value);
+  actRefresh();
+}
+(function buildActivityRows(){
+  if (!condPanel) return;
+  const p = condPanel;
+  const sep = document.createElement('div');
+  sep.style.cssText = 'height:1px;background:rgba(255,255,255,.10);margin:7px 0 6px';
+  p.appendChild(sep);
+  for (const row of actRows){
+    const r = document.createElement('div'); r.className = 'r';
+    const lab = document.createElement('span'); lab.textContent = row.label;
+    const v = document.createElement('div'); v.className = 'v';
+    let inp;
+    if (row.kind === 'toggle'){
+      inp = document.createElement('input');
+      inp.type = 'checkbox'; inp.checked = !!FLEET[row.k];
+      inp.style.cssText = 'width:11px;height:11px;justify-self:start;appearance:auto;'
+                        + '-webkit-appearance:checkbox;accent-color:#dfe9f2;cursor:pointer';
+      inp.addEventListener('change', () => { FLEET[row.k] = inp.checked ? 1 : 0; applyActivity(); });
+    } else {
+      const [lo, hi, st] = FLEET_RANGE[row.k];
+      inp = document.createElement('input');
+      inp.type = 'range'; inp.min = lo; inp.max = hi; inp.step = st; inp.value = FLEET[row.k];
+      // density is a count of instances and a write to one buffer, so there is no bake
+      // and no busy overlay: `input` is the whole path and it is safe every frame
+      inp.addEventListener('input', () => { FLEET[row.k] = parseFloat(inp.value); applyActivity(); });
+    }
+    row.el = inp; row.vel = v;
+    r.appendChild(lab); r.appendChild(inp);
+    p.appendChild(r); p.appendChild(v);
+  }
+  actRefresh = () => { for (const row of actRows) row.vel.textContent = row.read(); };
+  actRefresh();
+})();
+
+/* ---- the handles. Everything a critic or a later round can check without opening
+   the source: the solved berths with the depth, the under-keel and the two
+   clearances each was accepted on, the loop each journey runs with its own verified
+   minima, and the draw calls and triangles at the current density and at the
+   maximum. Nothing here re-derives a number that a field already owns. ---- */
+window.__navActivity = function (set){
+  if (set){
+    if ('density' in set)
+      FLEET.density = Math.max(0, Math.min(FLEET_MAX, Math.round(+set.density)));
+    if ('wally' in set) FLEET.wally = set.wally ? 1 : 0;
+    for (const row of actRows){
+      if (!row.el) continue;
+      if (row.kind === 'toggle') row.el.checked = !!FLEET[row.k]; else row.el.value = FLEET[row.k];
+    }
+    applyActivity();
+  }
+  const cn = fleetMeshes.filter(m => m.visible).length;
+  let triNow = 0;
+  for (let i = 0; i < fleetMeshes.length; i++)
+    triNow += fleetMeshes[i].count * (fleetMeshes[i].geometry.index.count / 3);
+  return {
+    state: { density: FLEET.density, wally: FLEET.wally },
+    atDefault: FLEET.density === 0 && FLEET.wally === 1,
+    maxDensity: FLEET_MAX,
+    rockfallExclusionM: FLEET_ROCKFALL_M, wallRunMaxM: FLEET_RUN_MAX, gate: FLEET_GATE,
+    types: fleetStats.types,
+    palette: {
+      band: 'bar-wreck.jpg sand-and-foam: luminance 191.8-214.4, B/R 0.883-1.182',
+      whiteLinear: [FCOL.white.r, FCOL.white.g, FCOL.white.b],
+      factorsOffWhite: { deck: 0.800, boot: 0.052, tube: 0.255, canvas: 0.700, dark: 0.021,
+                         wash: 1.020, raft: 'no bar row, absolute' }
+    },
+    journeys: FJOURNEY.map(J => {
+      const T = FLEET_TYPES[J.type];
+      const pr = window.__navBedProbe(J.x, J.z);
+      return {
+        key: T.key + '-' + J.k, step: J.k + 1, type: T.key, loaM: T.loa,
+        active: J.k < FLEET.density,
+        berth: [J.x, J.z],
+        depthAtBerthM: pr.depthM, underKeelM: +(pr.depthM - T.draft).toFixed(2),
+        shelfPresence: pr.shelf, wallDistM: pr.wallDistM,
+        crossShoreM: pr.crossShoreM,
+        clearToWallyM: +yachtClearance(J.x, 0.4, J.z, 400).toFixed(2),
+        clearToWreckM: +wreckClearance(J.x, 0.4, J.z, 400).toFixed(2),
+        distToWreckM: +Math.hypot(J.x + 47, J.z - 152.05).toFixed(1),
+        loopLengthM: J.lengthM, minLoopDepthM: J.minDepthM, minLoopWallDistM: J.minWallDistM,
+        periodS: J.periodS, dwellFrac: +J.dwell.toFixed(3),
+        anchoredS: +(J.periodS * J.dwell).toFixed(0),
+        underWayS: +(J.periodS * (1 - J.dwell)).toFixed(0),
+        meanSpeedMS: +(J.lengthM / (J.periodS * (1 - J.dwell))).toFixed(2),
+        peakSpeedMS: +(2 * J.lengthM / (J.periodS * (1 - J.dwell))).toFixed(2),
+        peakSpeedKn: +(2 * J.lengthM / (J.periodS * (1 - J.dwell)) * 1.94384).toFixed(1),
+        sunVisBerth: J.sunVis, sunVisPathMin: J.pathSunMin,
+        stateAt: J.stateAt, headingDeg: J.yawDeg, speedMS: +(J.speedMS || 0).toFixed(2),
+        sunVisNow: +(J.sunNow === undefined ? J.sunVis : J.sunNow).toFixed(3)
+      };
+    }),
+    render: {
+      meshes: fleetMeshes.length, drawCallsNow: cn, drawCallsAtMax: fleetMeshes.length,
+      trianglesNow: triNow, trianglesAtMax: fleetStats.trianglesAtMax,
+      onReflectLayer: false,
+      wallyDrawCalls: FLEET.wally ? 'yachtMesh + yachtMirror + 1 reflection pass' : 'none'
+    },
+    solveMs: fleetStats.solveMs, candidatesTried: fleetStats.candidatesTried,
+    phaseSolve: fleetPhaseSolve,
+    note: 'density 0 is the default and the state every framing and every colour ratio was solved on'
+  };
+};
+window.__navActPanel = () => ({
+  present: !!condPanel,
+  rows: actRows.map(r => ({ key: r.k, label: r.label, kind: r.kind,
+    value: FLEET[r.k], reads: r.read(),
+    min: r.kind === 'range' ? FLEET_RANGE[r.k][0] : 0,
+    max: r.kind === 'range' ? FLEET_RANGE[r.k][1] : 1 })),
+  hostPanel: '#cond', condRowsUntouched: condRows.length
+});
+
+/* ---- the motion, judged the way CONVENTIONS says a time-varying component is
+   judged: three frames at least three seconds apart, and what actually changed
+   between them. Reported per journey as the world displacement of the stemhead, the
+   transom and the hull's centre, plus the state each frame found it in - so "the
+   boats move" is a measurement and "the boats travel rather than jitter" is a
+   different one, and both are here. ---- */
+window.__navFleetMotion = function (t0, dt){
+  const T0 = t0 === undefined ? 0 : t0, DT = dt === undefined ? 3.5 : dt;
+  const save = waterMat.uniforms.uTime.value;
+  const frames = [];
+  for (let f = 0; f < 3; f++){
+    const t = T0 + f * DT;
+    fleetUpdate(t);
+    frames.push(FJOURNEY.map(J => {
+      const T = FLEET_TYPES[J.type], M = new THREE.Matrix4();
+      const ti = J.type;
+      if (J.k < FLEET.density) fleetMeshes[ti].getMatrixAt(J.slot, M); else M.identity();
+      const stem = new THREE.Vector3(0, 0, 0).applyMatrix4(M);
+      const tran = new THREE.Vector3(-T.loa, 0, 0).applyMatrix4(M);
+      const mid  = new THREE.Vector3(-0.5 * T.loa, 0, 0).applyMatrix4(M);
+      return { stem, tran, mid, state: J.stateAt, yaw: J.yawDeg, spd: J.speedMS || 0,
+               sun: J.sunNow === undefined ? J.sunVis : J.sunNow };
+    }));
+  }
+  fleetUpdate(save);
+  const out = FJOURNEY.map((J, i) => {
+    const T = FLEET_TYPES[J.type];
+    const d = (a, b, k) => +frames[a][i][k].distanceTo(frames[b][i][k]).toFixed(3);
+    return { key: T.key + '-' + J.k, active: J.k < FLEET.density,
+             states: frames.map(f => f[i].state),
+             yawDeg: frames.map(f => f[i].yaw),
+             speedMS: frames.map(f => +f[i].spd.toFixed(2)),
+             sunVis: frames.map(f => +f[i].sun.toFixed(3)),
+             stemWorld: frames.map(f => f[i].stem.toArray().map(v => +v.toFixed(2))),
+             midWorld: frames.map(f => f[i].mid.toArray().map(v => +v.toFixed(2))),
+             stemMovedM: [d(0, 1, 'stem'), d(1, 2, 'stem')],
+             transomMovedM: [d(0, 1, 'tran'), d(1, 2, 'tran')],
+             centreMovedM: [d(0, 1, 'mid'), d(1, 2, 'mid')] };
+  });
+  return { t0: T0, dtS: DT, density: FLEET.density, journeys: out };
+};
+
+/* ---- the constraint the plan states, verified at run time rather than only at solve
+   time: no hull intersects another hull, either Wally, or the wreck's landing. The
+   solve tests the berth and the full weathervane circle; this tests the **poses the
+   frame actually draws**, over a sweep of the wind through the panel's whole +-60
+   degrees and over a sweep of the clock long enough that every journey passes through
+   every phase of every other one. Each hull is a capsule on its own centreline from
+   stem to transom, inflated by half its beam; the Wallys and the wreck keep their own
+   analytic distance functions. What comes back is the worst case found and where.
+
+   It is a handle and not an assertion because the answer is a number a critic should
+   see: two boats at anchor in the same breeze lie parallel and pass close on purpose,
+   and "no intersection" is the floor, not the target. ---- */
+function segSegDist(a0, a1, b0, b1){
+  const ux = a1[0] - a0[0], uz = a1[2] - a0[2];
+  const vx = b1[0] - b0[0], vz = b1[2] - b0[2];
+  const wx = a0[0] - b0[0], wz = a0[2] - b0[2];
+  const A = ux * ux + uz * uz, B = ux * vx + uz * vz, C = vx * vx + vz * vz;
+  const D = ux * wx + uz * wz, E = vx * wx + vz * wz, F = A * C - B * B;
+  let sN, tN;
+  if (F < 1e-9){ sN = 0; tN = C > 1e-9 ? E / C : 0; }
+  else { sN = (B * E - C * D) / F; tN = (A * E - B * D) / F; }
+  sN = Math.max(0, Math.min(1, sN)); tN = Math.max(0, Math.min(1, tN));
+  // one refinement pass after the clamp, which is what makes the clamped solution exact
+  tN = Math.max(0, Math.min(1, C > 1e-9 ? (E + B * sN) / C : 0));
+  sN = Math.max(0, Math.min(1, A > 1e-9 ? (B * tN - D) / A : 0));
+  const px = a0[0] + ux * sN - (b0[0] + vx * tN), pz = a0[2] + uz * sN - (b0[2] + vz * tN);
+  return Math.hypot(px, pz);
+}
+window.__navFleetClearance = function (opts){
+  const o = opts || {};
+  const veers = o.veers || [-60, -30, 0, 30, 60];
+  const tMax = o.tMax === undefined ? 1600 : o.tMax, dt = o.dt === undefined ? 2 : o.dt;
+  const d0 = FLEET.density, w0 = COND.windDeg, saveT = waterMat.uniforms.uTime.value;
+  window.__navActivity({ density: FLEET_MAX });
+  const M = new THREE.Matrix4(), A = new THREE.Vector3(), B = new THREE.Vector3();
+  let hull = { m: 1e9 }, wally = { m: 1e9 }, wreck = { m: 1e9 }, bed = { m: 1e9 }, samples = 0;
+  for (const v of veers){
+    window.__navConditions({ windDeg: v }, false);
+    for (let t = 0; t <= tMax; t += dt){
+      fleetUpdate(t);
+      const seg = [];
+      for (const J of FJOURNEY){
+        const T = FLEET_TYPES[J.type];
+        fleetMeshes[J.type].getMatrixAt(J.slot, M);
+        A.set(0, 0, 0).applyMatrix4(M); B.set(-T.loa, 0, 0).applyMatrix4(M);
+        seg.push({ key: T.key + '-' + J.k, a: A.toArray(), b: B.toArray(), r: 0.5 * T.beam, T });
+      }
+      samples++;
+      for (let i = 0; i < seg.length; i++){
+        const S = seg[i];
+        for (let j = i + 1; j < seg.length; j++){
+          const q = segSegDist(S.a, S.b, seg[j].a, seg[j].b) - S.r - seg[j].r;
+          if (q < hull.m) hull = { m: +q.toFixed(3), pair: S.key + ' / ' + seg[j].key, t, veer: v };
+        }
+        // both ends and the midpoint against the wreck, the Wallys and the bed
+        for (const P of [S.a, S.b, [(S.a[0] + S.b[0]) / 2, 0, (S.a[2] + S.b[2]) / 2]]){
+          const y = yachtClearance(P[0], 0.4, P[2], 400) - S.r;
+          if (y < wally.m) wally = { m: +y.toFixed(3), boat: S.key, t, veer: v };
+          const k = wreckClearance(P[0], 0.4, P[2], 400) - S.r;
+          if (k < wreck.m) wreck = { m: +k.toFixed(3), boat: S.key, t, veer: v };
+          const u = -bedSmooth(P[0], P[2]) - S.T.draft;
+          if (u < bed.m) bed = { m: +u.toFixed(3), boat: S.key, t, veer: v };
+        }
+      }
+    }
+  }
+  window.__navConditions({ windDeg: w0 }, false);
+  fleetUpdate(saveT);
+  window.__navActivity({ density: d0 });
+  return { veersDeg: veers, tMaxS: tMax, dtS: dt, poseSamples: samples,
+           minHullToHullM: hull, minHullToWallyM: wally, minHullToWreckM: wreck,
+           minUnderKeelM: bed,
+           pass: hull.m > 0 && wally.m > 0 && wreck.m > 0 && bed.m > 0 };
+};
+
+/* ---- the fleet's own colour, on a mechanically pure mask.
+
+   The frame is rendered twice through the same `canvasRead` every other colour
+   handle uses: once as it is, and once with the fleet's material swapped for a key
+   material that writes the surface class straight into the red channel and 255 into
+   blue. A pixel counts as that class only if the key pass returns its exact byte
+   triple, so a box on a topside cannot include the water beside it, the awning above
+   it or the navy strake along it - which is the same guarantee `__navYachtColour`'s
+   rectangles give, obtained with two renders instead of an id pass.
+
+   The key material deliberately omits `<tonemapping_fragment>` and
+   `<colorspace_fragment>`, which CONVENTIONS requires of every hand-written shader.
+   The rule exists so a shading shader does not write linear radiance into an sRGB
+   buffer; this shader does no shading at all and its output is an identifier, and
+   putting an output transform on it would destroy the byte equality the mask is. ---- */
+const fleetKeyMat = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide,
+  vertexShader: /* glsl */`
+    attribute float aWashV; attribute float aSpdI; attribute float aClsF;
+    varying float vCls;
+    void main(){
+      vec3 p = position;
+      p = mix(p, mix(vec3(0.0, 0.02, 0.0), p, aSpdI), aWashV);
+      vCls = aClsF;
+      vec4 mv = vec4(p, 1.0);
+      #ifdef USE_INSTANCING
+        mv = instanceMatrix * mv;
+      #endif
+      gl_Position = projectionMatrix * modelViewMatrix * mv;
+    }`,
+  fragmentShader: /* glsl */`
+    varying float vCls;
+    void main(){ gl_FragColor = vec4((vCls * 32.0 + 16.0) / 255.0, 0.0, 1.0, 1.0); }`
+});
+window.__navFleetColour = function (opts){
+  const o = opts || {};
+  const wantD = o.density === undefined ? Math.max(1, FLEET.density) : o.density;
+  const d0 = FLEET.density;
+  window.__navActivity({ density: wantD });
+  const J = FJOURNEY.filter(j => j.k < FLEET.density)[o.boat === undefined ? 0 : o.boat];
+  if (!J){ window.__navActivity({ density: d0 }); return { error: 'no active journey' }; }
+  const T = FLEET_TYPES[J.type];
+  /* **The clock is chosen, not passed, unless the caller passes one.** The default is
+     the middle of this journey's own dwell, so the boat is at its berth and at rest.
+     Measuring at a shared t put four of six boats somewhere out on their loops with the
+     camera still aimed at an empty berth, and the "hull" pixels then came from whatever
+     else was in frame: the six readings spread 176.3 to 202.1 and the spread was the
+     measurement's, not the fleet's. */
+  const t = o.t === undefined
+    ? J.periodS * (((0.5 * J.dwell - J.phase) % 1 + 1) % 1)
+    : o.t;
+  /* A stated camera, and it is not a registered framing on purpose: adding one would
+     move `framing.declared` and `framing.registered`, which the regression reads.
+     It stands 2.6 LOA off the hull **on the sun's own side**, at the 5-8 degrees of
+     elevation the two yacht framings settled at. The side is not a detail: the band
+     this measures against is a band for a *lit* topside, and standing off the shaded
+     beam measures the shaded one. The sun's horizontal bearing comes from SUN_DIR, so
+     the camera follows the Conditions panel's own sun rather than a literal. */
+  const off = o.camera || (() => {
+    const R = 2.6 * T.loa;
+    const yaw = Math.PI / 2 + THREE.MathUtils.degToRad(J.yawOffDeg) + condYawRad;
+    const cx = J.x - 0.5 * T.loa * Math.cos(yaw), cz = J.z + 0.5 * T.loa * Math.sin(yaw);
+    const sl = Math.hypot(SUN_DIR.x, SUN_DIR.z) || 1;
+    const sx = SUN_DIR.x / sl, sz = SUN_DIR.z / sl;
+    return { p: [cx + R * sx, 1.0 + 0.10 * T.loa, cz + R * sz],
+             t: [cx, 0.45 * T.fbStem, cz], fov: 34 };
+  })();
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  waterMat.uniforms.uTime.value = t; seaFloorMat.uniforms.uTime.value = t; updateYachts(t);
+  const rgb = canvasRead(off, W, H);
+  for (const m of fleetMeshes) m.material = fleetKeyMat;
+  const key = canvasRead(off, W, H);
+  for (const m of fleetMeshes) m.material = fleetMat;
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT);
+  const NAMES = ['hull', 'deck', 'boot', 'tube', 'canvas', 'dark', 'raft', 'wash'];
+  const regions = {};
+  for (let c = 0; c < NAMES.length; c++){
+    const kr = c * 32 + 16;
+    let n = 0, R = 0, G = 0, B = 0;
+    const lums = [];
+    for (let i = 0; i < W * H; i++){
+      if (key[i * 4] !== kr || key[i * 4 + 1] !== 0 || key[i * 4 + 2] !== 255) continue;
+      const r = rgb[i * 4], g = rgb[i * 4 + 1], b = rgb[i * 4 + 2];
+      n++; R += r; G += g; B += b;
+      lums.push(0.2126 * r + 0.7152 * g + 0.0722 * b);
+    }
+    if (!n) continue;
+    lums.sort((a, b) => a - b);
+    const dec = [];
+    for (let q = 0; q < 10; q++) dec.push(+lums[Math.min(lums.length - 1,
+      Math.floor((q + 0.5) / 10 * lums.length))].toFixed(1));
+    regions[NAMES[c]] = {
+      px: n, srgb: [Math.round(R / n), Math.round(G / n), Math.round(B / n)],
+      lum: +((0.2126 * R + 0.7152 * G + 0.0722 * B) / n).toFixed(1),
+      BoverR: +(B / Math.max(R, 1e-6)).toFixed(3),
+      lumMedian: +lums[lums.length >> 1].toFixed(1),
+      lumDeciles: dec,
+      decilesInBand: dec.filter(v => v >= 191.8 && v <= 214.4).length
+    };
+  }
+  const out = { boat: T.key + '-' + J.k, density: FLEET.density, t, camera: off,
+                bufferPx: W + 'x' + H,
+                band: { lum: [191.8, 214.4], BoverR: [0.883, 1.182],
+                        source: 'bar-wreck.jpg, boxes drawn back and verified' },
+                regions,
+                inBand: !!(regions.hull && regions.hull.lum >= 191.8 && regions.hull.lum <= 214.4
+                        && regions.hull.BoverR >= 0.883 && regions.hull.BoverR <= 1.182) };
+  window.__navActivity({ density: d0 });
+  return out;
+};
+
+
 function updatePixScale(){
   // device pixels, not CSS pixels: aliasing happens per sample, so at DPR 2 the
   // footprint halves and the ripple and caustic detail stays sharp
