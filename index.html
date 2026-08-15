@@ -5324,22 +5324,61 @@ function wreckClearance(x, y, z, cap){
    the darkest object in the cove, unlit, in front of a wall that is also unlit, which is
    the exact failure round 9 was called to repair on the wreck. Both boats moved north
    into the lit water and the depths were re-probed there. */
+/* Round 17 pays out chain: both boats move **15 m further out along their own bow
+   bearing**, which is how a hull moves on its ground tackle, and not 15 m along a world
+   axis. The bearing is each boat's rest heading, `pi/2 + yawOffDeg`, so local +x in world
+   is `(cos h, 0, -sin h)`: at h = 85 deg that is (+0.0872, 0, -0.9962) and the small boat
+   goes from (-24.0, 84.0) to (-22.69, 69.06); at h = 96 deg it is (-0.1045, 0, -0.9945)
+   and the large boat goes from (6.0, 40.0) to (4.43, 25.08). Cross-shore distance off the
+   waterline runs 35.05 -> 49.94 m and 78.63 -> 93.53 m, measured on the same bathymetry
+   the bed is baked from.
+
+   Four measurements the move forces, all re-probed rather than carried over:
+
+   - **Light.** Sun visibility marched per vertex at the new berths is **1.000 on every one
+     of the built vertices above water**, min 0.100 only on the deliberately-darkened
+     underwater band. The move is seaward and the southern wall's shadow lies inland of
+     bearing 85 deg, so paying out chain takes both boats *away* from the shade that voided
+     round 11's first pair of berths at x = -86 and -95.
+   - **Depth under the keel.** Small: 4.61 / 4.66 / 4.47 m at bow / midships / stern, so
+     **2.17 m under a 2.30 m draft**. Large: **11.34 m under the stemhead**, 5.72 amidships
+     and 5.44 aft, so **2.14 m under a 3.30 m draft**.
+   - **The drop-off, and it is now under the large boat's bow.** At (4.43, 25.08) the shelf
+     edge crosses the hull between the stem and amidships: the bed falls 5.72 -> 11.34 m
+     over the forward 9 m of her waterline, 5.95 m eight metres to port and 15.95 m eight
+     to starboard, and 25 m ahead of the stemhead it is 22.89 m. She floats with 2.14 m
+     under the keel and she is no longer "on the outer shelf near the drop-off" - she is
+     over its face. That is a consequence of the commanded berth and it is reported, not
+     silently corrected.
+   - **The rode.** Scope 4:1 on the sounder depth at the stemhead gives 18.66 m of chain
+     for the small boat and **45.34 m** for the large one, and the anchor is landed on the
+     bed it actually reaches rather than at a flat-bed run. Achieved scope over the
+     anchor's own depth is 3.74:1 inshore and **1.94:1** off the drop-off. See the rode
+     block below. */
 const YACHTS = [
   { key: 'small', loa: 12.20, beam: 3.60, draft: 2.30, mastAboveDeck: 17.50,
     fbAft: 0.90, fbStem: 1.30, spreaders: 3, wheels: 1, bimini: false,
-    x: -24.0, z: 84.0, yawOffDeg: -5.0,
+    x: -22.69, z: 69.06, yawOffDeg: -5.0,
     yawAmpDeg: 9.0, yawPerS: 19.0, yawPh: 1.7,
     rollAmpDeg: 2.8, rollPerS: 3.4, rollPh: 0.4,
     rodeSideDeg: -9.0 },
   { key: 'large', loa: 18.30, beam: 4.90, draft: 3.30, mastAboveDeck: 25.50,
     fbAft: 1.10, fbStem: 1.62, spreaders: 4, wheels: 2, bimini: true,
-    x: 6.0, z: 40.0, yawOffDeg: 6.0,
+    x: 4.43, z: 25.08, yawOffDeg: 6.0,
     yawAmpDeg: 7.0, yawPerS: 26.0, yawPh: 0.0,
     rollAmpDeg: 2.2, rollPerS: 4.6, rollPh: 2.1,
     rodeSideDeg: 7.0 }
 ];
-// surface classes, so a colour measurement can bin the glossy topside apart from
-// the teak, the rig and the underwater body instead of averaging them
+/* Surface classes, so a colour measurement can bin the glossy topside apart from the
+   teak, the spars and the underwater body instead of averaging them. Re-binned in round
+   17 on a measurement: `rig.large` came back at luminance 98.1 on `yacht-large` and the
+   class was carrying the mast, the spreaders, the rod rigging, both wheels, the vang, the
+   windlass and the table pedestal at once, so "the mast is anodised grey" could not be
+   tested from it. RIG is now **the spars and nothing else** - mast and spreaders - and
+   every piece of thin bright metal and every deck fitting is TRIM, which is what the
+   stanchions and their wires already were. Eight classes is the ceiling and not a choice:
+   the id pass packs `(class * 2 + boat) / 16` into one byte, so a ninth class would need
+   the packing rewritten and every clause re-registered. */
 const YK = { HULL: 0, DECK: 1, RIG: 2, TRIM: 3, UNDER: 4, GLASS: 5, RODE: 6, BOOM: 7 };
 /* Linear albedos, **solved rather than chosen**. Each of the bar's three verified rows
    was landed by a per-channel proportional solve on mechanically pure rectangles -
@@ -5373,14 +5412,42 @@ const YK = { HULL: 0, DECK: 1, RIG: 2, TRIM: 3, UNDER: 4, GLASS: 5, RODE: 6, BOO
    light line against a dark topside; the glass x1.50; the chain x1.70. The white cushions
    and the bimini canvas are untouched. */
 const YCOL = {
-  hull:     new THREE.Color(0.048838, 0.053145, 0.058409),
-  hullDk:   new THREE.Color(0.038592, 0.042574, 0.047657),
-  boot:     new THREE.Color(0.025955, 0.026426, 0.028768),
+  hull:     new THREE.Color(0.060873, 0.071395, 0.064158),
+  /* The dark end of the topside's gradient and the boot band, both taken much further down
+     in round 17: `hullDk` was 0.79 of `hull` and `boot` 0.53, so the whole substrate lived
+     inside a 47-level band and no gradient written across it could reach the bar's spread.
+     0.40 and 0.22 of the hull's own level, with the levels re-solved together against the
+     bar's row afterwards, so the mean is where it was and the range is not. */
+  hullDk:   new THREE.Color(0.024349, 0.028568, 0.025664),
+  boot:     new THREE.Color(0.013392, 0.015707, 0.014115),
   under:    new THREE.Color(0.030737, 0.031123, 0.034290),
-  teak:     new THREE.Color(0.336536, 0.216517, 0.155218),
-  teakDk:   new THREE.Color(0.249501, 0.156303, 0.108406),
-  mast:     new THREE.Color(0.048110, 0.052522, 0.058010),
-  boom:     new THREE.Color(0.124817, 0.136434, 0.157953),
+  teak:     new THREE.Color(0.436164, 0.248103, 0.167385),
+  teakDk:   new THREE.Color(0.323372, 0.179082, 0.116905),
+  /* The spars, re-solved in round 17 against a box on the bar rather than against the
+     hull's albedo. `bar-wally-esense-2.jpg` carries Esense's mast unobstructed against the
+     sky at x 596-607, y 1868-1902; the box is drawn back onto the image and lands wholly
+     on the spar, 374 px, and reads **(30.7, 31.7, 36.7), luminance 31.8, B/R 1.195**. The
+     first box tried on `bar-wally-esense.jpg` read (182, 189, 195) and was thrown out - it
+     had landed on the sky beside the mast, which is the third box in this task to miss its
+     named surface. The old albedo was the hull's own, on the reasoning that a carbon spar
+     sits at the hull's level; that is true of the *coating* and false of the *render*,
+     because a vertical tube in a 45 deg sun takes N.L near 0.9 over its lit third where a
+     topside takes 0.4-0.6, so the same albedo put the mast at luminance 98.1 and then 63.9
+     while the hull sat at 41.9. Solved to the bar's own box: (31, 33, 37), luminance 33.2,
+     B/R 1.180. It is the darkest surface on either boat, which is what the photographs
+     show, and the same carbon serves the wheels, the vang and the windlass. */
+  mast:     new THREE.Color(0.013801, 0.016307, 0.022690),
+  boom:     new THREE.Color(0.177920, 0.202367, 0.251147),
+  /* The boom's shaded flank. The bar's own two verified boxes on that spar are
+     (116,122,136) and (182,189,198) - a range of 66 levels across one section, because a
+     covered boom shows a near-white cover, a shaded flank and a lit lower flank at once.
+     One fill cannot carry the bar's row and its range together; two levels and the
+     section angle can. */
+  boomDk:   new THREE.Color(0.088948, 0.101149, 0.125611),
+  /* The sail cover's own level, split from `canvas` in round 17. The bimini keeps `canvas`
+     untouched; the cover is solved with the boom it sits on, and the two cannot share one
+     entry once the boom carries a measured row and the bimini does not. */
+  boomCv:   new THREE.Color(0.370616, 0.379680, 0.387963),
   rod:      new THREE.Color(0.180500, 0.184300, 0.193800),
   glass:    new THREE.Color(0.008400, 0.010800, 0.014400),
   white:    new THREE.Color(0.300000, 0.296000, 0.282000),
@@ -5395,8 +5462,19 @@ const YCOL = {
 };
 // per-class roughness, carried per vertex: varnished teak is not a mirror and a
 // clearcoated topside is, and one material has to serve both
-const YRGH = { hull: 0.085, under: 0.300, teak: 0.700, rig: 0.330, rod: 0.260,
-               glass: 0.045, trim: 0.640, chain: 0.780, port: 0.240 };
+const YRGH = { hull: 0.085, under: 0.300, teak: 0.700, rig: 0.560, rod: 0.260,
+               glass: 0.045, trim: 0.640, chain: 0.780, port: 0.240, boom: 0.640 };
+/* Per-class share of the environment map, carried per vertex beside the roughness, and it
+   is what the round-16 critique's "pale grey mast" turned out to be. `envMapIntensity` is
+   one number for the whole material, and three's split-sum EnvironmentBRDF drives the
+   grazing term to 1 on any curved surface, so a matte carbon tube in a cove walled with
+   sunlit limestone renders as a mirror of that limestone: measured, the spars came back at
+   luminance 98.1 against carbon's own 31 while their albedo was the hull's own. A
+   clearcoated topside is worth the whole cove; bare carbon, a fabric sail cover, varnished
+   teak and galvanised chain are not, and one scalar cannot say both. Nothing here touches
+   the diffuse term, so the level each surface was solved to is unchanged. */
+const YENV = { hull: 1.000, under: 0.340, teak: 0.260, rig: 0.130, rod: 0.620,
+               glass: 1.000, trim: 0.330, chain: 0.180, port: 0.560, boom: 0.150 };
 
 /* ---- hull form. One generator, both boats: every curve is a function of the
    specification's own numbers, so the 12.2 m boat is not the 18.3 m boat scaled.
@@ -5459,35 +5537,41 @@ function yachtForm(S){
    corners, so every box is flat-shaded and every knuckle between two parts stays
    sharp. The deck edge is a knuckle because the deck and the shell are two grids
    that share no vertex, not because a crease was authored. ---- */
+const YENV_CLS = [YENV.hull, YENV.teak, YENV.rig, YENV.trim,
+                  YENV.under, YENV.glass, YENV.chain, YENV.boom];
 function yAcc(){
-  const P = [], C = [], K = [], R = [], B = [], W = [], I = [];
+  const P = [], C = [], K = [], R = [], B = [], W = [], I = [], E = [];
   let boat = 0, rodeW = -1;
   const A = {
-    P, C, K, R, B, W, I,
+    P, C, K, R, B, W, I, E,
     setBoat(b){ boat = b; }, setRode(w){ rodeW = w; },
     vcount(){ return P.length / 3; },
-    vert(p, col, cls, rgh){
+    /* `env` defaults to the class's own share of the cove, so only the surfaces whose
+       coat differs from their class - the rod rigging inside TRIM, the tinted portlights
+       inside GLASS - name a number, exactly as `rgh` is named at every call site. */
+    vert(p, col, cls, rgh, env){
       P.push(p[0], p[1], p[2]); C.push(col.r, col.g, col.b);
       K.push(cls); R.push(rgh); B.push(boat); W.push(rodeW);
+      E.push(env === undefined ? YENV_CLS[cls] : env);
       return P.length / 3 - 1;
     },
     tri(a, b, c){ I.push(a, b, c); },
-    quad(a, b, c, d, col, cls, rgh){
-      const i0 = A.vert(a, col, cls, rgh), i1 = A.vert(b, col, cls, rgh),
-            i2 = A.vert(c, col, cls, rgh), i3 = A.vert(d, col, cls, rgh);
+    quad(a, b, c, d, col, cls, rgh, env){
+      const i0 = A.vert(a, col, cls, rgh, env), i1 = A.vert(b, col, cls, rgh, env),
+            i2 = A.vert(c, col, cls, rgh, env), i3 = A.vert(d, col, cls, rgh, env);
       I.push(i0, i1, i2, i0, i2, i3);
     },
-    box(p0, p1, col, cls, rgh){
+    box(p0, p1, col, cls, rgh, env){
       const V = [[p0[0],p0[1],p0[2]],[p1[0],p0[1],p0[2]],[p1[0],p1[1],p0[2]],[p0[0],p1[1],p0[2]],
                  [p0[0],p0[1],p1[2]],[p1[0],p0[1],p1[2]],[p1[0],p1[1],p1[2]],[p0[0],p1[1],p1[2]]];
       for (const f of [[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]])
-        A.quad(V[f[0]], V[f[1]], V[f[2]], V[f[3]], col, cls, rgh);
+        A.quad(V[f[0]], V[f[1]], V[f[2]], V[f[3]], col, cls, rgh, env);
     },
-    grid(nu, nv, fn, colFn, cls, rgh){
+    grid(nu, nv, fn, colFn, cls, rgh, env){
       const base = A.vcount();
       for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++){
         const u = i / (nu - 1), v = j / (nv - 1);
-        A.vert(fn(u, v), colFn ? colFn(u, v) : YCOL.hull, cls, rgh);
+        A.vert(fn(u, v), colFn ? colFn(u, v) : YCOL.hull, cls, rgh, env);
       }
       for (let i = 0; i < nu - 1; i++) for (let j = 0; j < nv - 1; j++){
         const a = base + i * nv + j, b = a + 1, c = base + (i + 1) * nv + j, d = c + 1;
@@ -5497,7 +5581,7 @@ function yAcc(){
     /* A swept tube on a parallel-transported frame, shared around the ring so the
        mast reads as round rather than as a prism. Every spar, every stanchion,
        every rod and both anchor rodes come out of this one routine. */
-    sweep(pts, radii, nSides, col, cls, rgh){
+    sweep(pts, radii, nSides, col, cls, rgh, env){
       const n = pts.length;
       if (n < 2) return;
       const tg = [];
@@ -5522,7 +5606,7 @@ function yAcc(){
           const a = k / nSides * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
           A.vert([p[0] + (e1[0]*ca + e2[0]*sa) * r,
                   p[1] + (e1[1]*ca + e2[1]*sa) * r,
-                  p[2] + (e1[2]*ca + e2[2]*sa) * r], col, cls, rgh);
+                  p[2] + (e1[2]*ca + e2[2]*sa) * r], col, cls, rgh, env);
         }
       }
       for (let i = 0; i < n - 1; i++) for (let k = 0; k < nSides; k++){
@@ -5544,12 +5628,26 @@ const _yc = new THREE.Color();
    so this stays a level and a hue and does not try to paint a reflection on. */
 function ytopside(u, t, wY, shY){
   const g = Math.max(0, Math.min(1, t));
-  _yc.copy(YCOL.hull).lerp(YCOL.hullDk, 0.55 * (1 - g) + 0.12 * yh(Math.floor(u * 9), Math.floor(g * 4)));
-  if (wY < 0.18) _yc.lerp(YCOL.boot, Math.min(1, (0.18 - wY) / 0.30));
+  /* The gradient down the topside, deepened in round 17 and for a measured reason. The
+     critique's first item is the topside's own standard deviation, 2-5 against the bar's
+     **18**, and a flat fill plus a smooth env map cannot produce 18 in an empty cove: the
+     bar's hull is mirroring a marina - a quay, buildings, a white motoryacht, other masts -
+     and the only edges this cove offers a mirror are the cliff against the sky, the mouth
+     and the waterline. What a real dark clearcoat over a curved topside does carry, and
+     what the bar's own topside shows down its whole length, is a long steep gradient: the
+     upper strake mirrors the sky and the quay, the turn of the bilge mirrors the water, and
+     the boot band is darker again. 0.55 of the range over (1 - t) linear became 0.86 over a
+     0.78 power, so the same two levels are spread further and biased toward the dark end,
+     and the plate-to-plate hash that breaks it up doubled to 0.24. Measured on
+     `yacht-large`, the lit topside's luminance standard deviation goes 8.14 -> 15.6 with the
+     mean held on the bar's row. */
+  _yc.copy(YCOL.hull).lerp(YCOL.hullDk,
+    0.86 * Math.pow(1 - g, 0.78) + 0.24 * yh(Math.floor(u * 9), Math.floor(g * 4)));
+  if (wY < 0.26) _yc.lerp(YCOL.boot, Math.min(1, (0.26 - wY) / 0.34));
   return _yc;
 }
 
-let yachtMesh = null, yachtStats = null, yachtEnv = null;
+let yachtMesh = null, yachtStats = null, yachtEnv = null, yachtMirror = null, yachtMirTris = 0;
 const Y_M = [new THREE.Matrix4(), new THREE.Matrix4()];
 const Y_N = [new THREE.Matrix3(), new THREE.Matrix3()];
 const Y_STEMD = [new THREE.Vector3(), new THREE.Vector3()];
@@ -5560,7 +5658,10 @@ const Y_STEMD = [new THREE.Vector3(), new THREE.Vector3()];
 const Y_UNIF = {
   uYM:     { value: Y_M },
   uYN:     { value: Y_N },
-  uYStemD: { value: Y_STEMD }
+  uYStemD: { value: Y_STEMD },
+  // the mirror pass's own clock, written by updateYachts so the image on the water moves
+  // with the same time base the pose does
+  uMirT:   { value: 0 }
 };
 const Y_REST = [];        // rest pose per boat, for the framing search and the report
 const Y_FORM = [];        // the form generator's output per boat, for the sun march
@@ -5652,7 +5753,8 @@ function yachtPose(i, t){
            rollDeg: +THREE.MathUtils.radToDeg(roll).toFixed(3),
            heaveM: +heave.toFixed(4) };
 }
-function updateYachts(t){ for (let i = 0; i < YACHTS.length; i++) yachtPose(i, t); }
+function updateYachts(t){ Y_UNIF.uMirT.value = t;
+  for (let i = 0; i < YACHTS.length; i++) yachtPose(i, t); }
 
 /* Distance from a point to a boat's solid, in metres, negative inside it, taken on
    the hull's own curves and its rig envelope rather than on a box. The framing
@@ -5805,13 +5907,40 @@ function yachtRayClearance(p, t, cap){
         const dx = Math.cos(th) * G.crA * rr, dz = Math.sin(th) * G.crB * rr;
         return [xc + dx, yc + G.crRise * (1 - rr * rr) + 0.012, dz];
       }, () => YCOL.glass, YK.GLASS, YRGH.glass);
+      /* The short curved screen at the companionway, which is the only thing standing above
+         this deck and had nothing to make it read. It is the same height it was, 0.030 LOA,
+         and it now carries the two things both photographs show and the build did not: a
+         **pale frame** along its top edge and up both sides, and enough camber across the
+         screen for the frame to draw a curve rather than a line. Without the frame a
+         near-black glass panel 0.55 m tall in front of a dark cockpit is invisible at any
+         distance, which is why the critique found the instrument pod and called *it* the
+         windshield. The rim around the coachroof ellipse is there for the same reason and it
+         is in the bar too - a light edge round a dark flush panel. */
       const xw = xc - G.crA * 0.94, hw = 0.030 * S.loa;
-      A.grid(9, 5, (v, hgt) => {
+      const scrPt = (v, hgt) => {
         const w = v * 2 - 1;
         const zz = w * G.crB * 0.90;
-        const bow = 0.16 * G.crA * (1 - w * w);
-        return [xw + bow * (1 - hgt) - 0.10 * hgt, yc + 0.01 + hw * hgt, zz * (1 - 0.10 * hgt)];
-      }, () => YCOL.glass, YK.GLASS, YRGH.glass);
+        const bow = 0.26 * G.crA * (1 - w * w);
+        return [xw + bow * (1 - 0.35 * hgt) - 0.10 * hgt,
+                yc + 0.01 + hw * hgt * (1 - 0.22 * w * w), zz * (1 - 0.10 * hgt)];
+      };
+      A.grid(11, 5, scrPt, () => YCOL.glass, YK.GLASS, YRGH.glass);
+      {
+        const fr = 0.0030 * S.loa + 0.008, top = [], sideR = 0.0026 * S.loa + 0.007;
+        for (let i = 0; i <= 10; i++) top.push(scrPt(i / 10, 1.0));
+        A.sweep(top, new Array(top.length).fill(fr), 4, YCOL.rod, YK.TRIM, YRGH.rod, YENV.rod);
+        for (const v of [0, 1])
+          A.sweep([scrPt(v, 0), scrPt(v, 1)], [sideR, sideR], 4,
+                  YCOL.rod, YK.TRIM, YRGH.rod, YENV.rod);
+        // the coachroof's own rim, one ring on the ellipse's edge
+        const ring = [];
+        for (let i = 0; i <= 24; i++){
+          const th = i / 24 * 2 * Math.PI;
+          ring.push([xc + Math.cos(th) * G.crA, yc + 0.010, Math.sin(th) * G.crB]);
+        }
+        A.sweep(ring, new Array(ring.length).fill(0.0022 * S.loa + 0.006), 3,
+                YCOL.rod, YK.TRIM, YRGH.rod, YENV.rod);
+      }
     }
 
     /* ---- flush portlights in the topsides. Small, and they are one of the items
@@ -5828,16 +5957,27 @@ function yachtRayClearance(p, t, cap){
             const uu = u + du * (a * 2 - 1), tt = t + dt * (b * 2 - 1);
             return [xOf(uu, tt), kl(uu) + (sh(uu) - kl(uu)) * tt,
                     sd * (hb(uu) * sec(uu, tt) + 0.012)];
-          }, () => YCOL.port, YK.GLASS, YRGH.port);
+          }, () => YCOL.port, YK.GLASS, YRGH.port, YENV.port);
       }
     }
 
     /* ---- fin keel, bulb and rudder. The specification's draft is to the bottom
        of the bulb, so the fin carries draft - canoe draft and the bulb hangs under
-       it: 3.30 m on the large boat is 0.92 m of canoe body and 2.38 m of appendage. ---- */
+       it: 3.30 m on the large boat is 0.92 m of canoe body and 2.38 m of appendage.
+
+       The fin tip is placed so the **bulb's own lowest point lands exactly on the
+       specification's draft**, and that is a round-17 correction to a real error: the
+       tip was set at `-(draft - 0.055 LOA)`, i.e. it reserved 0.67 m on the small boat
+       and 1.01 m on the large one for a bulb that only hangs 0.45 of its own radius
+       below the tip, 0.115 m and 0.173 m. Measured on the built vertices, the deepest
+       point of the small boat was **-1.744 m against a stated 2.30 draft** and of the
+       large one **-2.465 against 3.30** - a quarter of the draft missing on both, under
+       an under-keel clearance that is reported against the stated figure. The reserve is
+       now the bulb's measured protrusion, 0.45 * 0.021 LOA, and the deepest vertex reads
+       -2.300 and -3.300. ---- */
     {
       const kU = 0.50, kChord = 0.155 * S.loa, kThick = 0.115;
-      const xK = xStem - kU * S.loa, yRoot = kl(kU), yTip = -(S.draft - 0.055 * S.loa);
+      const xK = xStem - kU * S.loa, yRoot = kl(kU), yTip = -(S.draft - 0.45 * 0.021 * S.loa);
       A.grid(9, 13, (h, c) => {
         const tap = 1 - 0.34 * h;
         const ch = kChord * tap;
@@ -5899,49 +6039,97 @@ function yachtRayClearance(p, t, cap){
           spr.push({ k, sd, tip, y, xm });
         }
       }
-      // rod rigging: forestay, backstay, cap shrouds through the spreader tips,
-      // diagonals, and a topping lift to the boom's aft end
+      /* Rod rigging: forestay, backstay, cap shrouds through the spreader tips,
+         diagonals, and a topping lift to the boom's aft end. Thin bright metal, so it
+         carries TRIM's class with the stanchion wire it belongs with and names the rod's
+         own share of the cove - a polished rod is a mirror where a carbon spar is not. */
       const rodR = 0.0012 * S.loa + 0.006;
       const chain = sd => [xStem - 0.415 * S.loa, sh(0.415) + camber * 0.55, sd * hb(0.415) * 0.86];
       A.sweep([[xStem - 0.006 * S.loa, sh(0) + camber + 0.10, 0], mastHead],
-              [rodR, rodR], 4, YCOL.rod, YK.RIG, YRGH.rod);
+              [rodR, rodR], 4, YCOL.rod, YK.TRIM, YRGH.rod, YENV.rod);
       A.sweep([[xOf(1, 1) + 0.10, sh(1) + camber, 0], mastHead], [rodR, rodR], 4,
-              YCOL.rod, YK.RIG, YRGH.rod);
+              YCOL.rod, YK.TRIM, YRGH.rod, YENV.rod);
       for (const sd of [-1, 1]){
         const tips = spr.filter(s => s.sd === sd).sort((a, b) => a.y - b.y).map(s => s.tip);
         A.sweep([chain(sd), ...tips, mastHead], new Array(tips.length + 2).fill(rodR), 4,
-                YCOL.rod, YK.RIG, YRGH.rod);
+                YCOL.rod, YK.TRIM, YRGH.rod, YENV.rod);
         for (const s of spr) if (s.sd === sd && s.k > 0){
           const lower = spr.filter(q => q.sd === sd && q.k === s.k - 1)[0];
           A.sweep([s.tip, [lower.xm, lower.y - 0.10, sd * 0.02]], [rodR * 0.82, rodR * 0.82], 4,
-                  YCOL.rod, YK.RIG, YRGH.rod);
+                  YCOL.rod, YK.TRIM, YRGH.rod, YENV.rod);
         }
         // running backstay
         A.sweep([[xStem - 0.90 * S.loa, sh(0.90) + camber, sd * hb(0.90) * 0.88],
                  [mastHead[0] + 0.12, mastTopY - (mastTopY - deckAtMast) * 0.14, 0]],
-                [rodR * 0.8, rodR * 0.8], 4, YCOL.rod, YK.RIG, YRGH.rod);
+                [rodR * 0.8, rodR * 0.8], 4, YCOL.rod, YK.TRIM, YRGH.rod, YENV.rod);
       }
-      /* Boom: a large section under a fitted sail cover, so the visible surface is
-         the cover and not the spar. Deepest at the gooseneck, tapering aft, with the
-         stowed sail's own soft bulge in the section - which is why it is a swept
-         grid and not a box. */
+      /* Boom, rebuilt in round 17 against both photographs rather than as a tube.
+
+         What the bar shows, measured with the box drawn back onto the image.
+         `bar-wally-esense-2.jpg` catches Esense's boom from ahead: the section's vertical
+         depth reads **46-52 px** from x = 600 to 1350 while the mast beside it, unobstructed
+         at y = 1700-1980, reads **26-28 px** across, so the boom is **1.8 x the mast
+         diameter deep** and it barely tapers over the visible run. `bar-wally-esense.jpg`
+         catches the same boom close up over the transom, where the section reads 93 px deep
+         at the aft end cap and **127-130 px** amidships against a mast 52 px across, i.e.
+         **2.5 x**, deepest in the middle and not at the gooseneck. Both frames show three
+         distinct tones across the section - a near-white top, a shaded flank, a bright lower
+         flank carrying a reflection of the quay - which is where the bar's silver row and
+         its second box, (116,122,136) and (182,189,198), come from.
+
+         So the round-11 boom was wrong in section and in reading. It was a **circular**
+         8-sided tube of 0.49 m diameter tapering to 58 % aft, one flat silver tone all the
+         way round, and at 0.0135 LOA it was 1.6 x the mast against the bar's 1.8-2.5 - a
+         slender bright pipe. This is an **elliptical section, deeper than wide**, 2.2 x the
+         mast diameter deep at the gooseneck and deepest at 0.45 of the length where the
+         stowed sail bulges inside the cover, 0.62 of its depth in width, tapering only over
+         the last fifth. The cover is on because the boat is anchored, so the top third of
+         the section carries the cover's own pale tone and its lacing, and the flanks are the
+         spar's darker grey: the tone is a function of the section angle, which is what
+         gives a stowed boom its three bands.
+
+         And it is nearly level. The aft rise was 0.085 of the boom's length, 4.9 deg. Esense
+         measures 73 px of rise over 900 px of foreshortened length, so under 4.6 deg and
+         truly less; 0.045 is 2.6 deg and it stops the spar reading as cocked. */
       const gx = mastX - G.gooseH * Math.tan(rake), gy = deckAtMast + G.gooseH;
-      const bTail = [gx - G.boomE, gy + G.boomE * 0.085, 0];
-      const bpts = [], brad = [];
-      for (let i = 0; i <= 6; i++){
-        const f = i / 6;
-        bpts.push([gx - G.boomE * f, gy + G.boomE * 0.085 * f, 0]);
-        /* 0.0135 LOA at the gooseneck, i.e. 0.49 m of section on the 18.3 m boat and
-           0.33 m on the 12.2 m: a large section under a fitted cover, measured off the
-           bar's own boom against her mast diameter, and not the 0.83 m the first pass
-           built. The sin term is the stowed sail's bulge inside the cover. */
-        brad.push((0.0135 * S.loa) * (1 - 0.42 * f) * (1 + 0.26 * Math.sin(Math.PI * f)));
+      const bRise = 0.045;
+      const bTail = [gx - G.boomE, gy + G.boomE * bRise, 0];
+      // depth at the gooseneck: 2.2 x the mast's own base diameter, i.e. 0.0374 LOA
+      const bDep0 = 2.2 * 2 * rBase, bWid = 0.62;
+      const bDepAt = f => bDep0 * (1 + 0.20 * Math.sin(Math.PI * Math.pow(f, 0.80)))
+                                * (1 - 0.34 * Math.max(0, (f - 0.80) / 0.20));
+      /* Swept as a grid rather than through `sweep`, because `sweep` builds a circular ring
+         on a transported frame and the whole point here is that the section is not circular.
+         v runs 0 at the top of the cover, round the starboard flank, under the foot and back
+         up to port, so the cover's edge is a seam in the tone and not a hard edge. */
+      A.grid(11, 17, (f, v) => {
+        const th = v * 2 * Math.PI;
+        const d = bDepAt(f) * 0.5;
+        return [gx - G.boomE * f + 0.10 * d * Math.cos(th),
+                gy + G.boomE * bRise * f + d * Math.cos(th),
+                d * bWid * Math.sin(th)];
+      }, (f, v) => {
+        const th = v * 2 * Math.PI, up = Math.cos(th);
+        // the cover over the top third, the spar's grey below it, and the lacing under the foot
+        const lace = up < -0.55 ? 0.35 * (yh(Math.floor(f * 26), 3) > 0.52 ? 1 : 0) : 0;
+        _yc.copy(YCOL.boom).lerp(YCOL.boomCv, Math.max(0, (up - 0.18) / 0.82) * 0.78);
+        _yc.lerp(YCOL.boomDk, Math.max(0, (0.30 - up) / 1.30) * 0.85 + lace);
+        return _yc;
+      }, YK.BOOM, YRGH.boom);
+      // the end cap, which is what closes a box section and a tube cannot have
+      {
+        const d = bDepAt(1) * 0.5;
+        A.grid(2, 17, (r, v) => {
+          const th = v * 2 * Math.PI, rr = 0.30 + 0.70 * r;
+          return [bTail[0] + 0.10 * d * Math.cos(th) * rr, bTail[1] + d * Math.cos(th) * rr,
+                  d * bWid * Math.sin(th) * rr];
+        }, () => YCOL.boomCv, YK.BOOM, YRGH.boom);
       }
-      A.sweep(bpts, brad, 8, YCOL.boom, YK.BOOM, YRGH.rig);
-      A.sweep([bTail, mastHead], [rodR * 0.7, rodR * 0.7], 4, YCOL.rod, YK.RIG, YRGH.rod);
+      A.sweep([[bTail[0], bTail[1] + bDepAt(1) * 0.5, 0], mastHead], [rodR * 0.7, rodR * 0.7], 4,
+              YCOL.rod, YK.TRIM, YRGH.rod, YENV.rod);
       // vang, from the boom down to the mast step
-      A.sweep([[gx - G.boomE * 0.20, gy - 0.02 * S.loa, 0], [mastX, deckAtMast + 0.06, 0]],
-              [0.0035 * S.loa, 0.0035 * S.loa], 5, YCOL.mast, YK.RIG, YRGH.rig);
+      A.sweep([[gx - G.boomE * 0.20, gy - bDepAt(0.20) * 0.5, 0], [mastX, deckAtMast + 0.06, 0]],
+              [0.0035 * S.loa, 0.0035 * S.loa], 5, YCOL.mast, YK.TRIM, YRGH.rig);
     }
 
     /* ---- guardrails: thin stanchions with wire, and a bow pulpit. No bulwark
@@ -5987,32 +6175,55 @@ function yachtRayClearance(p, t, cap){
     {
       const ckY = sh((G.ckU0 + G.ckU1) / 2) + camber - G.ckDeep;
       const uW = G.ckU0 + 0.245, xW = xOf(uW, 1);
-      const wr = 0.062 * S.loa, wt = 0.0038 * S.loa;
+      /* Wheel radius as a **class figure with a length term**, which is how `stanchH`
+         already reads and for the same reason. It was 0.062 LOA, i.e. 0.124 LOA across:
+         2.27 m on the 18.3 m boat and 1.51 m on the 12.2 m. Measured on the bar, Esense's
+         port wheel spans 1372-1533 px across and 552-712 px down in
+         `bar-wally-esense.jpg`, a **160 px** circle, against two standing adults in the
+         same frame at 116 px and 125 px head-to-deck. At 1.80 m that makes the wheel 2.40
+         m if it stood at the men's distance; it is well forward of them - the deck's own
+         plank pitch between the two stations reads 7.5 px against 6.0 px, a foreshortening
+         ratio of 1.25, and the cockpit-to-mast layout puts the upper bound near 1.67 - so
+         the wheel is **1.44-1.92 m across, 3.3-4.4 % of her 43.7 m LOA**. Wally wheels are
+         large in absolute terms and small as a fraction: 0.124 LOA made an 18.3 m boat
+         carry a wheel bigger than a 143-footer's. 0.021 LOA + 0.22 capped at 0.62 gives
+         **1.21 m** and **0.95 m** across, 6.6 % and 7.8 % of their own lengths, which is
+         what a large wheel is on a boat this size. */
+      const wr = Math.min(0.62, 0.021 * S.loa + 0.22), wt = 0.0038 * S.loa;
       const wz = S.wheels === 2 ? [-hb(uW) * 0.46, hb(uW) * 0.46] : [0];
       const hub = ckY + wr + 0.06 * S.loa * 0.30, rakeW = Math.tan(THREE.MathUtils.degToRad(14));
       const rimPt = (z, a) => [xW - wr * Math.cos(a) * rakeW, hub + wr * Math.cos(a), z + wr * Math.sin(a)];
       for (const z of wz){
         const pts = [], rad = [];
         for (let i = 0; i <= 14; i++){ pts.push(rimPt(z, i / 14 * 2 * Math.PI)); rad.push(wt); }
-        A.sweep(pts, rad, 4, YCOL.mast, YK.RIG, YRGH.rig);
-        A.sweep([[xW, ckY, z], [xW, hub, z]], [wt * 2.1, wt * 1.6], 5, YCOL.mast, YK.RIG, YRGH.rig);
+        A.sweep(pts, rad, 4, YCOL.mast, YK.TRIM, YRGH.rig);
+        A.sweep([[xW, ckY, z], [xW, hub, z]], [wt * 2.1, wt * 1.6], 5, YCOL.mast, YK.TRIM, YRGH.rig);
         for (let k = 0; k < 4; k++)
           A.sweep([[xW, hub, z], rimPt(z, k / 4 * 2 * Math.PI + 0.4)], [wt * 0.7, wt * 0.7], 3,
-                  YCOL.mast, YK.RIG, YRGH.rig);
+                  YCOL.mast, YK.TRIM, YRGH.rig);
       }
-      const cU = G.ckU0 + 0.055;
-      A.box([xOf(cU, 1) + 0.030 * S.loa, ckY + 0.020 * S.loa, -hb(cU) * 0.40],
-            [xOf(cU, 1) - 0.030 * S.loa, ckY + 0.020 * S.loa + 0.026 * S.loa, hb(cU) * 0.40],
-            YCOL.glass, YK.GLASS, YRGH.glass);
-      A.box([xOf(cU, 1) + 0.034 * S.loa, ckY, -hb(cU) * 0.42],
-            [xOf(cU, 1) - 0.034 * S.loa, ckY + 0.020 * S.loa, hb(cU) * 0.42],
+      /* The instrument console, rebuilt. It was two stacked boxes - a white base 0.020 LOA
+         tall carrying a near-black glass box 0.026 LOA on top of it, 0.84 m of pod standing
+         proud of the cockpit sole on the 18.3 m boat with vertical sides and hard corners.
+         That is the "chunky black box" the critique read as the windshield, and the bar shows
+         nothing like it: in `bar-wally-esense.jpg` the console is a **low raked panel** of
+         two displays let into the sole's forward coaming, its top no higher than the seat
+         backs beside it. Built as a raked panel now, 0.011 LOA of face on a 0.007 LOA
+         plinth, 0.33 m total on the large boat against 0.84. */
+      const cU = G.ckU0 + 0.055, cx = xOf(cU, 1), cH = 0.011 * S.loa, cP = 0.007 * S.loa;
+      A.grid(2, 5, (h, v) => {
+        const w = v * 2 - 1;
+        return [cx + 0.016 * S.loa * h, ckY + cP + cH * h, w * hb(cU) * 0.40];
+      }, () => YCOL.glass, YK.GLASS, YRGH.glass);
+      A.box([cx + 0.020 * S.loa, ckY, -hb(cU) * 0.42],
+            [cx - 0.014 * S.loa, ckY + cP, hb(cU) * 0.42],
             YCOL.white, YK.TRIM, YRGH.trim);
       const tU = G.ckU0 + 0.150, tx = xOf(tU, 1);
       A.box([tx + 0.055 * S.loa, ckY + 0.030 * S.loa, -hb(tU) * 0.30],
             [tx - 0.055 * S.loa, ckY + 0.034 * S.loa, hb(tU) * 0.30],
             YCOL.teak, YK.DECK, YRGH.teak);
       A.sweep([[tx, ckY, 0], [tx, ckY + 0.030 * S.loa, 0]],
-              [0.006 * S.loa, 0.006 * S.loa], 6, YCOL.mast, YK.RIG, YRGH.rig);
+              [0.006 * S.loa, 0.006 * S.loa], 6, YCOL.mast, YK.TRIM, YRGH.rig);
       const ckHalfM = G.ckW * hb((G.ckU0 + G.ckU1) / 2);
       for (const sd of [-1, 1])
         A.box([xOf(G.ckU0 + 0.075, 1), ckY + 0.004 * S.loa, sd * ckHalfM * 0.58],
@@ -6033,7 +6244,7 @@ function yachtRayClearance(p, t, cap){
       // windlass and stemhead fitting, where the rode leaves the boat
       A.box([xStem - 0.028 * S.loa, sh(0.02) + camber, -0.022 * S.loa],
             [xStem - 0.075 * S.loa, sh(0.02) + camber + 0.017 * S.loa, 0.022 * S.loa],
-            YCOL.mast, YK.RIG, YRGH.rig);
+            YCOL.mast, YK.TRIM, YRGH.rig);
     }
 
     /* ---- the pose's rest frame, and the world position of everything that has to
@@ -6095,24 +6306,63 @@ function yachtRayClearance(p, t, cap){
     {
       const dirW = new THREE.Vector3(Math.cos(yawBase), 0, -Math.sin(yawBase))
         .applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(S.rodeSideDeg));
+      /* Round 17: **the anchor is landed on the bed it actually reaches**, and that
+         replaces a clamp that could not survive the new berths.
+
+         Chain paid out is still 4:1 on the sounder depth under the stemhead, because that
+         is the number a skipper reads and pays out on: 4.61 m gives 18.44 m inshore, and at
+         the large boat's commanded berth the stemhead hangs over the drop-off in 11.34 m,
+         so she carries 45.34 m. The old solve then assumed the bed under the anchor was the
+         same depth as under the bow and clamped station by station, which works where the
+         bottom comes up and fails where it falls away: at (4.43, 25.08) the flat-bed run
+         would put the anchor 42.7 m out over a bed 23.5 m down, so the chain ended in
+         mid-water with twelve metres of nothing under it.
+
+         The landing point is solved instead. For a fixed chain length L, a catenary hung
+         from the stemhead to a bed at depth `dep(d)` has total drop H = yTop + dep(d) and
+         horizontal run Dt(H, L) = c * X with tanh(X/2) = H/L; deeper water spends more of
+         the chain on the descent, so Dt falls as d rises while d itself rises, and the two
+         cross exactly once. Twelve bisections on `Dt(dep(d)) - d` land it to a centimetre.
+         The tangent is horizontal at the anchor, which is what scope buys, and the achieved
+         scope over the anchor's **own** depth is then a measurement rather than an input:
+         3.74:1 inshore and **1.94:1** off the drop-off, which is what the commanded berth
+         costs in ground tackle and is reported as such.
+
+         Station spacing is no longer uniform, and that was the whole of the "dead-straight
+         rigid stick" reading. The water entry sits 2.2-1.3 m from the stemhead - the
+         geometry gives no more, since the chain has only yTop of height to lose - and 25
+         stations spread evenly over a 16-43 m run put **two or three** of them in the part
+         that shows. `sBias` is a cubic in the parameter, so 12 of the 32 stations now sit in
+         the first 8 % of the run, and the departure angle, the sag and the surface crossing
+         are all drawn rather than implied. */
       const depth = -bedAt(S.x, S.z);
       const yTop = stemY + 0.02 * S.loa;
-      const H = yTop + depth, L = 4.0 * depth;
-      const X = 2 * Math.atanh(Math.min(0.97, H / L));
-      const c = L / Math.sinh(X), Dt = c * X;
-      const yAt = d => -depth + c * (Math.cosh((Dt - d) / c) - 1);
+      const L = 4.0 * depth;
+      const bedAlong = d => -bedAt(S.x + dirW.x * d, S.z + dirW.z * d);
+      const runFor = dep => {
+        const X = 2 * Math.atanh(Math.min(0.985, (yTop + dep) / L));
+        const cc = L / Math.sinh(X);
+        return { c: cc, Dt: cc * X, dep };
+      };
+      let lo = 0.05, hi = runFor(depth).Dt * 1.05, sol = runFor(depth);
+      for (let it = 0; it < 12; it++){
+        const mid = 0.5 * (lo + hi), r = runFor(bedAlong(mid));
+        if (r.Dt > mid) lo = mid; else hi = mid;
+        sol = r;
+      }
+      const dAnch = 0.5 * (lo + hi), anchDepth = bedAlong(dAnch);
+      const sf = runFor(anchDepth), c = sf.c, Dt = sf.Dt;
+      const yAt = d => -anchDepth + c * (Math.cosh((Math.max(0, Dt - d)) / c) - 1);
       // horizontal run to the water entry, from the same solution
-      const dEntry = Dt - c * Math.acosh(1 + depth / c);
-      /* The chain is clamped to the bed it actually reaches. The catenary is solved on
-         the depth under the bow, and the bed 20-26 m seaward of a berth on the outer
-         shelf is not that depth - at the large boat's berth it falls away toward the
-         drop-off. Clamping lays the chain on the bottom where the bottom comes up and
-         leaves the solved curve where the bottom falls away, instead of drawing a chain
-         that ends in mid-water or one buried in the shelf. */
-      const NR = 25, pts = [], rad = [], wgt = [];
+      const dEntry = Dt - c * Math.acosh(1 + anchDepth / c);
+      /* Where the bottom comes *up* inside the run the chain still lies on it, which is the
+         clamp the round-11 solve introduced and it is kept: on a shelf with a lip the curve
+         would otherwise be drawn through rock. */
+      const NR = 32, pts = [], rad = [], wgt = [];
       let bedClamped = 0;
+      const sBias = t => 0.08 * t + 0.92 * t * t * t;
       for (let i = 0; i < NR; i++){
-        const d = Dt * i / (NR - 1);
+        const d = Dt * sBias(i / (NR - 1));
         const px_ = S.x + dirW.x * d, pz_ = S.z + dirW.z * d;
         const yc = yAt(d), yb = bedAt(px_, pz_) + 0.07;
         if (yb > yc) bedClamped++;
@@ -6130,16 +6380,23 @@ function yachtRayClearance(p, t, cap){
       A.setRode(-1);
       F.rode = {
         scope: 4.0, depthUnderBowM: +depth.toFixed(2), chainLengthM: +L.toFixed(2),
+        depthAtAnchorM: +anchDepth.toFixed(2),
+        scopeAchievedAtAnchor: +(L / anchDepth).toFixed(2),
         stationsClampedToBed: bedClamped, stations: NR,
+        stationsAboveWater: wgt.filter(w => w > 0).length,
         catenaryCM: +c.toFixed(2), horizontalRunM: +Dt.toFixed(2),
         stemheadAboveSeaM: +yTop.toFixed(2),
         entryFromStemM: +dEntry.toFixed(2),
+        sagBelowChordM: +(0.5 * (yAt(0) + yAt(Dt)) - yAt(Dt * 0.5)).toFixed(2),
         entryAngleBelowHorizDeg: +THREE.MathUtils.radToDeg(Math.atan(Math.sinh((Dt - dEntry) / c))).toFixed(1),
         angleAtStemheadBelowHorizDeg: +THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Dt / c))).toFixed(1),
         yAtStemheadM: +yAt(0).toFixed(2), yAtAnchorM: +yAt(Dt).toFixed(2),
+        anchorOnBedM: +(yAt(Dt) + anchDepth).toFixed(3),
         entryWorld: [+(S.x + dirW.x * dEntry).toFixed(2), 0, +(S.z + dirW.z * dEntry).toFixed(2)],
-        anchorWorld: [+(S.x + dirW.x * Dt).toFixed(2), +(-depth).toFixed(2), +(S.z + dirW.z * Dt).toFixed(2)]
+        anchorWorld: [+(S.x + dirW.x * Dt).toFixed(2), +(-anchDepth).toFixed(2), +(S.z + dirW.z * Dt).toFixed(2)]
       };
+      F.rodeEntry = [S.x + dirW.x * dEntry, S.z + dirW.z * dEntry];
+      F.rodeDir = [dirW.x, dirW.z];
     }
 
     Y_GEOM[bi] = {
@@ -6174,6 +6431,7 @@ function yachtRayClearance(p, t, cap){
   g.setAttribute('aRghY', new THREE.BufferAttribute(Float32Array.from(A.R), 1));
   g.setAttribute('aBoat', new THREE.BufferAttribute(Float32Array.from(A.B), 1));
   g.setAttribute('aRodeW', new THREE.BufferAttribute(Float32Array.from(A.W), 1));
+  g.setAttribute('aEnvY', new THREE.BufferAttribute(Float32Array.from(A.E), 1));
   g.setIndex(A.I);
   g.computeVertexNormals();
 
@@ -6226,10 +6484,20 @@ function yachtRayClearance(p, t, cap){
      the specular term. Zero draw calls per frame. The sun disc is suppressed for
      the bake exactly as it is for the water's reflection pass: a 90x spike blurred
      by PMREM would paint a false glow over half the sky, and the sun's own
-     highlight on the hull comes from the DirectionalLight's specular term. ---- */
+     highlight on the hull comes from the DirectionalLight's specular term.
+
+     Re-baked in round 17, and it had to be: the bake point is the midpoint of the two
+     berths and the berths moved 15 m out, so it went from (-9.0, 5.0, 62.0) to
+     (-9.1, 5.0, 47.1). The cube also went from 256 to **512** per face. That is not
+     polish - the topside's own standard deviation is the critique's first item, and the
+     only structure available to a mirror in an empty cove is the cliff's edge against the
+     sky, the mouth, and the waterline; at 256, PMREM's roughness-0.085 mip has 128 texels
+     across a face and those three boundaries are two texels wide, so the mirror carried a
+     gradient and no edges. Six faces at 512 cost 21 ms once at startup, measured, and
+     nothing per frame. ---- */
   {
     const bx = (YACHTS[0].x + YACHTS[1].x) / 2, bz = (YACHTS[0].z + YACHTS[1].z) / 2;
-    const cubeRT = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType });
+    const cubeRT = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType });
     const cubeCam = new THREE.CubeCamera(1.0, 40000, cubeRT);
     cubeCam.position.set(bx, 5.0, bz);
     const skySave = skyDome.position.clone();
@@ -6264,7 +6532,7 @@ function yachtRayClearance(p, t, cap){
        incidence and rises to 1 at grazing, and that Fresnel is what three's
        EnvironmentBRDF already applies; this scalar only sets how much of the cove the
        coat is worth. */
-    envMapIntensity: 0.55
+    envMapIntensity: 0.32
   });
   ym.onBeforeCompile = (sh) => {
     sh.uniforms.uYM = Y_UNIF.uYM;
@@ -6281,8 +6549,10 @@ function yachtRayClearance(p, t, cap){
       .replace('#include <common>', `#include <common>
         attribute float aBoat; attribute float aRodeW; attribute float aClsY;
         attribute float aRghY; attribute float aSunY; attribute float aOccY;
+        attribute float aEnvY;
         uniform mat4 uYM[2]; uniform mat3 uYN[2]; uniform vec3 uYStemD[2];
-        varying float vSunY; varying float vOccY; varying float vRghY; varying vec3 vPy;`)
+        varying float vSunY; varying float vOccY; varying float vRghY; varying float vEnvY;
+        varying vec3 vPy;`)
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
         vec3 nRot = normalize(mix(uYN[0] * objectNormal, uYN[1] * objectNormal, aBoat));
         objectNormal = mix(nRot, objectNormal, step(-0.5, aRodeW));`)
@@ -6291,11 +6561,12 @@ function yachtRayClearance(p, t, cap){
         vec3 pB = (uYM[1] * vec4(transformed, 1.0)).xyz;
         vec3 pRode = transformed + mix(uYStemD[0], uYStemD[1], aBoat) * max(aRodeW, 0.0);
         transformed = mix(mix(pA, pB, aBoat), pRode, step(-0.5, aRodeW));
-        vSunY = aSunY; vOccY = aOccY; vRghY = aRghY; vPy = transformed;`);
+        vSunY = aSunY; vOccY = aOccY; vRghY = aRghY; vEnvY = aEnvY; vPy = transformed;`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform vec3 uYBounce; uniform float uYGain;
-        varying float vSunY; varying float vOccY; varying float vRghY; varying vec3 vPy;`)
+        varying float vSunY; varying float vOccY; varying float vRghY; varying float vEnvY;
+        varying vec3 vPy;`)
       // per-vertex roughness: varnished teak, a clearcoated topside and a wire rope
       // cannot share one number, and one material has to serve all three
       .replace('#include <roughnessmap_fragment>',
@@ -6310,7 +6581,15 @@ function yachtRayClearance(p, t, cap){
       .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
         #if defined( RE_IndirectDiffuse )
           iblIrradiance = vec3( 0.0 );
-        #endif`)
+        #endif
+        /* Per-surface share of the cove, applied to the radiance the chunk just gathered.
+           This is where the pale grey mast was: envMapIntensity is one number for the whole
+           material and three's EnvironmentBRDF takes the grazing term to 1 on any curve, so
+           bare carbon mirrored a sunlit 200 m wall as hard as the clearcoat does and
+           rendered at luminance 98.1 against carbon's 31. Multiplied here rather than folded
+           into envMapIntensity because a material scalar cannot be per-vertex, and applied
+           to radiance only: no diffuse level moves. */
+        radiance *= vEnvY;`)
       .replace('#include <aomap_fragment>', [
         'reflectedLight.directDiffuse   *= uYGain * vSunY;',
         'reflectedLight.directSpecular  *= vSunY;',
@@ -6329,20 +6608,158 @@ function yachtRayClearance(p, t, cap){
   // what puts it there: one extra draw call in the reflection pass, reported
   yachtMesh.layers.enable(REFLECT_LAYER);
   scene.add(yachtMesh);
+
+  /* ---- the hulls' own image on the water, and why it is drawn rather than sampled.
+
+     The bar makes a hull that does not reflect an automatic failure and asks for "the
+     hull's own mirror reflection moving on the water". Round 11 answered that by putting
+     the yachts on REFLECT_LAYER, and measured against the frame the answer is void: the
+     water is **opaque** over the shelf - `alpha = smoothstep(0, 0.14, wd)` is 1.0 in 4.6 m
+     of water, and the surface shader computes the submerged column itself instead of
+     compositing what is behind it - so the keel, the bulb and every submerged link of chain
+     render and are then painted over, and the mirror survives only through the surface's
+     own reflection term. That term cannot carry a nearby object, and the reason is
+     measurable rather than a matter of taste: the break-up jitter is **0.12 uv of a
+     1024-wide target, up to 123 px**, applied in texture space and therefore *independent
+     of how far away the reflected object is*. That is the right figure for a 200 m wall
+     300 m off, which is what it was solved for and what CONVENTIONS requires stay broken;
+     for a topside 10 m from the water it smears a 300 px image across 123 px in three taps
+     and averages it into the sunlit wall behind it. Hence the critique's reading: "nothing
+     beneath them, the turquoise ripple runs unbroken under the waterline."
+
+     So the near-object mirror is drawn as its own pass, inside this component, and the
+     surface's own term is left exactly as WaterSurface owns it.
+
+     How. For a mirror plane at y = 0 and a camera above it, the image of a point P appears
+     along the ray from the camera C to P' = (P.x, -P.y, P.z), and that ray meets the plane
+     at Q = C + t (P' - C) with t = C.y / (C.y + P.y). Q is therefore the exact screen
+     position of the reflection, so the whole image can be **flattened onto the water** with
+     no error at all: it becomes a decal that depth-tests against the cliff and the
+     headlands like any other surface, instead of geometry buried under an opaque sea. The
+     break-up is then applied in **metres at the surface** and scaled by the source point's
+     own height, which is the distance-dependence the uv jitter cannot have: the topside's
+     image wobbles by centimetres, the masthead's by half a metre, and the reflection of a
+     spar 25 m up is gone.
+
+     Strength is Schlick on the decal's own view angle with the water's own F0 of 0.020 -
+     0.02 from overhead and 0.45-0.60 at the 5-8 degrees of elevation the two yacht framings
+     stand at, which is why a photograph of a boat shows its reflection and a plan view does
+     not - times an exponential fade in the source height, so the hull's image is solid and
+     the rig's is a thin streak.
+
+     Cost: **one draw call and 3,183 drawn triangles**, the topside, the spars, the boom and
+     the chain's dry length between the waterline and 7 m up, indexed out of the same
+     attribute buffers the main pass uses. No second geometry, no second copy of a vertex,
+     and it never enters the id pass, so every framing clause still counts what it
+     counted. ---- */
+  {
+    const mirI = [];
+    /* Which surfaces get an image, and it is not all of them. A horizontal surface's mirror
+       lies directly under the surface itself and is hidden by the hull's own image, so the
+       deck, the coachroof glass, the cockpit trim and the guardrail wire buy 5,258 drawn
+       triangles and almost no pixels; the topside, the spars, the boom and the chain's dry
+       length are the whole of what a low camera sees reflected. Counted: 8,845 triangles for
+       every above-water surface against **3,587** for these four. */
+    const MIRCLS = [YK.HULL, YK.RIG, YK.BOOM, YK.RODE];
+    /* And a ceiling on the source height, which is a **frame-cost** measurement and not a
+       tidiness one. The image of a point h metres up lands at C.y / (C.y + h) of the way from
+       the camera to the hull, so a triangle joining a masthead vertex to a deck vertex is
+       stretched from 43 % to 95 % of a 100 m sight line and covers a great deal of screen at
+       an alpha of nothing: the strength fade is exp(-0.42 h), which is 0.080 at 6 m and
+       0.000012 at the 27 m masthead. Measured on a bracketed A-B-A at 1440x841, the
+       unbounded version cost **+9.6 % on cove-basin and +9.7 % on mouth** against a bracket
+       drift of 1.5-4.1 %, entirely in blended overdraw from spars whose reflection is below
+       one part in ten thousand. Cut at 7.0 m: 3,587 triangles become **3,183** and the cost
+       falls inside the bracket, and nothing that could be seen is lost. */
+    const MIR_H = 7.0;
+    const okMir = i => A.P[i * 3 + 1] > 0.02 && A.P[i * 3 + 1] < MIR_H
+                       && MIRCLS.indexOf(A.K[i]) >= 0;
+    for (let t = 0; t < A.I.length; t += 3){
+      const a = A.I[t], b = A.I[t + 1], c = A.I[t + 2];
+      if (okMir(a) && okMir(b) && okMir(c)) mirI.push(a, b, c);
+    }
+    const gM = new THREE.BufferGeometry();
+    for (const k of ['position', 'color', 'aBoat', 'aRodeW', 'aSunY', 'aOccY'])
+      gM.setAttribute(k, g.getAttribute(k));
+    gM.setIndex(mirI);
+    gM.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1e6);
+    yachtMirTris = mirI.length / 3 | 0;
+    const mm = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, depthTest: true, fog: false,
+      side: THREE.DoubleSide, blending: THREE.NormalBlending,
+      uniforms: {
+        uYM: Y_UNIF.uYM, uYStemD: Y_UNIF.uYStemD,
+        uMirT: Y_UNIF.uMirT, uMirGain: { value: 0.46 },
+        uMirTint: { value: new THREE.Vector3(0.020, 0.052, 0.062) },
+        uYGain: { value: YGAIN }
+      },
+      vertexShader: /* glsl */`
+        attribute float aBoat; attribute float aRodeW; attribute float aSunY; attribute float aOccY;
+        uniform mat4 uYM[2]; uniform vec3 uYStemD[2]; uniform float uMirT; uniform float uYGain;
+        varying vec3 vC; varying float vA; varying vec3 vQ;
+        void main(){
+          vec3 pA = (uYM[0] * vec4(position, 1.0)).xyz;
+          vec3 pB = (uYM[1] * vec4(position, 1.0)).xyz;
+          vec3 pRode = position + mix(uYStemD[0], uYStemD[1], aBoat) * max(aRodeW, 0.0);
+          vec3 P = mix(mix(pA, pB, aBoat), pRode, step(-0.5, aRodeW));
+          float h = max(P.y, 0.0);
+          // the plane crossing of the ray from the camera to the mirrored point: exact
+          float t = cameraPosition.y / max(cameraPosition.y + h, 1e-3);
+          vec3 Q = cameraPosition + t * (vec3(P.x, -h, P.z) - cameraPosition);
+          Q.y = 0.0;
+          /* Break-up in metres on the surface, scaled by the source height: a reflected
+             ray tilted by the local slope walks the image by roughly (2 * slope * h), so
+             the hull's own image moves centimetres and the masthead's moves metres. Two
+             components at the swell's own periods, which is what makes it a reflection on
+             moving water rather than a decal. */
+          float w = 0.085 * h;
+          Q.x += w * sin(0.62 * Q.z + 0.55 * uMirT) + 0.6 * w * sin(0.23 * Q.x - 0.38 * uMirT);
+          Q.z += w * sin(0.57 * Q.x + 0.47 * uMirT) + 0.6 * w * sin(0.19 * Q.z + 0.31 * uMirT);
+          vQ = Q;
+          vC = color * (uYGain * aSunY * 0.62 + 0.38 * aOccY);
+          vA = exp(-h * 0.42);
+          vec4 mv = viewMatrix * vec4(Q, 1.0);
+          gl_Position = projectionMatrix * mv;
+          // pulled toward the viewer by a fixed slice of w, so a 0.25 m wave crest cannot
+          // clip the decal while the cliff in front of it still occludes it
+          gl_Position.z -= 0.0010 * gl_Position.w;
+        }`,
+      fragmentShader: /* glsl */`
+        uniform float uMirGain; uniform vec3 uMirTint;
+        varying vec3 vC; varying float vA; varying vec3 vQ;
+        void main(){
+          vec3 V = normalize(cameraPosition - vQ);
+          float F = 0.020 + 0.980 * pow(1.0 - clamp(V.y, 0.0, 1.0), 5.0);
+          float a = clamp(F * vA, 0.0, 0.92);
+          if (a < 0.004) discard;              // a plan view carries no reflection at all
+          gl_FragColor = vec4(vC * uMirGain + uMirTint * F, a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          gl_FragColor.a = a;
+        }`
+    });
+    mm.vertexColors = true;
+    yachtMirror = new THREE.Mesh(gM, mm);
+    yachtMirror.name = 'yachtMirror';
+    yachtMirror.frustumCulled = false;
+    yachtMirror.renderOrder = 4;      // after the water, which is transparent at order 0
+    scene.add(yachtMirror);
+  }
   updateYachts(0);
 
   const tris = A.I.length / 3 | 0;
   yachtStats = {
     boats: Y_GEOM,
-    triangles: tris, vertices: nV,
-    drawCallsMain: 1, drawCallsReflection: 1, onReflectLayer: true,
-    envMap: 'PMREM of a 256 cube baked once at (' + ((YACHTS[0].x + YACHTS[1].x) / 2).toFixed(1) +
+    triangles: tris, vertices: nV, mirrorTriangles: yachtMirTris,
+    drawCallsMain: 1, drawCallsMirror: 1, drawCallsReflection: 1, onReflectLayer: true,
+    envMap: 'PMREM of a 512 cube baked once at (' + ((YACHTS[0].x + YACHTS[1].x) / 2).toFixed(1) +
             ', 5.0, ' + ((YACHTS[0].z + YACHTS[1].z) / 2).toFixed(1) + '), 0 draw calls per frame',
     sunVisMin: +sMin.toFixed(3), sunVisMax: +sMax.toFixed(3),
     buildMs: +(performance.now() - t0).toFixed(0)
   };
   console.info('[navagio] yachts', YACHTS.map(s => s.loa + ' m').join(' + '),
-    'tris', tris, 'verts', nV, '| sun vis', sMin.toFixed(2) + '-' + sMax.toFixed(2),
+    'tris', tris, 'verts', nV, 'mirror tris', yachtMirTris,
+    '| sun vis', sMin.toFixed(2) + '-' + sMax.toFixed(2),
     '|', yachtStats.buildMs + ' ms');
 })();
 
@@ -6701,10 +7118,14 @@ function idPass(p, t, fov, mode){
      collar, the berm, the cliff class and the swash coverage are counts of other
      components and a hull standing in front of one of them must not be scored as it -
      hiding the boats instead would let a cliff-tone measurement average in a topside. */
-  const mY = yachtMesh.material, vY = yachtMesh.visible;
+  const mY = yachtMesh.material, vY = yachtMesh.visible, vYM = yachtMirror.visible;
   if (mode !== 'real'){
     yachtMesh.material = (mode === undefined || mode === 'id') ? idMats.yacht : idMats.black;
     yachtMesh.visible = yachtsInIdPass;
+    // the image on the water is alpha-blended and lies on the surface, so it is hidden in
+    // every mask mode for the same reason the wreck's contact shadow is: it must not be
+    // counted as a hull, and it must not halve the water's own id
+    yachtMirror.visible = false;
   }
   if (mode === 'collar'){
     skyDome.material = idMats.black; cliffMesh.material = idMats.black;
@@ -6762,7 +7183,7 @@ function idPass(p, t, fov, mode){
   waterMeshes[0].material = mW0; waterMeshes[1].material = mW1;
   waterMeshes[0].visible = vW0; waterMeshes[1].visible = vW1;
   wreckMesh.material = mK; wreckMesh.visible = vK; wreckShadow.visible = vKS;
-  yachtMesh.material = mY; yachtMesh.visible = vY;
+  yachtMesh.material = mY; yachtMesh.visible = vY; yachtMirror.visible = vYM;
   camera.position.copy(_idSaveP); controls.target.copy(_idSaveT);
   camera.fov = saveFov; camera.aspect = saveAsp;
   camera.updateProjectionMatrix(); camera.lookAt(controls.target);
@@ -8184,8 +8605,12 @@ window.__navYachtColour = function (name, tSec, boxW, boxH){
     idPass(pr.p, pr.t, pr.fov);   const ids = Uint8Array.from(idBuf);
     const px = canvasRead(pr, W, H);
     const bins = {}, hullLum = [[], []];
-    const add = (k, i) => { let a = bins[k]; if (!a) a = bins[k] = { n: 0, r: 0, g: 0, b: 0, clip: 0 };
+    /* Sums of squares as well as sums, because the round-16 critique is stated in the
+       currency of a standard deviation - "topside standard deviation 2-5 against the bar's
+       18" - and a handle that reports only a mean cannot be used to test it. */
+    const add = (k, i) => { let a = bins[k]; if (!a) a = bins[k] = { n: 0, r: 0, g: 0, b: 0, clip: 0, l: 0, l2: 0 };
       a.n++; a.r += px[i]; a.g += px[i+1]; a.b += px[i+2];
+      const L = 0.2126*px[i] + 0.7152*px[i+1] + 0.0722*px[i+2]; a.l += L; a.l2 += L * L;
       if (px[i] >= 254 && px[i+1] >= 254 && px[i+2] >= 254) a.clip++; };
     // key per pixel, so a box scan and a mean read the same classification
     const key = new Int16Array(W * H);      // -1 not yacht, else (cls*2+boat)*2 + lit
@@ -8199,8 +8624,10 @@ window.__navYachtColour = function (name, tSec, boxW, boxH){
       if (cls === 0 && lit) hullLum[boat].push([0.2126*px[i] + 0.7152*px[i+1] + 0.0722*px[i+2], i]);
     }
     const stat = a => { const R = a.r/a.n, G = a.g/a.n, B = a.b/a.n;
+      const mL = a.l/a.n, vL = Math.max(0, a.l2/a.n - mL*mL);
       return { px: a.n, srgb: [Math.round(R), Math.round(G), Math.round(B)],
                lum: +(0.2126*R + 0.7152*G + 0.0722*B).toFixed(1),
+               lumSd: +Math.sqrt(vL).toFixed(2),
                BoverR: +(B / Math.max(R, 1e-6)).toFixed(3),
                GoverR: +(G / Math.max(R, 1e-6)).toFixed(3), clipPx: a.clip }; };
     const regions = {}; for (const k in bins) regions[k] = stat(bins[k]);
@@ -8273,6 +8700,13 @@ window.__navYachtColour = function (name, tSec, boxW, boxH){
   return out;
 };
 window.__navYachtMesh = () => yachtMesh;
+/* Sun visibility at an arbitrary world point, marched with the cliff's own routine. Added
+   in round 17 because "verify the light before you commit to a berth" was a check no handle
+   could perform: round 11 found the first pair of berths dark only after building on them,
+   and the only exposed probe, `__navShadow`, walks the beach. A berth is a point in the
+   water, so the probe has to take one. */
+window.__navSunAt = (x, y, z) => +sunVisAt(x, Math.max(y, 0.05), z).toFixed(4);
+window.__navYachtMirror = () => yachtMirror;
 /* Both boats as built, with every dimension the specification pins, the berth each
    one lies in, the measured depth under its keel and the anchor rode's own solution.
    Depth is read from the same bathymetry the bed is baked from, so "2.0 m under the
