@@ -8556,8 +8556,17 @@ function idStats(){
               wreck: 0, wreckHold: 0, wreckPaint: 0, wreckSun: 0 };
   /* Per boat: every pixel, the glossy-topside class on its own, the teak on its own,
      and the rig on its own. A clause on `yacht*Hull` is then an assertion about the
-     hull and not about a mast that happens to cross the frame. */
-  const yc = [{ all: 0, hull: 0, deck: 0, rig: 0, sun: 0 }, { all: 0, hull: 0, deck: 0, rig: 0, sun: 0 }];
+     hull and not about a mast that happens to cross the frame.
+     `hullSun` is the topside's own lit count and it is separate from `sun` for the
+     reason round 22 measured: `sun` is every class, and a flush teak deck lies flat
+     under a 45 deg sun so it is lit at every camera angle there is. Two passing
+     candidates on `yacht-large`, a 15 m lens at 50 m and a 3.5 m one at 30 m:
+     `yachtLargeSunFrac` puts the high one first, 0.6977 against 0.6155, and the
+     topside those two actually see runs the other way, 0.2917 against 0.3380. A
+     lit-side term taken off `sun` is therefore a second deck term, and the deck
+     already has one with a weight of 6. */
+  const yc = [{ all: 0, hull: 0, deck: 0, rig: 0, sun: 0, hullSun: 0 },
+              { all: 0, hull: 0, deck: 0, rig: 0, sun: 0, hullSun: 0 }];
   for (let i = 0; i < n; i++){
     const v = idBuf[i * 4];
     if (v === ID.SKY) c.sky++;
@@ -8571,10 +8580,11 @@ function idStats(){
       const a = yc[k & 1];
       a.all++;
       const cl = k >> 1;
-      if (cl === 0) a.hull++;
+      const lit = idBuf[i * 4 + 2] > 13;           // B is aSun * max(N.L, 0)
+      if (cl === 0){ a.hull++; if (lit) a.hullSun++; }
       else if (cl === 1) a.deck++;
       else if (cl === 2 || cl === 7) a.rig++;      // spars, rigging and the boom's cover
-      if (idBuf[i * 4 + 2] > 13) a.sun++;
+      if (lit) a.sun++;
     }
     else if (v === ID.WRECK){
       /* G carries the surface class scaled by 1/8, so the two classes that only exist
@@ -8692,6 +8702,12 @@ function idStats(){
     yachtLargeTop: +(yTop[1] / IDW).toFixed(5),
     yachtSmallSunFrac: yc[0].all ? +(yc[0].sun / yc[0].all).toFixed(4) : 0,
     yachtLargeSunFrac: yc[1].all ? +(yc[1].sun / yc[1].all).toFixed(4) : 0,
+    /* The share of the *topside* that takes direct light, which is the quantity the
+       bar depends on: BAR-YACHTS.md's one hull row is a lit-glossy-topside row, and
+       `__navYachtColour` can only take it off rectangles that are wholly lit topside.
+       Reported per boat and clamped to 0 when the boat is not in frame at all. */
+    yachtSmallHullSun: yc[0].hull ? +(yc[0].hullSun / yc[0].hull).toFixed(4) : 0,
+    yachtLargeHullSun: yc[1].hull ? +(yc[1].hullSun / yc[1].hull).toFixed(4) : 0,
     rimCols: +(rimCols / IDW).toFixed(4), rockCols: +(rockCols / IDW).toFixed(4),
     horizonCols: +(waterCols / IDW).toFixed(4),
     beachCols: +(beachCols / IDW).toFixed(4),
@@ -9194,13 +9210,28 @@ const FRAMINGS = {
      1014-pixel border fails on its own arithmetic rather than on the geometry. */
   'yacht-large': {
     clear: 3, yachts: true,
-    note: 'close-up: 3 m clearance, not 8. The 18.3 m boat on the three-quarter bow ' +
-          'from seaward and to the south, which is the side the sun is on at az 265: ' +
-          'the lit starboard topside with its reflection, the rig full height, the ' +
-          'anchor rode and its catenary at the stemhead, and the cliff behind.',
+    note: 'close-up: 3 m clearance, not 8. The 18.3 m boat on the three-quarter bow: ' +
+          'from FORWARD of her beam, on whichever side the sun is on - at az 265 and ' +
+          'a rest heading of 96 that is her PORT side, with the sun 21.5 deg off that ' +
+          'bow - so the frame carries the lit topside with its reflection, the rig ' +
+          'full height, the anchor rode and its catenary at the stemhead, and the ' +
+          'cliff behind. The side and the angle are solved in cands() from her own ' +
+          'heading and from SUN_DIR and asserted by yachtLargeHullSun; neither is ' +
+          'named by a literal, because a literal is what round 21 broke - it named ' +
+          'starboard, the heading went back 46 deg and made it port, and the note ' +
+          'went on saying starboard for a round.',
+    /* `yachtLargeHullSun` is the name-promise clause for the word "lit", counted in
+       pixels like every other one. Without it "the lit topside" was the only thing
+       this framing promised that nothing measured, and that is exactly what went
+       missing: the round-21 camera registered on all seven clauses with 2,038 lit
+       topside pixels against 14,022 shaded. The floor is 0.15 against a measured
+       0.2754 to 0.4057 over the whole passing set, so it is a trip-wire under the
+       geometry and not a bound the search has to work against. It is a live wire and
+       not a decoration: the round-21 camera reads 0.1281 here and now fails on it. */
     need: { yachtLarge: [0.018, 0.34], yachtLargeHull: [0.008, 1],
             yachtLargeCols: [0.26, 1], yachtLargeEdge: [0, 0.004],
-            yachtLargeTop: [0, 0.002], water: [0.10, 1], bed: [0, 0.05] },
+            yachtLargeTop: [0, 0.002], yachtLargeHullSun: [0.15, 1],
+            water: [0.10, 1], bed: [0, 0.05] },
     /* Three terms, and the third is the one that matters most to the bar. Span and hull
        area alone choose the lowest camera in the set, because a lens at deck height fills
        the frame with topside - and a flush unbroken teak deck with no step and no
@@ -9211,7 +9242,22 @@ const FRAMINGS = {
        every higher candidate and the teak came back at 0.0019 of the frame. At six the
        12-17 m band wins and the deck reads end to end. Nothing in the clause set moves
        with this weight - it decides between candidates that have all already passed. */
-    prefer: s => s.yachtLargeCols + s.yachtLargeHull + 6 * s.yachtLargeDeck,
+    /* Round 22 adds the fourth, and the round exists because there were only three.
+       Span, hull area and teak are all satisfied by a camera looking at the shaded
+       half of a lit side, so nothing in this expression could tell the search that a
+       hull it had turned into a silhouette was the wrong answer; it took the darkest
+       of its four offsets and every clause passed. The term is the topside's own lit
+       share and not `yachtLargeSunFrac` - see the note in idStats on why the all-class
+       figure is a second deck term. Weight 1.0, and the number is read off the search
+       rather than chosen: over the 35 candidates that pass, span runs 0.2687-0.4094 and
+       the lit share 0.2754-0.4057, two ranges of 0.141 and 0.130, so at 1.0 the light
+       is worth about what the length is worth. Swept from 0 to 2 in steps of 0.01 the
+       pick moves exactly once, at 0.92: below it the search takes the 20.55 deg camera
+       at a lit share of 0.2944, at or above it the 47.95 deg camera at 0.4057, and
+       nothing else in the set is ever chosen. 1.0 is the first round number past that
+       flip, so the term decides the trade it was added to decide and no other. */
+    prefer: s => s.yachtLargeCols + s.yachtLargeHull + 6 * s.yachtLargeDeck
+               + 1.0 * s.yachtLargeHullSun,
     cands(){
       const o = [];
       /* Rebuilt around the arithmetic the top-edge clause exposes. The rig stands 26.9 m
@@ -9234,18 +9280,68 @@ const FRAMINGS = {
          own horizontal bearing is positive. At az 265 with her old heading that was the
          starboard side and the note above says so; at heading 142 it still is, and it would
          stay right if either the heading or the sun moved again. */
+      /* Round 22: the OFFSET off that beam is now derived too, and half a solve is what
+         round 21 cost. The side was solved and the angle was four literals - [-35, -15,
+         +5, +25], three of them abaft the beam - so when the heading went back from 142
+         to 96 the search kept the lit side and took the shaded half of it: 35 degrees
+         abaft the beam, 2,038 lit topside pixels against 14,022 shaded, hull B/R 1.547
+         against the bar's 1.216, `decilesInBand` 0, and not one 22x9 rectangle of pure
+         lit topside anywhere in the frame for `__navYachtColour` to read. A framing whose
+         note promises a three-quarter BOW cannot carry a candidate list that is three
+         quarters stern.
+
+         `sunFwd` is where the sun stands in her own frame: the angle off the lit beam,
+         positive toward the bow. At az 265 and heading 96 it is +68.50 deg - her bow
+         bears 286.5 and the sun 265, so the sun is 21.5 deg off her PORT bow, and the
+         beam this code solves as lit dots to exactly -1 with her starboard vector - so
+         the lit half of the lit side is the FORWARD half and every offset abaft the beam
+         looks at topside that has already turned out of the light. Swept at 30 m, py 7,
+         fov 50, `yachtLargeHullSun` runs 0.1281 at -35 deg, 0.1808 at -15, 0.2383 at +5,
+         0.3112 at +25 and 0.5249 at +70: monotone in the offset, and the four literals
+         it replaces sat on the bottom of it.
+
+         The cameras then stand on the arc from her beam to `sunFwd`, at its quarter
+         points, and both ends are hers rather than typed: the beam is where a
+         three-quarter view starts, and past the sun's own offset the camera is between
+         the sun and the boat, where the topside flattens into front light and the length
+         stops reading - measured, span falls under the 0.26 floor by +62 deg. The arc is
+         clamped into (0, pi/2] instead of being allowed to run aft, so a future sun
+         standing abaft her beam collapses this onto the beam and registers a visibly
+         beam-on framing rather than quietly delivering a stern quarter under a note that
+         promises a bow. At the current heading the four offsets are 20.55, 34.25, 47.95
+         and 61.65 degrees; 35 of the 384 candidates pass, 20 of them at 20.55, 12 at
+         34.25, 3 at 47.95 and none at 61.65, where span has fallen to 0.2375 against a
+         0.26 floor.
+
+         What the repair costs, measured and stated rather than left for a critic. The
+         three-level key's middle tier - clears every bound by 15 % of its own span - is
+         now reached by NONE of the 35, best score 0.134, where the round-21 camera
+         reached 0.165. The binding clause is `yachtLarge` in [0.018, 0.34] and the
+         mechanism is the boat's own rig: a bow quarter foreshortens 18.3 m of hull while
+         26.9 m of mast still has to fit the frame, so area falls to 0.0342 where a beam
+         view held 0.0445, and every camera that buys the area back crops the rig -
+         measured, d 28 at fov 50 lifts area to 0.046 and puts 0.00313 of the top row on
+         the mast against a 0.002 bound, and d 26 lifts it to 0.055 and does the same.
+         Tier 2 is out of reach of a three-quarter bow view of this boat, and it is an
+         ordering tier and not a gate: the winner stands at 0.0342 against a 0.018 floor,
+         which is 90 % clear of it, and the number is small only because the clause's
+         far ceiling sets the scale it is normalised by. */
       const S = YACHTS[1];
       const h = Math.PI / 2 + THREE.MathUtils.degToRad(S.yawOffDeg);
       const bx = Math.cos(h), bz = -Math.sin(h);                        // bow direction, world xz
       const mx = S.x - bx * S.loa * 0.5, mz = S.z - bz * S.loa * 0.5;   // midships
       let nx = bz, nz = -bx;                                            // one of the two beams
       if (nx * SUN_DIR.x + nz * SUN_DIR.z < 0){ nx = -nx; nz = -nz; }   // take the lit one
+      const sunFwd = Math.atan2(SUN_DIR.x * bx + SUN_DIR.z * bz,
+                                SUN_DIR.x * nx + SUN_DIR.z * nz);
+      const fwd = Math.min(Math.max(sunFwd, 0), Math.PI / 2);
+      const arc = [0.30, 0.50, 0.70, 0.90].map(k => fwd * k);
       for (const d of [30, 40, 50, 58])
-        for (const aDeg of [-35, -15, 5, 25])        // degrees off the beam, positive toward the bow
+        for (const a of arc)                         // radians off the beam, toward the bow
           for (const py of [3.5, 7.0, 11.0, 15.0])
             for (const fov of [34, 42, 50])
               for (const ty of [11, 15]){
-                const a = THREE.MathUtils.degToRad(aDeg), c = Math.cos(a), s = Math.sin(a);
+                const c = Math.cos(a), s = Math.sin(a);
                 const dx = nx * c + bx * s, dz = nz * c + bz * s;
                 o.push({ p: [mx + dx * d, py, mz + dz * d], t: [mx, ty, mz], fov });
               }
@@ -9329,7 +9425,8 @@ function placeFramings(){
                               yachtSmallCols: 0, yachtLargeCols: 0,
                               yachtSmallEdge: 1, yachtLargeEdge: 1,
                               yachtSmallTop: 1, yachtLargeTop: 1,
-                              yachtSmallSunFrac: 0, yachtLargeSunFrac: 0 };
+                              yachtSmallSunFrac: 0, yachtLargeSunFrac: 0,
+                              yachtSmallHullSun: 0, yachtLargeHullSun: 0 };
       const j = judge(fr, st, r.clr);
       const pref = r.stats ? (fr.prefer ? fr.prefer(st) : 0) : -1;
       /* Three-level key. A candidate sitting 0.006 of a bound away from failure is
