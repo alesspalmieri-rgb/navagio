@@ -15745,6 +15745,68 @@ window.__navRegress = function (){
   skyDome.position.copy(_pinSky);
   return out;
 };
+/* ---- __navFrames: the frame budget's own instrument -------------------------------
+   CONVENTIONS asks every round for a bracketed A-B-A frame cost and lists `__navTick`
+   among the handles the measurement path needs and does not have. `requestAnimationFrame`
+   is suspended inside a builder, so the render loop cannot be driven from one at all and
+   every round so far has had to price its item off something that renders for another
+   reason. This drives `n` frames in exactly the order `frame()` drives them - reflection,
+   submerged image, main pass - at one framing and one advancing clock, and calls
+   `gl.finish()` after each so the number is the frame's own cost and not the queue's.
+
+   The median and not the mean is the frame cost: the first frames of any run pay for
+   pipeline warm-up and for whatever else this host is doing, and CONVENTIONS records the
+   same build swinging 15 to 37 ms as a screen-sharing agent comes and goes. Both are
+   returned, with the deciles, so a bracket's own drift is visible rather than assumed.
+
+   It changes nothing: the camera, the clock, the pose and the sky's position are all put
+   back, exactly as `__navRegress` puts them back. */
+window.__navFrames = function (n, name, dt){
+  const N = Math.max(1, n || 30);
+  const step = dt === undefined ? 1 / 60 : dt;
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const gl = renderer.getContext();
+  const sp = camera.position.clone(), st = controls.target.clone();
+  const sf = camera.fov, sa = camera.aspect, sT = waterMat.uniforms.uTime.value;
+  const sSky = skyDome.position.clone();
+  camera.position.fromArray(pr.p); controls.target.fromArray(pr.t);
+  camera.fov = pr.fov; camera.aspect = renderer.domElement.width / renderer.domElement.height;
+  camera.updateProjectionMatrix(); updatePixScale();
+  camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+  skyDome.position.copy(camera.position);
+  const ms = [];
+  let calls = 0, tris = 0;
+  for (let i = 0; i < N; i++){
+    const t = sT + i * step;
+    const t0 = performance.now();
+    waterMat.uniforms.uTime.value = t;
+    seaFloorMat.uniforms.uTime.value = t;
+    updateYachts(t); updateFish(t);
+    renderer.info.reset();
+    waterMeshes[0].visible = waterMeshes[1].visible = false;
+    renderReflection();
+    waterMeshes[0].visible = waterMeshes[1].visible = true;
+    renderSubmerged();
+    renderer.render(scene, camera);
+    gl.finish();
+    ms.push(performance.now() - t0);
+    calls = renderer.info.render.calls; tris = renderer.info.render.triangles;
+  }
+  camera.position.copy(sp); controls.target.copy(st);
+  camera.fov = sf; camera.aspect = sa; camera.updateProjectionMatrix(); updatePixScale();
+  camera.lookAt(controls.target);
+  waterMat.uniforms.uTime.value = sT; seaFloorMat.uniforms.uTime.value = sT;
+  updateYachts(sT); updateFish(sT);
+  skyDome.position.copy(sSky);
+  renderer.info.reset();
+  const q = ms.slice().sort((a, b) => a - b);
+  const at = f => +q[Math.min(N - 1, Math.floor(N * f))].toFixed(3);
+  return { framing: name, frames: N, drawCalls: calls, triangles: tris,
+           meanMs: +(ms.reduce((a, b) => a + b, 0) / N).toFixed(3),
+           medianMs: at(0.5), p10Ms: at(0.1), p90Ms: at(0.9),
+           firstMs: +ms[0].toFixed(3) };
+};
+
 /* The diff itself, so a builder reports a comparison rather than two dumps. Values are
    compared as strings, which is exact for everything `put` writes: numbers are already
    rounded to a fixed number of places on the way in. */
