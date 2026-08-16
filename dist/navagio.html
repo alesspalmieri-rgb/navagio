@@ -5774,8 +5774,33 @@ let floraMesh = null, floraStats = null;
    includes it for causticNet, so it has to be initialised before this const is evaluated.
    WaterSurface still owns every one of these fields; what SeaFloor takes is the caustic
    net and nothing else, and it takes it through the same function the surface calls. */
+/* ---- round 32: the tide, and it lives in GLSL_WAVE because the datum is the surface's
+   ------------------------------------------------------------------------------------
+   BRIEF's control list asks for "tide depth" and the panel had six rows without it. A tide
+   is not a second water model: it is one number added to the still-water datum, and every
+   consequence follows from `surfaceField` because `surfaceField` is the ONE authority for
+   the height of the sea in this page - the water's own vertex and fragment stages, the
+   seafloor, the people's waterline split and the id pass all call it and nothing else.
+
+   So `uTide` is declared HERE, at the top of the string those four materials share, and it
+   is added in exactly two places inside `surfaceField`: to the height, and to the depth the
+   swell shoals on. Everything downstream - the run-up's `shoreW` and `sSea` gates, the
+   surface's discard against the bed, the water column the submerged pass integrates, the
+   colour's own depth bins - reads one of those two and moves with them for free.
+
+   Range +-0.35 m, which is the honest figure for this coast rather than a slider that
+   looks dramatic: the Ionian is microtidal, the astronomical spring range at Zakynthos is
+   of order 0.2-0.3 m, and the extra is meteorological. At the shore that is not small -
+   the bank runs at a constant 0.28 slope, so 0.35 m of datum is 1.25 m of ground, and at
+   `shore-band`'s 33 px/m the waterline travels 41 px.
+
+   0 is the shipped default and it is a BIT-EXACT no-op, on the same rule round 29's rain
+   set: `x + 0.0` and `max(0.0, x + 0.0)` are exact in IEEE 754, so a build with this
+   uniform at rest renders the identical frame to one without it. `__navRegress()` either
+   side of this round is the proof. */
 const GLSL_WAVE = /* glsl */`
 uniform vec4 uSwell[4];
+uniform float uTide;
 float tanh_(float x){ float e = exp(-2.0 * x); return (1.0 - e) / (1.0 + e); }
 float sinh_(float x){ return 0.5 * (exp(x) - exp(-x)); }
 
@@ -5810,7 +5835,8 @@ void swellSum(vec2 p, float t, float hd, vec2 bgrad, out float hh, out vec2 dd){
 void surfaceField(vec2 p, float t, float geoAmp, out float h, out vec2 grad, out float depthRaw){
   vec4 ws = waveAt(p);
   vec2 bg = ws.xy;
-  depthRaw = max(0.0, -bathyAt(p).x);
+  // round 32: the tide raises the datum, so the water over a fixed bed is deeper by it
+  depthRaw = max(0.0, -bathyAt(p).x + uTide);
   float hh; vec2 dd;
   swellSum(p, t, ws.z, bg, hh, dd);
   float sSea = depthRaw / 0.28;
@@ -5822,7 +5848,10 @@ void surfaceField(vec2 p, float t, float geoAmp, out float h, out vec2 grad, out
   // at the shore stops matching the height the same phase produces
   vec2 dth = 0.34 * normalize(bg + vec2(1e-5)) / 0.28 * 0.28 + vec2(0.0080 + 0.008736 * cos(0.0208 * p.x + 0.7), 0.0);
   dd += amp * runupShapeD(th) * dth;
-  h = hh * geoAmp; grad = dd * geoAmp;
+  /* The tide is added OUTSIDE geoAmp, which is the swell's own envelope and fades to
+     zero at the skirt. A tide inside it would raise the cove and leave the open sea at the
+     old datum, which is a 0.35 m step at the mouth; a real tide raises the whole ocean. */
+  h = hh * geoAmp + uTide; grad = dd * geoAmp;
 }
 
 // ---- capillary/chop ripple field: slope for the normal, Laplacian for caustics ----
@@ -5972,11 +6001,42 @@ const WAKE_BOUND = { value: new THREE.Vector4(0, 0, 0, 0) };
    at 1 and at 0 with a boat under way. At 1 the term is live; at 0 `wakeLapAt` returns
    0.0 and `lap += 0.0` restores the pre-round net exactly. */
 const CAUS_WAKE = { value: 1 };
+/* ---- round 32: the caustic-strength control, and where it is allowed to act ----------
+   BRIEF's control list pairs "water clarity and caustic strength" and the panel shipped the
+   first without the second. The gain belongs on the NET and not on the wave field: the
+   bands that build `lap` are the same ones the surface normal and the glitter are built
+   from, so scaling them would move the sparkle and the slope statistics as well, which is
+   a different control wearing this one's label.
+
+   `causApply` therefore scales the net's DEVIATION FROM ONE, which is the whole of what a
+   caustic is: 1.0 is no light redistributed, and round 29 measured that the net adds no
+   light at all - water mean luminance 177.884 on against 177.889 off - so scaling the
+   deviation keeps that property at every setting.
+
+   The branch is a uniform branch and it exists to make 1.0 EXACT rather than approximate.
+   `1.0 + (x - 1.0) * 1.0` is not the identity in IEEE 754 for x outside [0.5, 2], and this
+   net clamps to [0.36, 2.7]. Round 29's rain took the same shape for the same reason.
+
+   Declared in GLSL_WAKE, which is the string concatenated into exactly the two fragment
+   shaders that call `causticNet` - see the note above. It is not put inside `causticNet`
+   itself: that function lives in GLSL_WAVE, four materials include GLSL_WAVE for
+   `surfaceField` alone, and a uniform declared there is a uniform they all carry. */
+const CAUS_GAIN = { value: 1 };
+/* The tide's shared value object. One instance, held by reference by every material that
+   includes GLSL_WAVE and by the two JS paths that float a body - `ySwellAt` for the hulls
+   and `pplRunupY` for the swimmers - so a slider cannot leave a hull in one sea and the
+   shader in another. */
+const TIDE_U = { value: 0 };
 const GLSL_WAKE = /* glsl */`
 uniform vec4 uWakeA[${WATER_WAKE_MAX}];
 uniform vec4 uWakeB[${WATER_WAKE_MAX}];
 uniform vec4 uWakeBound;
 uniform float uCausWake;
+uniform float uCausGain;
+float causApply(float net){
+  if (uCausGain == 1.0) return net;
+  return 1.0 + (net - 1.0) * uCausGain;
+}
 /* The Laplacian of the wake's own surface, at the point the sun ray enters.
 
    It is not a second model of the wake: wakeSlope already computes the gradient of
@@ -6096,6 +6156,10 @@ const seaFloorMat = new THREE.ShaderMaterial({
     uWakeB:  { value: WATER_WAKE_B },
     uWakeBound: WAKE_BOUND,
     uCausWake:  CAUS_WAKE,
+    // round 32, both shared by reference: the panel moves one object and every material
+    // that draws water or the ground under it moves with it.
+    uCausGain: CAUS_GAIN,
+    uTide:     TIDE_U,
     uSwell:  { value: [new THREE.Vector4(0, 0, 40, 0), new THREE.Vector4(0, 0, 40, 0),
                        new THREE.Vector4(0, 0, 40, 0), new THREE.Vector4(0, 0, 40, 0)] }
   },
@@ -6124,7 +6188,10 @@ const seaFloorMat = new THREE.ShaderMaterial({
       vec3 alb = bedAlbedo(p, bs.y, bs.z, blur, max(dist0 * uPixScale, 0.006));
       vec3 nb = normalize(vec3(-ws.x, 1.0, -ws.y));
       // shingle wetted by the swash: darker, glossier, disturbed pebbles in the backwash
-      float age = wetAge(p.x, vW.y, uTime);
+      /* Round 32: the wet band is measured against the SWASH's datum, so a raised tide has
+         to lower the bank height handed to wetAge by the same amount - otherwise the
+         waterline moves and the darkening it leaves behind stays where the old one was. */
+      float age = wetAge(p.x, vW.y - uTide, uTime);
       float wet = exp(-age / 22.0);
       float fresh = exp(-age / 1.5);
       /* The dry beach. Everything in this block is gated on vBeach, the per-vertex
@@ -6332,8 +6399,8 @@ const seaFloorMat = new THREE.ShaderMaterial({
            because two of causticNet's three callers want a different answer. It is two
            multiplies and it repeats the one line causticNet computes for itself. */
         vec2 entU = p - srU.xz * (depth / (-srYU));
-        float caus = causticNet(p, depth, uTime, fpbU,
-                                ws.w, srU.xz, srYU, wakeLapAt(entU, fpbU));
+        float caus = causApply(causticNet(p, depth, uTime, fpbU,
+                                ws.w, srU.xz, srYU, wakeLapAt(entU, fpbU)));
         vec3 wallFill = vec3(0.620, 0.585, 0.510) * (1.0 - bs.w) * 0.80;
         vec3 litU = alb * (uSunIrr * ndlU * caus * exp(-uExt * sunPath) * ws.w
                          + (uSkyIrr * bs.w + uBounce * 0.32 + wallFill * 0.75) * 0.75);
@@ -6749,7 +6816,9 @@ const waterMat = new THREE.ShaderMaterial({
        whole term returns on a uniform branch before it reads anything. Held by reference
        off the world's one rain switch, so a frame cannot rain on the rock and not on the
        water. */
-    uRain: RAIN_U
+    uRain: RAIN_U,
+    uCausGain: CAUS_GAIN,          // round 32, shared
+    uTide:     TIDE_U              // round 32, shared
   },
   vertexShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
     varying vec3 vW;
@@ -7120,8 +7189,8 @@ const waterMat = new THREE.ShaderMaterial({
              literal 0.0 and lap += 0.0 leaves the pre-round net exactly. */
           float fpM = fp * 1.6;
           vec2 entM = bpM.xz - srU.xz * (dM / (-srYU));
-          float causM = causticNet(bpM.xz, dM, uTime, fpM, bwM.w, srU.xz, srYU,
-                                   wakeLapAt(entM, fpM));
+          float causM = causApply(causticNet(bpM.xz, dM, uTime, fpM, bwM.w, srU.xz, srYU,
+                                   wakeLapAt(entM, fpM)));
           vec3 litM = albM * (uSunIrr * ndlM * causM * exp(-uExt * (dM / (-srYU))) * bwM.w
                             + (uSkyIrr * bbM.w + uBounce * 0.32 + wallFill * 0.75) * 0.75);
           mir = litM * exp(-uExt * tM) + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * tM));
@@ -7192,8 +7261,8 @@ const waterMat = new THREE.ShaderMaterial({
            surface. At the shipped default with nothing under way wakeLapAt returns a
            literal 0.0 on a uniform branch and lap += 0.0 is arithmetically absent. */
         vec2 cEnt = bp.xz - sr.xz * (bDepth / (-srY));
-        float caustic = causticNet(bp.xz, bDepth, uTime, fpb, sunVis, sr.xz, srY,
-                                   wakeLapAt(cEnt, fpb));
+        float caustic = causApply(causticNet(bp.xz, bDepth, uTime, fpb, sunVis, sr.xz, srY,
+                                   wakeLapAt(cEnt, fpb)));
 
         /* 7.5 m and not 5.0. This is the depth softening of the bed's own grain, and at 5 m it
            was taking 0.41 of it away over a 4.5 m shelf — on top of a footprint filter that
@@ -7830,9 +7899,9 @@ function renderSubmerged(cam){
   renderer.setClearColor(0x000000, 0.0);
   renderer.setRenderTarget(subTarget);
   renderer.clear(true, true, false);
-  /* Cleared and not drawn once the lens is under the surface. The same six meshes are in
-     the main pass then - see `syncUnder` - and drawing them here as well would be the same
-     objects twice for six draw calls. The clear is what makes the skip safe: every texel
+  /* Cleared and not drawn once the lens is under the surface. The same seven meshes are in
+     the main pass then - six to round 27 and the urchins since round 32, see `syncUnder` -
+     and drawing them here as well would be the same objects twice for seven draw calls. The clear is what makes the skip safe: every texel
      reads coverage 0, so a front-facing trough that still samples uSub gets the identity
      mix rather than a stale image of where the fish were when the lens went under. */
   if (!uwDirect) renderer.render(scene, c);
@@ -9763,7 +9832,11 @@ function ySwellAt(x, z, t){
     const cc = A * k * Math.cos(ph);
     ddx += cc * dx; ddz += cc * dz;
   }
-  return { h: hh, gx: ddx, gz: ddz };
+  /* Round 32. `ySwellAt` is the heave every floating body in this page takes - the two
+     Wallys, the fleet, the small craft - and `surfaceField` adds `uTide` to the height it
+     draws, so the same number has to be added here or a raised tide would put every hull
+     under the surface it floats on. `TIDE_U` is the one object both read; 0 is exact. */
+  return { h: hh + TIDE_U.value, gx: ddx, gz: ddz };
 }
 
 /* ---- the pose. Both boats lie to their anchors: they yaw about the stemhead,
@@ -12202,6 +12275,296 @@ const GLSL_TURTLE_F = /* glsl */`
              shellAboveBedMinM: +bedMin.toFixed(2),
              clearToWreckAndHullsMinM: +clearMin.toFixed(2),
              movedBetweenClocksM: +moved.toFixed(2), at };
+  };
+})();
+
+/* ---------------------------------------------------------------------
+   9.7  URCHINS  (owns the sea urchins on the bed, and nothing else)
+   ---------------------------------------------------------------------
+
+   BRIEF: "urchins in crevices". Absent from every round to 31, and the arithmetic says it
+   should not have been.
+
+   ---- what earns a triangle, measured at 1440 x 841 on the registered framings ----------
+   An urchin is a test 0.045-0.070 m across carrying spines 0.015-0.030 m long, so the
+   drawn animal is 0.09-0.13 m tip to tip. Pixels per metre is f_y / range with
+   f_y = 420.5 / tan(fov/2), and the framings that carry bed inside 30 m are:
+
+     fish-damsel      f_y 1375.4, bed at  7.0 m  -> 196 px/m  -> a 0.11 m animal is 22 px
+     fish-smelt       f_y 1569.3, bed at  7.2 m  -> 218        -> 24 px
+     loggerhead       f_y 1466.5, bed at 14.8 m  ->  99        -> 11 px
+     snorkellers      f_y 1466.5, bed at  8.3 m  -> 177        -> 19 px
+     below-surface    f_y  944.5, bed at 30.0 m  ->  31        ->  3.5 px
+     paddleboard      f_y 1095.4, bed at 24.0 m  ->  46        ->  5.0 px
+     shelf-caustics   f_y 1155.3, bed at 34.0 m  ->  34        ->  3.7 px
+     deep-basin       f_y  728.3, bed at 90 m    ->   8.1      ->  0.9 px
+     cove-basin       f_y  600.5, bed at 250 m   ->   2.4      ->  0.27 px
+
+   Six framings clear a pixel and two of them clear twenty, so this is the round-15 case
+   and not the round-7 one. The two wide framings are BELOW a pixel and the answer to them
+   is the honest one: nothing is done for them, the animal is simply too small to be seen
+   from 250 m and no amount of geometry changes that.
+
+   ---- where they go, and it is the rendered bed that decides ---------------------------
+   Paracentrotus lividus is the Mediterranean's rock-shelf urchin: hard substrate, 0 to
+   about 20 m, most abundant in the first five, and it WEDGES - the crevice is the animal's
+   whole anti-predator and anti-swell strategy, which is why the brief says "in crevices"
+   rather than "on the bed".
+
+   So a site is not chosen by taste and not by where a camera happens to point. It is a
+   local minimum of `bedAt` - the bed the mesh is actually displaced by, not the smooth
+   field under it - that has a block edge standing over it: the point is within 0.06 m of
+   the lowest of six neighbours on a 0.6 m ring, and the highest of those six stands at
+   least 0.08 m above it. Against a 0.11 m animal an 0.08 m step is real shelter. Depth
+   0.8-14 m, sea only, and sites are spaced so two clumps never merge into a carpet.
+
+   Each site then carries a CLUMP, because that is how they occur, and the clump's own
+   radius is small enough that it reads as one crevice's worth of animals.
+
+   ONE geometry, ONE material, ONE instanced draw call, on SUBMERGED_LAYER so round 23's
+   composite carries it up the same water column as the fish and the turtle. Static: the
+   instance matrices are written once at build and never again, so this costs nothing per
+   frame beyond its own call.
+   --------------------------------------------------------------------- */
+let urchinMesh = null, urchinStats = null;
+const URCHIN_MAX = 560;
+/* Dark and slightly purple, and it is declared rather than smuggled: CONVENTIONS pins
+   ROCK warm at B/R <= 0.80 at every light level, and this is an animal and not rock.
+   Paracentrotus lividus is dark violet to olive-brown and Arbacia lixula is jet black;
+   the test below is the violet at B/R 1.16 and the spines are the same tone taken down,
+   which is what a spine canopy over a test looks like. Both are far darker than anything
+   else on the bed - linear luminance 0.045 against the pale pebble's 0.83 - so what they
+   contribute to a frame is a dark speck, which is what an urchin is. */
+const URCHIN_TEST  = new THREE.Color(0.0500, 0.0440, 0.0580);
+const URCHIN_SPINE = new THREE.Color(0.0330, 0.0300, 0.0410);
+const GLSL_URCHIN_V = /* glsl */`
+  attribute vec3 aUCol;
+  varying vec3 vP; varying vec3 vN; varying vec3 vUC;
+  void main(){
+    vec4 wp = instanceMatrix * vec4(position, 1.0);
+    vP = wp.xyz;
+    vN = normalize((instanceMatrix * vec4(normal, 0.0)).xyz);
+    vUC = aUCol;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }`;
+const GLSL_URCHIN_F = /* glsl */`
+  varying vec3 vP; varying vec3 vN; varying vec3 vUC;
+  void main(){
+    vec3 N = normalize(vN);
+    if (!gl_FrontFacing) N = -N;
+    // the same refracted sun the fish, the turtle and the swimmers take, then round 23's
+    // own column. Nothing here is a second water model.
+    vec3 sr = refract(-uSunDir, vec3(0.0, 1.0, 0.0), 1.0 / 1.34);
+    vec3 sd = normalize(vec3(sr.x, min(sr.y, -0.30), sr.z));
+    float ndl = max(dot(N, -sd), 0.06);
+    gl_FragColor = vec4(subColumn(vP, clamp(vUC, 0.0, 1.0), ndl, vec3(0.0)), 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    gl_FragColor.a = 1.0;
+  }`;
+(function buildUrchins(){
+  const t0 = performance.now();
+  /* ---- the geometry. A six-sided test with a domed top, and twelve spines as open
+     three-sided pyramids. 6 + 6 + 36 = 48 triangles, and the number comes off the pixel
+     table above: at the 22 px the closest framing gives, a facet of the test spans 11 px
+     and a spine is 4 px long, so a thirteenth spine would land inside a pixel already
+     covered. The underside is closed because an urchin in a crevice is seen from above
+     and from the side and a hollow shell reads as a hole when it is not. ---- */
+  const P = [], NRM = [], C = [], I = [];
+  const push = (x, y, z, nx, ny, nz, col) => {
+    P.push(x, y, z); NRM.push(nx, ny, nz); C.push(col.r, col.g, col.b);
+    return P.length / 3 - 1;
+  };
+  const R = 0.028, H = 0.021;                    // test radius and dome height, metres
+  const SEG = 6;
+  const apex = push(0, H, 0, 0, 1, 0, URCHIN_TEST);
+  const base = push(0, 0, 0, 0, -1, 0, URCHIN_TEST);
+  const ring = [], ringD = [];
+  for (let k = 0; k < SEG; k++){
+    const a = k / SEG * Math.PI * 2, cx = Math.cos(a), cz = Math.sin(a);
+    ring.push(push(cx * R, H * 0.34, cz * R, cx * 0.82, 0.57, cz * 0.82, URCHIN_TEST));
+    ringD.push(push(cx * R * 0.86, 0, cz * R * 0.86, cx * 0.62, -0.79, cz * 0.62, URCHIN_TEST));
+  }
+  for (let k = 0; k < SEG; k++){
+    const j = (k + 1) % SEG;
+    I.push(apex, ring[k], ring[j]);              // dome
+    I.push(base, ringD[j], ringD[k]);            // sole
+  }
+  /* The spines. Twelve directions on two rings - eight round the equator raked up, four
+     over the crown - each a three-sided pyramid whose base sits on the test. Lengths and
+     rakes are fixed rather than random per spine: the variation that matters at 22 px is
+     between ANIMALS, and that is carried by the instance scale. */
+  const SPIN = [];
+  for (let k = 0; k < 8; k++){
+    const a = (k + 0.5) / 8 * Math.PI * 2;
+    SPIN.push([Math.cos(a) * 0.86, 0.51, Math.sin(a) * 0.86, 0.030]);
+  }
+  for (let k = 0; k < 4; k++){
+    const a = k / 4 * Math.PI * 2 + 0.4;
+    SPIN.push([Math.cos(a) * 0.42, 0.91, Math.sin(a) * 0.42, 0.026]);
+  }
+  for (const [dx, dy, dz, len] of SPIN){
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    const d = [dx / dl, dy / dl, dz / dl];
+    const up = Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+    let e1 = [d[1]*up[2] - d[2]*up[1], d[2]*up[0] - d[0]*up[2], d[0]*up[1] - d[1]*up[0]];
+    const l1 = Math.hypot(e1[0], e1[1], e1[2]) || 1;
+    e1 = [e1[0]/l1, e1[1]/l1, e1[2]/l1];
+    const e2 = [d[1]*e1[2] - d[2]*e1[1], d[2]*e1[0] - d[0]*e1[2], d[0]*e1[1] - d[1]*e1[0]];
+    const o = [d[0] * R * 0.72, H * 0.34 + d[1] * R * 0.42, d[2] * R * 0.72];
+    const tip = push(o[0] + d[0]*len, o[1] + d[1]*len, o[2] + d[2]*len, d[0], d[1], d[2],
+                     URCHIN_SPINE);
+    const rr = 0.0035, b = [];
+    for (let k = 0; k < 3; k++){
+      const a = k / 3 * Math.PI * 2, ca = Math.cos(a) * rr, sa = Math.sin(a) * rr;
+      b.push(push(o[0] + e1[0]*ca + e2[0]*sa, o[1] + e1[1]*ca + e2[1]*sa,
+                  o[2] + e1[2]*ca + e2[2]*sa,
+                  e1[0]*Math.cos(a) + e2[0]*Math.sin(a),
+                  e1[1]*Math.cos(a) + e2[1]*Math.sin(a),
+                  e1[2]*Math.cos(a) + e2[2]*Math.sin(a), URCHIN_SPINE));
+    }
+    for (let k = 0; k < 3; k++) I.push(b[k], b[(k + 1) % 3], tip);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(NRM, 3));
+  geo.setAttribute('aUCol', new THREE.Float32BufferAttribute(C, 3));
+  geo.setIndex(I);
+  const triPer = I.length / 3;
+
+  /* ---- the crevice search. Deterministic: one LCG, one seed, so the population is the
+     same on every reload and a regression diff means something. ---- */
+  let _s = 20260816 >>> 0;
+  const rnd = () => (_s = (Math.imul(_s, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const rr2 = (a, b) => a + (b - a) * rnd();
+  const RING_R = 0.60, STEP_MIN = 0.08, SLACK = 0.06;
+  const CO = [];
+  for (let k = 0; k < 6; k++){
+    const a = k / 6 * Math.PI * 2;
+    CO.push([Math.cos(a) * RING_R, Math.sin(a) * RING_R]);
+  }
+  const sites = [];
+  const SITE_MIN = 2.4;                          // metres between clumps
+  let tried = 0, inBand = 0;
+  for (let i = 0; i < 120000 && sites.length < 112; i++){
+    const x = -175 + 350 * rnd(), z = -175 + 350 * rnd();
+    tried++;
+    if (!inSea(x, z)) continue;
+    const c = bedAt(x, z), d = -c;
+    if (d < 0.8 || d > 14) continue;
+    inBand++;
+    let hi = -1e9, lo = 1e9;
+    for (const o of CO){
+      const b = bedAt(x + o[0], z + o[1]);
+      if (b > hi) hi = b; if (b < lo) lo = b;
+    }
+    if (!(c <= lo + SLACK && hi - c >= STEP_MIN)) continue;
+    let near = false;
+    for (const s of sites) if (Math.hypot(s.x - x, s.z - z) < SITE_MIN){ near = true; break; }
+    if (near) continue;
+    sites.push({ x, z, y: c, stepM: hi - c, depthM: d,
+                 wallDistM: wallDist(x, z) });
+  }
+  /* ---- the clumps. Three to seven animals inside 0.42 m of the site, each one dropped
+     onto the bed it stands on and tilted with the local bed normal, because an urchin on
+     a sloping block sits on the block and not on the horizontal. ---- */
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3();
+  const UP = new THREE.Vector3(0, 1, 0), NV = new THREE.Vector3(), PV = new THREE.Vector3();
+  const inst = [];
+  let dMin = 1e9, dMax = -1e9, sizeMin = 1e9, sizeMax = -1e9;
+  for (const st of sites){
+    const n = Math.round(rr2(3, 7.4));
+    for (let k = 0; k < n && inst.length < URCHIN_MAX; k++){
+      const a = rnd() * Math.PI * 2, r = 0.42 * Math.sqrt(rnd());
+      const x = st.x + Math.cos(a) * r, z = st.z + Math.sin(a) * r;
+      if (!inSea(x, z)) continue;
+      const y = bedAt(x, z);
+      const dep = -y;
+      if (dep < 0.5) continue;
+      const e = 0.35;
+      const gx = (bedAt(x + e, z) - bedAt(x - e, z)) / (2 * e);
+      const gz = (bedAt(x, z + e) - bedAt(x, z - e)) / (2 * e);
+      NV.set(-gx, 1, -gz).normalize();
+      Q.setFromUnitVectors(UP, NV);
+      /* 0.78 to 1.30 of the drawn animal, which spans the 0.09-0.13 m the sources give
+         once the spines are counted. The test alone is then 0.044-0.073 m. */
+      const sc = rr2(0.78, 1.30);
+      S.set(sc, sc, sc);
+      // sunk a little into the crevice: a wedged urchin shows its crown, not its sole
+      PV.set(x, y - 0.006 * sc, z);
+      M.compose(PV, Q, S);
+      inst.push({ m: M.clone(), x, z, y, depthM: dep, scale: sc });
+      if (dep < dMin) dMin = dep; if (dep > dMax) dMax = dep;
+      const span = 0.116 * sc;
+      if (span < sizeMin) sizeMin = span; if (span > sizeMax) sizeMax = span;
+    }
+  }
+
+  const mat = new THREE.ShaderMaterial({
+    fog: false, side: THREE.DoubleSide, transparent: false, depthWrite: true,
+    uniforms: submergedUniforms(),
+    vertexShader: GLSL_COMMON + GLSL_URCHIN_V,
+    fragmentShader: GLSL_COMMON + GLSL_SUBMERGED + GLSL_URCHIN_F
+  });
+  mat.customProgramCacheKey = () => 'navUrchin1';
+  urchinMesh = new THREE.InstancedMesh(geo, mat, Math.max(1, inst.length));
+  urchinMesh.name = 'urchins';
+  urchinMesh.frustumCulled = false;
+  urchinMesh.layers.set(SUBMERGED_LAYER);
+  urchinMesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+  for (let i = 0; i < inst.length; i++) urchinMesh.setMatrixAt(i, inst[i].m);
+  urchinMesh.count = inst.length;
+  urchinMesh.instanceMatrix.needsUpdate = true;
+  urchinMesh.visible = inst.length > 0;
+  scene.add(urchinMesh);
+
+  urchinStats = {
+    species: 'Paracentrotus lividus',
+    sites: sites.length, urchins: inst.length,
+    trianglesEach: triPer, triangles: triPer * inst.length,
+    drawCalls: 1, onSubmergedLayer: true,
+    candidatesTried: tried, candidatesInDepthBand: inBand,
+    siteRule: { ringRadiusM: RING_R, minStepM: STEP_MIN, localMinSlackM: SLACK,
+                minSiteSpacingM: SITE_MIN, depthBandM: [0.8, 14] },
+    depthMinM: +dMin.toFixed(2), depthMaxM: +dMax.toFixed(2),
+    spanMinM: +sizeMin.toFixed(3), spanMaxM: +sizeMax.toFixed(3),
+    stepMinM: +Math.min(...sites.map(s => s.stepM)).toFixed(3),
+    stepMaxM: +Math.max(...sites.map(s => s.stepM)).toFixed(3),
+    wallDistMinM: +Math.min(...sites.map(s => s.wallDistM)).toFixed(1),
+    wallDistMaxM: +Math.max(...sites.map(s => s.wallDistM)).toFixed(1),
+    buildMs: Math.round(performance.now() - t0)
+  };
+  console.info('[navagio] urchins', urchinStats.urchins, 'in', urchinStats.sites,
+    'crevices | tris each', triPer, '=', urchinStats.triangles,
+    '| depth', urchinStats.depthMinM + '-' + urchinStats.depthMaxM, 'm',
+    '| span', urchinStats.spanMinM + '-' + urchinStats.spanMaxM, 'm',
+    '| crevice step', urchinStats.stepMinM + '-' + urchinStats.stepMaxM, 'm',
+    '| 1 draw call |', urchinStats.buildMs, 'ms');
+
+  /* The handle. Everything a later round or a critic can check without opening the
+     source, plus the pixel arithmetic the population was accepted on - computed from the
+     registered cameras rather than quoted from this comment, so it cannot go stale. */
+  window.__navUrchins = function (){
+    const out = Object.assign({}, urchinStats);
+    out.pxPerMetre = {};
+    for (const name in PRESETS){
+      const pr = PRESETS[name];
+      const fy = (renderer.domElement.height * 0.5) / Math.tan(pr.fov * Math.PI / 360);
+      // the nearest urchin to this camera, and what it subtends there
+      let best = 1e9, bx = 0, bz = 0;
+      for (const q of inst){
+        const d = Math.hypot(q.x - pr.p[0], q.y - pr.p[1], q.z - pr.p[2]);
+        if (d < best){ best = d; bx = q.x; bz = q.z; }
+      }
+      if (best > 400) continue;
+      out.pxPerMetre[name] = { nearestM: +best.toFixed(1),
+                               pxPerM: +(fy / best).toFixed(1),
+                               nearestSpanPx: +(fy / best * 0.116).toFixed(2),
+                               at: [+bx.toFixed(1), +bz.toFixed(1)] };
+    }
+    out.instances = inst.slice(0, 12).map(q => ({ x: +q.x.toFixed(2), z: +q.z.toFixed(2),
+      y: +q.y.toFixed(3), depthM: +q.depthM.toFixed(2), scale: +q.scale.toFixed(3) }));
+    return out;
   };
 })();
 
@@ -15928,7 +16291,8 @@ const PPL_REP_HULL = { k: 2.20, tight: 0 };
    the same surface. `geoAmp` is omitted: it is 1 everywhere inside 400 m of the cove
    centre and no person is ever outside that. */
 function pplRunupY(x, z, t){
-  const d = Math.max(0, -bedAt(x, z));
+  // round 32: the same depth the shader's `surfaceField` uses, tide included
+  const d = Math.max(0, -bedAt(x, z) + TIDE_U.value);
   const u = Math.min(1, Math.max(0, (d - 5.2) / (0.20 - 5.2)));
   const w = u * u * (3 - 2 * u);                       // smoothstep(5.2, 0.20, depth)
   if (w <= 0) return 0;
@@ -16881,7 +17245,8 @@ function pplSunShadow(){
     const m = new THREE.ShaderMaterial({
       fog: false, side: THREE.DoubleSide, transparent: false, depthWrite: true,
       uniforms: Object.assign(submergedUniforms(),
-                              { uSwell: waterMat.uniforms.uSwell, uAbove: { value: above } }),
+                              { uSwell: waterMat.uniforms.uSwell, uAbove: { value: above },
+                                uTide: TIDE_U }),
       vertexShader: GLSL_COMMON + GLSL_PPL_V,
       fragmentShader: GLSL_COMMON + GLSL_WAVE + GLSL_SUBMERGED + GLSL_PPL_F
     });
@@ -17916,7 +18281,7 @@ const idMats = (() => {
     uniforms: {
       uBathy: waterMat.uniforms.uBathy, uWave: waterMat.uniforms.uWave,
       uRegion: waterMat.uniforms.uRegion, uTime: waterMat.uniforms.uTime,
-      uSwell: waterMat.uniforms.uSwell,
+      uSwell: waterMat.uniforms.uSwell, uTide: TIDE_U,
       uFishMask: { value: null }, uIdRes: { value: new THREE.Vector2(320, 187) }
     },
     vertexShader: GLSL_COMMON + GLSL_WAVE + `
@@ -19032,6 +19397,43 @@ const FRAMINGS = {
     }
   },
 
+  /* ---- the cliff-wall glide, round 32 -------------------------------------------------
+     BRIEF's preset list asks for "cliff-wall glide past caves and talus" and it was the one
+     entry on that list with nothing behind it. It is a MOTION, so what is registered here
+     is the still at the middle of the run and the run itself is `__navGlide`, verified
+     metre by metre against the same `clearanceOf` the framing search uses.
+
+     The camera is DERIVED from the path rather than searched for independently, which is
+     round 22's rule: the candidates below are three stations of the glide at two fields of
+     view and nothing else, so a framing that registers is a framing the glide actually
+     passes through. What the search still does is the thing that matters - it either
+     verifies the clause set on a real render or it refuses to register, and a refusal is
+     visible in `__navFramings`.
+
+     Why the aim is oblique and not square at the wall: measured on 23 stations at 10 m
+     spacing, aiming across the wall returns rock 1.000 and water 0.000 at every one of
+     them, which is round 3's failure with a different camera. The aim used is the camera's
+     own position plus (+31, +16, -40) - ahead down the wall, up its face and into it - and
+     that carries rock 0.564-0.851, water 0.024-0.080 and sky 0.118-0.356 over the whole
+     run, with the beach and the bed identically absent because there is no sand on this
+     side. The clause bounds below are those measured ranges with margin. */
+  'cliff-glide': {
+    clear: 8,
+    note: 'the middle station of the cliff-wall glide, north wall, standing off 33 m with ' +
+          'the second cave mouth on the aim axis. The run itself is __navGlide, which is ' +
+          'walked at 1 m against clearanceOf; this entry is the still it is verified on.',
+    need: { rock: [0.45, 0.95], water: [0.012, 1], sky: [0.02, 1],
+            beach: [0, 0.008], bed: [0, 0.02] },
+    prefer: s => s.water,
+    cands(){
+      const o = [];
+      for (const z of [36, 26, 16])
+        for (const fov of [48, 54])
+          o.push({ p: [96, 14, z], t: [127, 30, z - 40], fov });
+      return o;
+    }
+  },
+
   /* ---- the wreck's own two framings ----------------------------------------
      Both carry name-promise clauses counted on the wreck's own id, so "the hull is
      present at a stated fraction" is an assertion and not a claim. The v2 coverage
@@ -20025,7 +20427,7 @@ const FLY_KEYS = {
    be both - as a caption under the panel's own controls, so the world still has one control
    surface. It is not a row: `condRows.length` and `actRows.length` are read by
    `__navRegress` as `cond.panelRows` and `act.panelRows` and both keep the values they had. */
-const FLY_LEGEND = 'WASD/arrows · E/Space up · Q/C down · Shift fast · drag look · Esc reset';
+const FLY_LEGEND = 'WASD/arrows · E/Space up · Q/C down · Shift fast · drag look · G cliff glide · Esc reset';
 let flying = false, flyYaw = 0, flyPitch = 0, flyShift = false, flyDragId = -1;
 let flyLastX = 0, flyLastY = 0;
 const flyCodes = new Set();
@@ -20214,9 +20616,15 @@ function flyReset(){
 }
 window.addEventListener('keydown', e => {
   flyShift = e.shiftKey;
-  if (e.code === 'Escape'){ flyReset(); return; }
+  if (e.code === 'Escape'){ glideStop(); flyReset(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;    // a browser shortcut is not a control
+  /* Round 32: G runs the cliff-wall glide, and every other control input cancels it. The
+     cancel is here rather than inside `stepGlide` because a camera that fights the reader
+     is the round-8 latch bug with a different owner. KeyG is free: FLY_KEYS owns WASD,
+     E/Q/C/Space and the arrows, and the panel owns Backquote. */
+  if (e.code === 'KeyG' && !glideOn){ glideStart(); e.preventDefault(); return; }
   if (!FLY_KEYS[e.code]) return;
+  glideStop();
   if (!flying) flyEngage();
   flyCodes.add(e.code);
   e.preventDefault();
@@ -20240,6 +20648,7 @@ window.addEventListener('blur', () => { flyCodes.clear(); flyShift = false; });
 let focusGrabs = 0;
 renderer.domElement.addEventListener('pointerdown', () => {
   focusGrabs++;
+  glideStop();                          // round 32: the reader's hand outranks the glide
   try { window.focus(); } catch (_) {}
   if (document.activeElement !== renderer.domElement) renderer.domElement.focus({ preventScroll: true });
 }, true);
@@ -20366,6 +20775,167 @@ window.__navFlyTo = function (p, yawDeg, pitchDeg, fov){
            belowWaterM: +(-camera.position.y).toFixed(3) };
 };
 window.__navFlyReset = () => { flyReset(); return window.__navFly(); };
+
+/* =====================================================================
+   9c.  THE CLIFF-WALL GLIDE — the one preset on BRIEF's list that is a motion
+
+   BRIEF: "cliff-wall glide past caves and talus". Six of the seven entries on that list
+   are stills and were registered by round 4; this one is a run along the north wall, and a
+   still cannot be it. What is built here is the run.
+
+   ---- the path, and every metre of it is verified ------------------------------------
+   Ten waypoints on a Catmull-Rom, from the crescent's northern corner - where the foot of
+   the rock leaves the sand and the collapsed blocks stand, which is `talus-corner`'s own
+   subject - out past all three large cave mouths at (121.4, 44), (129.0, -14) and
+   (121.7, -80), ending short of the headland tip. The stand-off ramps from 30 m at the
+   corner to 33 m along the straight, because the corner's rock comes to meet it: at x = 96
+   and z = 110 a camera is inside the massif, measured, and at x = 84 it has 9.6 m.
+
+   The aim is the camera's own position plus a fixed (+31, +16, -40). That vector is not a
+   taste: 23 stations at 10 m spacing were rendered through the id pass both ways, and an
+   aim square at the wall returns rock 1.000 / water 0.000 at every one of them while this
+   one holds rock 0.564-0.851 and water 0.024-0.080 over the whole run.
+
+   ---- what it costs -------------------------------------------------------------------
+   Nothing. No geometry, no material, no draw call, no per-frame work unless it is running,
+   and when it runs it writes the same PerspectiveCamera every preset writes.
+
+   ---- the handles ---------------------------------------------------------------------
+   `__navGlide(u)` is SYNCHRONOUS in exactly the sense CONVENTIONS requires of
+   `__navPresetNow`: it writes the camera for the parameter and returns what it reached,
+   with no tween, no rAF and no promise, so a builder can measure any point of the run in a
+   hidden pane. `__navGlide()` with no argument returns the path's own audit - length,
+   minimum clearance, closest approach to each cave and to the talus - without moving
+   anything. `G` runs it live and any control input cancels it.
+   ===================================================================== */
+const GLIDE_WAY = [
+  [76, 14, 120], [84, 14, 110], [88, 14, 100], [92, 14, 90], [96, 14, 80],
+  [96, 14, 40], [96, 14, 0], [96, 14, -40], [96, 14, -80], [96, 14, -100]
+];
+const GLIDE_AIM = [31, 16, -40];       // camera-relative, see the note above
+const GLIDE_FOV = 54;
+const GLIDE_SPEED = 9.0;               // metres per second along the path
+const GLIDE_CURVE = new THREE.CatmullRomCurve3(
+  GLIDE_WAY.map(p => new THREE.Vector3(p[0], p[1], p[2])), false, 'catmullrom', 0.5);
+const GLIDE_LEN = GLIDE_CURVE.getLength();
+/* The audit, computed once at build. Walked at 1 m because that is the resolution round 24
+   established for a route: every metre, not every waypoint. */
+const GLIDE_AUDIT = (() => {
+  const N = Math.max(2, Math.round(GLIDE_LEN));
+  const q = new THREE.Vector3();
+  let minClear = 1e9, insideN = 0, minAt = 0;
+  const caveMin = CAVE_AT.map(() => 1e9);
+  let talusMin = 1e9;
+  for (let i = 0; i <= N; i++){
+    GLIDE_CURVE.getPointAt(i / N, q);
+    const t = [q.x + GLIDE_AIM[0], q.y + GLIDE_AIM[1], q.z + GLIDE_AIM[2]];
+    const c = clearanceOf([q.x, q.y, q.z], t, 12);
+    if (c.inside){ insideN++; continue; }
+    if (c.min < minClear){ minClear = c.min; minAt = i / N; }
+    for (let k = 0; k < CAVE_AT.length; k++){
+      const d = Math.hypot(q.x - CAVE_AT[k][0], q.z - CAVE_AT[k][1]);
+      if (d < caveMin[k]) caveMin[k] = d;
+    }
+    // the crescent's northern corner, which is `talus-corner`'s own aim point
+    const dt = Math.hypot(q.x - 91, q.z - 116);
+    if (dt < talusMin) talusMin = dt;
+  }
+  return { lengthM: +GLIDE_LEN.toFixed(1), walkedAtM: 1, stations: N + 1,
+           insideRockStations: insideN,
+           minClearanceM: +minClear.toFixed(2), minClearanceAtU: +minAt.toFixed(3),
+           passS: +(GLIDE_LEN / GLIDE_SPEED).toFixed(1), speedMS: GLIDE_SPEED,
+           caveClosestApproachM: caveMin.map(v => +v.toFixed(1)),
+           caveAt: CAVE_AT.map(c => c.slice()),
+           talusCornerClosestApproachM: +talusMin.toFixed(1) };
+})();
+let glideOn = false, glideU = 0, glideRuns = 0, glideCancels = 0;
+const _glP = new THREE.Vector3(), _glT = new THREE.Vector3();
+function glideWrite(u){
+  const uu = Math.max(0, Math.min(1, u));
+  GLIDE_CURVE.getPointAt(uu, _glP);
+  _glT.set(_glP.x + GLIDE_AIM[0], _glP.y + GLIDE_AIM[1], _glP.z + GLIDE_AIM[2]);
+  camera.position.copy(_glP);
+  controls.target.copy(_glT);
+  applyFov(GLIDE_FOV);
+  camera.lookAt(_glT);
+  camera.updateMatrixWorld(true);
+  syncUnder();
+  return uu;
+}
+function glideStop(){
+  if (!glideOn) return;
+  glideOn = false; glideCancels++;
+  controls.enabled = true;
+  controls.update();
+}
+function glideStart(){
+  flyDisengage();
+  releaseHeld();
+  tween = null;
+  controls.enabled = false;
+  glideOn = true; glideU = 0; glideRuns++;
+  glideWrite(0);
+}
+function stepGlide(dt){
+  glideU += dt * GLIDE_SPEED / Math.max(GLIDE_LEN, 1e-3);
+  if (glideU >= 1){ glideWrite(1); glideStop(); return; }
+  glideWrite(glideU);
+}
+/* Synchronous, and that word is the requirement. No tween, no rAF, no promise: it writes
+   the camera and returns the position it reached, so a measurement handle can step the run
+   in a hidden pane exactly as `__navPresetNow` lets it step the framings. Called with no
+   argument it reports the path and moves nothing. */
+window.__navGlide = function (u){
+  if (u === undefined){
+    return Object.assign({}, GLIDE_AUDIT, {
+      running: glideOn, u: +glideU.toFixed(4), runs: glideRuns, cancels: glideCancels,
+      registeredFraming: !!PRESETS['cliff-glide'],
+      framingCamera: PRESETS['cliff-glide'] ? PRESETS['cliff-glide'].p : null,
+      aimOffset: GLIDE_AIM.slice(), fovDeg: GLIDE_FOV, key: 'KeyG', synchronous: true,
+      waypoints: GLIDE_WAY.map(p => p.slice()) });
+  }
+  flyDisengage(); releaseHeld(); tween = null;
+  glideOn = false;
+  const uu = glideWrite(u);
+  const c = clearanceOf(camera.position.toArray(), controls.target.toArray(), 12);
+  return { u: +uu.toFixed(4), alongM: +(uu * GLIDE_LEN).toFixed(1),
+           position: camera.position.toArray().map(v => +v.toFixed(3)),
+           target: controls.target.toArray().map(v => +v.toFixed(3)),
+           fov: +camera.fov.toFixed(2), clearance: c, synchronous: true };
+};
+window.__navGlideRun = function (on){
+  if (on === false) glideStop(); else glideStart();
+  return { running: glideOn, u: +glideU.toFixed(4) };
+};
+/* The live path, driven from a builder. `frame()` calls `stepGlide(dt)` and `frame()` is
+   unreachable in a hidden pane - round 16 verified a whole fly loop on seven frames it got
+   by luck from a screenshot call, and CONVENTIONS asks for `__navTick` for exactly this
+   reason. This is that tick for the glide: it steps the SAME function the loop steps, the
+   same number of times, so the integration and the end-of-run stop are measured rather
+   than declared. It returns the run's own trace, so a later round can see where the camera
+   went and what its clearance was at every sample. */
+window.__navGlideStep = function (dt, n){
+  const DT = dt === undefined ? 1 / 60 : dt;
+  const N = Math.max(1, Math.round(n === undefined ? 1 : n));
+  if (!glideOn) glideStart();
+  const every = Math.max(1, Math.ceil(N / 8)), trace = [];
+  let minClear = 1e9, insideN = 0, stopped = -1;
+  for (let i = 0; i < N; i++){
+    if (!glideOn){ stopped = i; break; }
+    stepGlide(DT);
+    const c = clearanceOf(camera.position.toArray(), controls.target.toArray(), 12);
+    if (c.inside) insideN++; else if (c.min < minClear) minClear = c.min;
+    if (i % every === 0 || i === N - 1)
+      trace.push({ i, u: +glideU.toFixed(4),
+                   p: camera.position.toArray().map(v => +v.toFixed(2)),
+                   clear: c.inside ? -1 : c.min });
+  }
+  return { steps: N, dt: DT, running: glideOn, u: +Math.min(glideU, 1).toFixed(4),
+           stoppedAtStep: stopped, insideRockSteps: insideN,
+           minClearanceM: minClear === 1e9 ? null : +minClear.toFixed(2),
+           controlsEnabled: controls.enabled, flying, held: held ? held.name : null,
+           trace };
+};
 
 window.__nav = { fps: 0, drawCalls: 0, triangles: 0, ready: false };
 window.__navWater = waterMat;      // surface uniforms, for the lead's tuning only
@@ -23513,6 +24083,43 @@ window.__navRegress = function (){
     for (const nm of names) put('framing.' + nm + '.fishPx', fr[nm].pixels.fishPx);
   }
 
+  /* ---- 9a. the cliff-wall glide, round 32. The path is static, so this is the audit the
+     build computed and not a re-walk: length, the worst clearance on it, the closest the
+     run comes to each of the three cave mouths and to the crescent's northern corner. A
+     later round that moves a waypoint, a cave or the wall prints here. ---- */
+  if (window.__navGlide){
+    const G = window.__navGlide();
+    put('glide.lengthM', G.lengthM); put('glide.stations', G.stations);
+    put('glide.passS', G.passS); put('glide.speedMS', G.speedMS);
+    put('glide.minClearanceM', G.minClearanceM);
+    put('glide.minClearanceAtU', G.minClearanceAtU);
+    put('glide.insideRockStations', G.insideRockStations);
+    put('glide.caveClosestApproachM', G.caveClosestApproachM.join(','));
+    put('glide.talusCornerClosestApproachM', G.talusCornerClosestApproachM);
+    out['glide.registeredFraming'] = G.registeredFraming ? 1 : 0;
+    put('glide.fovDeg', G.fovDeg);
+    /* Three stations through the synchronous handle, which is the only thing that proves
+       it IS synchronous: it is called and read in the same task, with no frame between.
+
+       The camera is saved and put back around them, and that is not tidiness. This handle
+       WRITES the camera, several readings below take their fallback camera from wherever it
+       is standing, and `glideWrite` calls `syncUnder`, which moves `camera.near` and the
+       underwater uniforms. Round 32 would otherwise have left every later key in this call
+       reading a world seen from the end of the glide. */
+    const _gp = camera.position.clone(), _gt = controls.target.clone();
+    const _gf = camera.fov, _gn = camera.near;
+    for (const u of [0, 0.5, 1]){
+      const q = window.__navGlide(u);
+      put('glide.at' + Math.round(u * 100) + '.p', q.position.join(','));
+      put('glide.at' + Math.round(u * 100) + '.clearM', q.clearance.min);
+    }
+    camera.position.copy(_gp); controls.target.copy(_gt);
+    camera.fov = _gf; camera.near = _gn;
+    camera.updateProjectionMatrix(); updatePixScale();
+    camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+    syncUnder();
+  }
+
   /* ---- 9b. round 25's three items, pinned ---------------------------------------
      The birds, the wake and the limb cut. Each one is a thing a later round can break
      silently: an air mesh that stops moving, a wake that stops being published, a
@@ -23580,6 +24187,16 @@ window.__navRegress = function (){
        function of the slider, so this handle returns the same object twice. ---- */
     put('cond.weatherRows', window.__navCondPanel
         ? (window.__navCondPanel().weatherRows || []).length : 0);
+    /* ---- 10b. round 32's two controls. Same discipline as 10a: every key is new, the
+       state is the reference at the shipped default, and both consumers are exact
+       identities there - the caustic gain returns on `uCausGain == 1.0` and the tide is
+       `+ 0.0`. So this round's before/after pair must show these as ADDED with nothing
+       CHANGED, and that is the whole claim these two controls make. ---- */
+    put('cond.optRows', window.__navCondPanel
+        ? (window.__navCondPanel().optRows || []).length : 0);
+    put('cond.caus', COND.caus); put('cond.tide', COND.tide);
+    put('cond.causGainUniform', CAUS_GAIN.value); put('cond.tideUniformM', TIDE_U.value);
+    put('cond.tideShoreTravelM', +(Math.abs(COND.tide) / 0.28).toFixed(4));
     if (window.__navRain){
       const R = window.__navRain();
       put('rain.amount', R.amount);
@@ -23766,6 +24383,32 @@ window.__navRegress = function (){
     if (PRESETS['loggerhead']){
       const v = window.__navMeshVisible('loggerhead', 'loggerhead', REGRESS.t);
       put('turtle.px.loggerhead', v.px); put('turtle.delta.loggerhead', v.meanDelta);
+    }
+  }
+  /* ---- the urchins, round 32. The population and its own site rule, plus an A/B pixel
+     count on the two framings that resolve them best - the same instrument round 23 built
+     for the fish and round 26 for the cairn, because an object drawn into the submerged
+     image carries no id and the clause machinery cannot see it. A later round that changes
+     the crevice rule prints here; a later round that removes them sends `urchin.n` to 0. */
+  if (window.__navUrchins){
+    const U = window.__navUrchins();
+    put('urchin.n', U.urchins); put('urchin.sites', U.sites);
+    put('urchin.triangles', U.triangles); put('urchin.trianglesEach', U.trianglesEach);
+    put('urchin.drawCalls', U.drawCalls);
+    put('urchin.depthMinM', U.depthMinM); put('urchin.depthMaxM', U.depthMaxM);
+    put('urchin.spanMinM', U.spanMinM); put('urchin.spanMaxM', U.spanMaxM);
+    put('urchin.stepMinM', U.stepMinM); put('urchin.stepMaxM', U.stepMaxM);
+    put('urchin.wallDistMinM', U.wallDistMinM); put('urchin.wallDistMaxM', U.wallDistMaxM);
+    for (const nm of ['fish-damsel', 'fish-smelt', 'snorkellers', 'loggerhead',
+                      'below-surface', 'cove-basin']){
+      const q = U.pxPerMetre[nm];
+      if (q) put('urchin.px_per_m.' + nm, q.pxPerM);
+      if (q) put('urchin.spanPx.' + nm, q.nearestSpanPx);
+    }
+    for (const nm of ['fish-damsel', 'snorkellers']){
+      if (!PRESETS[nm]) continue;
+      const v = window.__navMeshVisible('urchins', nm, REGRESS.t);
+      put('urchin.px.' + nm, v.px); put('urchin.delta.' + nm, v.meanDelta);
     }
   }
   /* ---- the flora, round 28. The build-time population, and its coverage on two framings:
@@ -24211,14 +24854,27 @@ const COND = {
      one: every consumer either returns on a uniform branch or takes its value through
      `mix(a, b, 0)` and `max(x, 0)`, and `applyLight` keeps its own exact-restore branch
      for it. `__navRegress()` either side of this round is what proves that. */
-  rain: 0           // 0 dry .. 1 the squall itself
+  rain: 0,          // 0 dry .. 1 the squall itself
+  /* Round 32, the two controls BRIEF names and the panel did not have. Both defaults are
+     BIT-EXACT no-ops on the same rule rain is: `caus` returns the net unchanged on a
+     uniform branch at 1.0, and `tide` is added as `+ 0.0` and `max(0.0, x + 0.0)`, which
+     are exact. `__navRegress()` either side of this round is the proof. */
+  caus: 1,          // multiplier on the caustic net's deviation from 1; 1 = the reference
+  tide: 0           // metres on the still-water datum; 0 = the reference
 };
 const COND_RANGE = {
   tMin: [-390, 210, 3], cloud: [0, 1, 0.01], swell: [0, 2.5, 0.05],
-  windDeg: [-60, 60, 1], turb: [0.35, 3, 0.05], rain: [0, 1, 0.01]
+  windDeg: [-60, 60, 1], turb: [0.35, 3, 0.05], rain: [0, 1, 0.01],
+  /* 0 to 2.2 on the caustics: 0 is a flat bed with no net at all, which is what a
+     wind-roughened surface gives, and the top end is set by the net's own clamp - the
+     focus term is already limited to [0.36, 2.7], so past about 2.2 the control is only
+     driving pixels into that ceiling and the slider stops meaning anything.
+     +-0.35 m on the tide: see the note in GLSL_WAVE. */
+  caus: [0, 2.2, 0.05], tide: [-0.35, 0.35, 0.01]
 };
 const condAtDefault = () => COND.tMin === 0 && COND.cloud === 0 && COND.swell === 1
-                         && COND.windDeg === 0 && COND.turb === 1 && COND.rain === 0;
+                         && COND.windDeg === 0 && COND.turb === 1 && COND.rain === 0
+                         && COND.caus === 1 && COND.tide === 0;
 /* Two predicates and not one, and the split is load-bearing rather than tidy. The SUN
    has not moved when it rains, so the expensive bake must still take its restore-by-copy
    path - re-marching at 265/45 is not the identity, the comment at the head of this
@@ -24661,6 +25317,22 @@ function rebakeSun(){
 
 /* `deep` is the slider-release path. Everything else is a uniform write and safe per
    frame - it is still never called per frame, only on input. */
+/* ---- round 32's two, and the applier is three lines because both are one number ------
+   Neither needs a bake and neither invalidates one: the caustic gain is read per fragment
+   inside the net, and the tide is read per vertex and per fragment by `surfaceField`. What
+   the tide DOES need is the two JS float paths to see the same number in the same frame,
+   and they do, because both take it off `TIDE_U` rather than off `COND`.
+
+   What the tide deliberately does NOT move, stated so a later round does not read it as a
+   bug: the analytic `waterlineZ`, the baked bathymetry, and every route, berth and framing
+   solved against them at load. Those are the world's own geometry and the search that
+   placed 24 cameras ran on them; a slider that re-solved them would relocate registered
+   cameras, which CONVENTIONS forbids. So the drawn waterline moves and the SOLVED one does
+   not, and at +-0.35 m the two differ by 1.25 m of ground on a 0.28 bank. */
+function applyOptics(){
+  CAUS_GAIN.value = COND.caus;
+  TIDE_U.value = COND.tide;
+}
 function applyConditions(deep){
   applySunVector();
   applyLight();
@@ -24668,6 +25340,7 @@ function applyConditions(deep){
   applyWater();
   // after applyWind, because the drops' slant is read off the bearing that applier sets
   applyRain();
+  applyOptics();
   if (deep) rebakeSun();
   updateYachts(waterMat.uniforms.uTime.value); updateFish(waterMat.uniforms.uTime.value);
 }
@@ -24698,6 +25371,22 @@ const weatherRows = [
     read: () => COND.rain === 0 ? 'dry'
               : (COND.rain < 0.34 ? 'drizzle' : COND.rain < 0.7 ? 'rain' : 'squall')
                 + '  ' + Math.round(COND.rain * 100) + '%' }
+];
+/* ---- round 32's two rows, in a third array for exactly the reason rain is in the second.
+   `cond.panelRows` has meant "the five rows round 18 landed" for fourteen rounds and
+   `cond.weatherRows` has meant round 29's one; moving either would print in the diff as a
+   regression in a control this round did not touch. These are counted by a new key,
+   `cond.optRows`, and they are appended to the same panel element so the world still has
+   ONE control surface. ---- */
+const optRows = [
+  { k: 'caus', label: 'caust', deep: false,
+    read: () => COND.caus === 1 ? 'reference'
+              : (COND.caus === 0 ? 'off' : '×' + COND.caus.toFixed(2)) },
+  { k: 'tide', label: 'tide', deep: false,
+    read: () => COND.tide === 0 ? 'mean sea level'
+              : (COND.tide > 0 ? '+' : '') + COND.tide.toFixed(2) + ' m  ('
+                + (COND.tide > 0 ? 'flood' : 'ebb') + ', '
+                + Math.abs(COND.tide / 0.28).toFixed(2) + ' m of shore)' }
 ];
 let condPanel = null, condChip = null, condBusy = null;
 let condRefresh = () => {};
@@ -24739,7 +25428,7 @@ let condRefresh = () => {};
   p.appendChild(x);
   const busy = document.createElement('div'); busy.className = 'b'; busy.textContent = 'baking light';
   p.appendChild(busy);
-  for (const row of condRows.concat(weatherRows)){
+  for (const row of condRows.concat(weatherRows).concat(optRows)){
     const [lo, hi, st] = COND_RANGE[row.k];
     const r = document.createElement('div'); r.className = 'r';
     const lab = document.createElement('span'); lab.textContent = row.label;
@@ -24785,6 +25474,7 @@ let condRefresh = () => {};
   function refresh(){
     for (const row of condRows) row.vel.textContent = row.read();
     for (const row of weatherRows) row.vel.textContent = row.read();
+    for (const row of optRows) row.vel.textContent = row.read();
   }
   condRefresh = refresh;
   refresh();
@@ -24798,7 +25488,7 @@ window.__navConditions = function (set, deep){
       const [lo, hi] = COND_RANGE[k];
       COND[k] = Math.max(lo, Math.min(hi, +set[k]));
     }
-    for (const row of condRows.concat(weatherRows)) row.el.value = COND[row.k];
+    for (const row of condRows.concat(weatherRows).concat(optRows)) row.el.value = COND[row.k];
     applyConditions(deep === undefined ? true : !!deep);
     condRefresh();
   }
@@ -25087,6 +25777,10 @@ window.__navCondPanel = () => ({
   /* Round 29's rain, in its own list so `rows.length` keeps meaning the five rows round 18
      landed - see the note on `weatherRows`. Same element, same panel, new key. */
   weatherRows: weatherRows.map(r => ({ key: r.k, label: r.label, min: +r.el.min,
+                             max: +r.el.max, step: +r.el.step, value: +r.el.value,
+                             reads: r.read(), rebakesOnRelease: !!r.deep })),
+  /* Round 32's two, in their own list for the same reason weatherRows is in its own. */
+  optRows: optRows.map(r => ({ key: r.k, label: r.label, min: +r.el.min,
                              max: +r.el.max, step: +r.el.step, value: +r.el.value,
                              reads: r.read(), rebakesOnRelease: !!r.deep })),
   toggleKey: 'Backquote'
@@ -25638,8 +26332,9 @@ function syncUnder(){
      that is what keeps the draw-call budget. Above the crossing they are drawn once into
      `subTarget` and composited by the surface fragment in front of them; below it they are
      drawn once into the main pass and `renderSubmerged` clears its target instead of
-     rendering, so `uSub` returns coverage 0 and the composite is the identity. Six meshes
-     either way, six draws either way: round 16 measured the fish joining the main pass as
+     rendering, so `uSub` returns coverage 0 and the composite is the identity. Seven meshes
+     either way, seven draws either way - six to round 27 and the urchins since round 32:
+     round 16 measured the fish joining the main pass as
      +3 calls because they joined it while still being drawn into the pass they had left.
 
      The switch is at the end of the crossfade - the instant the lens goes under the local
@@ -25711,7 +26406,10 @@ function frame(){
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
   stepTween(dt);
-  if (flying) flyStep(dt);              // the pilot owns the camera; controls stay off
+  /* Round 32's glide sits above the pilot and below the tween for the same reason the
+     pilot sits above `controls`: whoever owns the camera this frame owns it alone. */
+  if (glideOn) stepGlide(dt);
+  else if (flying) flyStep(dt);         // the pilot owns the camera; controls stay off
   else if (controls.enabled) controls.update();
   enforceHeld();
   waterMat.uniforms.uTime.value = t;
