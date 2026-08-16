@@ -4655,6 +4655,764 @@ const RIM_PTS = [];
 })();
 
 /* ---------------------------------------------------------------------
+   6b. FLORA — the species, only where the photographs put plants
+   ---------------------------------------------------------------------
+   OWNS: every plant that has a SHAPE. It owns no ground tone. The apron's and the beach's
+   stippled coverage stays exactly where round 6 and round 7 put it - in the cliff's and
+   the seafloor's fragment shaders, driven by `aVeg` and by the beach's `back` ramp - and
+   this component stands three-dimensional individuals ON that coverage at the same
+   density the same fields already state. Nothing here writes an apron albedo, a gravel
+   albedo or a substrate, so the apron/wall tone relationship is not this component's to
+   move.
+
+   WHAT THE BAR ALLOWS, AND IT IS THE WHOLE DESIGN.
+   reference/BAR-world.md characteristic 6 and reference/BAR-PALETTE.md's vegetation
+   section, both read at magnification, say four things and each one is a placement rule:
+     1. a dense dark thicket band at the foot of the wall, behind the sand;
+     2. in front of it a stippled zone of countable individual tufts on pale gravel,
+        thinning gradually into clean sand;
+     3. the wall faces above the beach are BARE, carrying only isolated specks in
+        crevices at a few percent - "a green band on a face is a failure";
+     4. NO vegetated cap on the cove's own rim - "a scrub cap on a rim is a failure";
+        scrub along the plateau rim of the coast OUTSIDE the cove is real.
+   So the population lives in five zones and in no others, and the two automatic failures
+   are unreachable by construction: nothing is placed above the apron's top row on the open
+   face, and nothing at all is placed on or near a rim row.
+
+   ROUND 7'S NUMBER, RE-CHECKED AGAINST THE FRAMINGS THAT NOW EXIST.
+   Round 7 declined face plants because "a 1 m shrub at 150-300 m is sub-pixel and can only
+   alias". Measured on this build, at 1440 x 841, vertical pixels per metre at the registered
+   cameras:
+     apron              back-wall 6.5-7.3 | yacht-small 9.1-9.9 | shore-band 12.8
+                        wreck-side 22.3 | wreck-hold 20.1 | cove-basin 2.0-2.2
+     back beach         wreck-side 24.6 (off) / berm 30.5 | shore-band 20.3 | back-wall 8.2
+     wet-footed rock    talus-corner 52.7 | crew 10.2 | yacht-large 8.0 | cove-basin 2.1
+     open wall face     back-wall 4.7-5.9 | cove-basin 1.9-2.0 | overhead 1.8-2.1
+   A 1.6 m spurge dome is 10 px at back-wall, 16 px at yacht-small and 32 px at wreck-hold;
+   a 0.35 m samphire rosette is 18 px at talus-corner. Round 7's objection is answered for
+   the apron, the back beach and the splash zone, and it STANDS for the open wall face,
+   where the best framing gives a 1.2 m caper 6 px - and where the two protected quantities
+   of this round, `bands.back-wall.wall.*` and the apron/wall tone, are both measured. The
+   open faces are therefore still bare geometry and keep only the cliff shader's existing
+   footprint-filtered `spk` speck field, which is the honest answer for a sub-resolution
+   feature.
+
+   COLOUR. reference/BAR-PALETTE.md carries exactly one vegetation datum, MAQUIS, and it
+   was set by landing a RENDERED apron tone rather than by sampling a swatch. Every albedo
+   below is therefore stated as a ratio off MAQUIS, with the hue difference carried by two
+   published ratios and a named source per species, and the population's area-weighted mean
+   is held near MAQUIS so the apron does not change colour when it grows plants. The
+   multipliers above 1 are not brightening for taste: MAQUIS is the albedo of a flat
+   up-facing stipple that collects the whole hemisphere, and a dome standing on that stipple
+   turns most of its area away from the sun, so an identical albedo renders as a black lump.
+
+   THE CEILING ON THOSE MULTIPLIERS IS A MEASUREMENT AND IT WAS FOUND THE HARD WAY. The
+   limestone's own linear albedo is (0.1552, 0.1372, 0.0927) times a 0.70-1.00 mottle, i.e.
+   a luminance of 0.10 to 0.138, and MAQUIS's is 0.0262. A first pass ran the multipliers
+   from 2.6 to 5.4, which puts four of the eight species at 65-100 % of the limestone's own
+   albedo - and the frame said so: at `wreck-side` the apron rendered as a scatter of pale
+   grey lumps indistinguishable from the angular talus blocks lying beside them. Every
+   multiplier is now 1.5 to 2.6, so the brightest plant in the cove sits at 0.068 against
+   the rock's 0.10 and CONVENTIONS' "the talus apron is darker than the walls" holds plant
+   by plant rather than only in the mean.
+
+   RENDER COST. One InstancedMesh, one geometry, one material, ONE draw call in the main
+   pass. Not on REFLECT_LAYER and not on SUBMERGED_LAYER, on the same rule the fleet is on:
+   a second pass costs a second call and the apron stands 40 m inland of the waterline.
+   --------------------------------------------------------------------- */
+let floraMesh = null, floraStats = null;
+(function buildFlora(){
+  /* Its own deterministic stream, seeded by a constant. Nothing here draws from any other
+     component's stream, so adding or removing a zone cannot move a boat, a swimmer or a
+     bird - which is the failure round 26 recorded when a constant dwell was introduced
+     "on purpose" to stop exactly that. */
+  let _fseed = 20260816 >>> 0;
+  const rr = () => { _fseed = (Math.imul(_fseed, 1664525) + 1013904223) >>> 0; return _fseed / 4294967296; };
+  const rrange = (a, b) => a + (b - a) * rr();
+
+  /* ---- the species table ------------------------------------------------------------
+     `prof` is [radialExp, belowScale, aboveScale, droop] and it is what turns one base
+     blob into seven silhouettes in the vertex program:
+       radialExp   < 1 widens the crown toward a flat-topped umbrella, > 1 draws it into
+                   a cone. 1.0 is a plain hemisphere.
+       belowScale  how much of the sub-equator half survives. ~0.06 for a plant sitting on
+                   the ground; > 1 for one hanging off a face.
+       aboveScale  the same for the upper half.
+       droop       metres of unit-radius sag pulled down at the crown's edge, which is what
+                   makes an olive's outer shoots and a caper's trails hang.
+     `hM` is the plant's own height in metres and `wOverH` its crown width over that
+     height; both are read as ranges and drawn per individual. */
+  const vegCol = (lumFac, gOverR, bOverR) => {
+    // MAQUIS, the one measured vegetation albedo in this world: see section 6.
+    const ML = 0.2126 * 0.021840 + 0.7152 * 0.029820 + 0.0722 * 0.003780;   // 0.026245
+    const L = ML * lumFac;
+    const r = L / (0.2126 + 0.7152 * gOverR + 0.0722 * bOverR);
+    return new THREE.Color(r, r * gOverR, r * bOverR);
+  };
+  /* THE SPECIES ARE THE SITE'S, NOT THE BRIEF'S WORD LIST. Navagio sits inside Natura 2000
+     GR2210001 "Dytikes kai Voreioanatolikes Aktes Zakynthou" (21,464.92 ha), whose Annex I
+     inventory is dominated by 9540 Mediterranean pine forest (1,248.01 ha) and 5420
+     Sarcopoterium spinosum phrygana (1,224.35 ha), with 1240 "vegetated sea cliffs with
+     endemic Limonium spp." at 252.56 ha and 9320 Olea-Ceratonia at 0.57 ha. The cliff's own
+     zonation comes from Brullo, Brullo, Cambria, Giusso del Galdo & Minissale (2017), Plant
+     Sociology 54(1):3-57, which erects the Ionian alliance Crithmo maritimi-Elytrigion
+     athericae and the association Crithmo maritimi-Limonietum phitosiani, "exclusive of
+     Zakynthos, where it is quite common", with reléves from Cape Skinari 10 km up this same
+     coast. The Zakynthos National Marine Park's habitat account splits the same face into a
+     spray zone and a cliff above it, and Kougioumoutzis et al. 2021 (PLOS ONE) puts a named
+     subpopulation of the Zakynthos endemic Asperula naufraga AT Navagio - 5 to 20 mature
+     individuals over the whole cliff, 190-230 m, slope 45-90 deg. Five to twenty plants on
+     a 200 m wall is the strongest independent confirmation of the bar's "the faces are
+     bare" that this project is going to get.
+     Each entry names its source for form and for colour. Where the sources disagree the
+     range carries both ends and the disagreement is stated. */
+  const FSPP = [
+    /* 0. Pistacia lentiscus, mastic. THE species of this apron: 82 GBIF records on
+          Zakynthos, one at 247 m on the Navagio rim itself, and the only one of the four
+          woody candidates with MEASURED crown geometry - Asinara NP coastal maquis, n = 8,
+          height mean 1.20 m (0.48-1.80), crown 2.41 x 2.09 m (iForest 10:108-114). So it
+          is a wind-pruned dome about twice as wide as it is tall, and the round-6 image of
+          a tall bush is wrong for an exposed slope. Deep glossy green above, paler beneath;
+          this is the tone MAQUIS itself was solved on, so its ratios are MAQUIS's exactly. */
+    { key: 'mastic', hM: [0.55, 1.85], wOverH: [1.60, 2.35], prof: [0.86, 0.10, 1.00, 0.05],
+      col: vegCol(1.50, 1.3654, 0.1731) },
+    /* 1. Olea europaea var. sylvestris, wild olive. EUR28's 9320 account says "most
+          formations will be listed as arborescent matorral (35.12)", so on exposed
+          limestone it is a 2-5 m multi-stemmed thicket rather than the 8-15 m tree the
+          forestry atlases describe. Leaf upper surface greyish-green and smooth, lower
+          surface paler and pubescent with peltate scale trichomes (EMA, Oleae folium), so
+          the canopy reads silver-grey-green and much less saturated than mastic. Kept at a
+          low share: the nearest Zakynthos record is 5.5 km away and 9320 covers 0.57 ha of
+          this site, which is the honest weight for it. */
+    { key: 'wildolive', hM: [2.0, 4.4], wOverH: [1.10, 1.65], prof: [0.70, 0.12, 1.00, 0.18],
+      col: vegCol(2.10, 1.0200, 0.6200) },
+    /* 2. Sarcopoterium spinosum, thorny burnet. This is what stands where the brief asked
+          for tree spurge, and the swap is evidence-driven - see `declined` below. It is the
+          named dominant of habitat 5420, which is 1,224.35 ha of this site and its second
+          largest terrestrial habitat, and it is recorded on north Zakynthos. Form: a dense
+          hemispherical cushion 0.3-0.6 m tall and up to 1 m across, branches ending in
+          dichotomous leafless thorns. In the hottest months it DROPS its small pinnate
+          leaves and stands as a grey thorn cushion, which is the state a summer afternoon
+          finds it in, so its albedo is a warm grey rather than a green.
+          2.8 and not the 5.4 the first pass carried: at 5.4 the cushion rendered as a PALE
+          grey-green dome standing out of a dark apron - measured, the burnet was the thing
+          that made `wreck-side` read as a field of tents - and a thorn cushion of dead
+          twigs is a dull mid grey, not a bleached one. 2.8 puts it at about half the
+          limestone's own level, which is where a grey shrub on pale rock belongs. */
+    { key: 'burnet', hM: [0.30, 0.62], wOverH: [1.50, 2.30], prof: [0.84, 0.06, 1.00, 0.00],
+      col: vegCol(1.90, 1.0800, 0.5800) },
+    /* 3. Hyparrhenia hirta. The safest high-summer grass for this coast: present in 12 of
+          13 Greek floristic regions including the Ionian, 7 GBIF records on Zakynthos
+          including a 2014 Flora Ionica voucher. A wiry tufted perennial 0.30-0.80 m, tussock
+          about as wide as tall, GOLDEN-BROWN STRAW in August with brown hairy spikes. Its
+          ratios start from the palette's dry sand (221, 213, 196), G/R 0.964 and B/R 0.887,
+          warmed and taken well down in level, because standing dead grass is a dark straw
+          and not a beach. */
+    { key: 'hyparrhenia', hM: [0.30, 0.80], wOverH: [0.70, 1.05], prof: [1.75, 0.05, 1.00, 0.00],
+      col: vegCol(2.60, 0.9000, 0.5600) },
+    /* 4. Thymbra capitata, conehead thyme - and NOT a Thymus, which is a trap on this
+          island: of about 24 Greek Thymus species only T. holosericeus reaches the Ionian.
+          Thymbra is in all 13 regions, 37 records on Zakynthos, one at 345 m about 850 m
+          east of the cove. A compact hemispherical cushion 0.15-0.40 m tall spreading
+          0.30-0.60 m, wider than tall with age. It flowers June to August in dense conical
+          heads, pink to lilac-purple, so in a summer scene the cushion reads as a purple
+          mound over grey-green and its ratios carry that lift in blue and cut in green. */
+    { key: 'thymbra', hM: [0.16, 0.38], wOverH: [1.45, 2.10], prof: [0.62, 0.05, 1.00, 0.00],
+      col: vegCol(1.80, 0.9000, 0.7300) },
+    /* 5. Capparis orientalis - the cliff caper, and the segregate matters. The Greek
+          checklist treats C. spinosa s.str. as a largely cultivated nothotaxon and flags it
+          DOUBTFUL in the Ionian Islands; C. orientalis is the wild rock plant, "cliffs,
+          rocks, walls, ravines", typified from Crete "ad rupes", and Flora Ionica has it on
+          Zakynthos with an approved voucher. Flora iberica's diagnosis of exactly this
+          taxon is "Arbusto con las ramas pendulas", against ascending branches in the other
+          - the pendulous habit IS the character, which is why this plant needs geometry
+          and a tint cannot serve it. Trail length is the weakest number in the table: no
+          flora measures the hanging stem of the cliff form, and the only figure available
+          is "branches attaining 4 m" from a systematic review, so 0.9-2.4 m is used with
+          the 4 m case left out. Leaves coriaceous, semi-glossy mid-green; claims that they
+          are glaucous could not be verified. */
+    /* radialExp 0.62 and not 0.95: at 0.95 the hanging mass tapered to the base blob's own
+       south pole and rendered at `talus-corner`, 52.7 px/m, as a single smooth pointed
+       blade - one leaf rather than a curtain of them. 0.62 fills the middle of the trail. */
+    { key: 'caper', hM: [0.90, 2.40], wOverH: [0.72, 1.10], prof: [0.62, 1.75, 0.34, 0.22],
+      col: vegCol(2.00, 1.3500, 0.3400) },
+    /* 6. Crithmum maritimum, rock samphire. The name-bearing species of habitat 1240, which
+          is 252.56 ha of this site, and the character species of the Ionian association
+          above. Chamaephyte 0.20-0.50 m tall forming bushy cushions over 0.50 m across,
+          fleshy, glabrous and WAXY - "de un verde glauco" - so it is matte, low-specular
+          and the bluest plant in the cove, which is the render cue. Zonation is the one
+          number with a measurement behind it and the sources disagree by an order of
+          magnitude: 1-2 m a.s.l. "very close to the water line" on Elba (J. Plant Ecol.
+          9(2):153), against two GBIF records at 14.58 m and 16.17 m on this coast. The band
+          below takes the lower figure and stretches to 6 m, i.e. between the two. */
+    { key: 'samphire', hM: [0.20, 0.50], wOverH: [1.30, 2.00], prof: [0.75, 0.06, 1.00, 0.00],
+      col: vegCol(2.40, 1.2200, 0.8200) },
+    /* 7. Limonium, the endemic sea-lavender of this coast - L. phitosianum and L. zacynthium
+          are both Zakynthos endemics and both are listed by the National Marine Park for the
+          spray-zone rocks here. Habitat 1240 is named for the genus. A flat leathery rosette
+          0.10-0.25 m high and 0.30-0.55 m across with wiry branched scapes; at the sizes any
+          framing resolves, the rosette is the plant. Dark green, less glaucous than the
+          samphire it grows beside. */
+    { key: 'limonium', hM: [0.10, 0.26], wOverH: [1.80, 2.80], prof: [0.58, 0.05, 1.00, 0.00],
+      col: vegCol(1.70, 1.1500, 0.5500) }
+  ];
+  const SPI = {}; FSPP.forEach((s, i) => { SPI[s.key] = i; });
+
+  /* ---- the base blob. One geometry for all seven species, because CONVENTIONS says
+     repeated geometry goes through an InstancedMesh and seven geometries would be seven
+     draw calls. A lobed unit sphere, y in [-1, 1]; the vertex program then reshapes it per
+     instance and the instance matrix scales, spins and places it.
+
+     8 radial segments and 4 bands is 48 triangles, and the number is set by the pixel
+     table above: the largest plant at the closest framing is a 4 m olive at 22 px/m, i.e.
+     88 px across, so a facet spans 11 px of arc. Doubling the segments would buy nothing a
+     frame can show and would double 50,000 triangles. */
+  const FSEG = 8;
+  /* The rings are placed, not spaced evenly, and the first version's failure is why. With
+     four equal bands the rings sit at t = -0.5, 0 and +0.5; every species but the caper then
+     squashes the sub-equator half to nothing, so the drawn body is TWO rings and an apex -
+     an eight-sided cone. Rendered at `wreck-side` the apron came out as a field of pale
+     tents. Three of the four rings now stand above the equator, and the radius law is a
+     superellipse rather than a circle, `r = (1 - |t|^2.6)^0.42`, which is what turns a cone
+     into a cushion: at t = 0.72 a sphere has r = 0.69 and this has 0.78, so the cap falls
+     from a wide shoulder over the last quarter of the height instead of tapering the whole
+     way. Same 48 triangles either way. */
+  const FROWS = [-1.0, -0.30, 0.30, 0.72, 1.0];
+  const fGeo = (() => {
+    const pos = [], col = [], idx = [];
+    /* One fixed lobe pattern, broken up per instance by a random spin and a non-uniform
+       scale rather than by a second geometry. Deep on purpose: a convex blob of 48 facets
+       reads as an object and a RAGGED convex blob reads as a plant, and the ragged edge is
+       the only structure available at the 10-35 px these things occupy. */
+    const lobe = (th, t) => 1 + 0.24 * Math.sin(3 * th + 1.1) + 0.15 * Math.sin(5 * th - 2.3)
+                              + 0.12 * Math.sin(2 * th + 4.0 * t);
+    const rad = t => Math.pow(Math.max(0, 1 - Math.pow(Math.abs(t), 2.6)), 0.42);
+    // baked occlusion: the underside of a dense crown sees nothing. Carried on the base
+    // geometry's colour so the instance colour can stay the species albedo and both
+    // multiply in three's own colour chunk.
+    const ao = t => 0.30 + 0.70 * THREE.MathUtils.smoothstep(t, -1.0, 0.55);
+    const row = [];
+    for (let b = 0; b < FROWS.length; b++){
+      const t0 = FROWS[b];
+      const ids = [];
+      if (b === 0 || b === FROWS.length - 1){
+        /* The apex is displaced off the axis. A crown whose highest point is exactly over
+           its own centre is a tent whatever the profile does, and moving it 8 cm of unit
+           radius costs nothing and breaks the symmetry in every silhouette. */
+        const ax = b === 0 ? 0 : 0.09, az = b === 0 ? 0 : -0.06;
+        pos.push(ax, b === 0 ? t0 : 0.965, az); const a = ao(t0); col.push(a, a, a);
+        ids.push(pos.length / 3 - 1);
+      } else {
+        for (let s = 0; s < FSEG; s++){
+          const th = 2 * Math.PI * s / FSEG;
+          // vertical wobble, so the rings are not flat discs stacked on an axis
+          const t = t0 + 0.19 * Math.sin(2 * th + 0.7 + 1.9 * b) * (1 - t0 * t0);
+          const r = rad(t) * lobe(th, t + 0.6 * b);
+          pos.push(Math.cos(th) * r, t, Math.sin(th) * r);
+          const a = ao(t); col.push(a, a, a);
+          ids.push(pos.length / 3 - 1);
+        }
+      }
+      row.push(ids);
+    }
+    for (let b = 0; b < FROWS.length - 1; b++){
+      const lo = row[b], hi = row[b + 1];
+      /* Wound so the OUTER surface is front-facing, which is worth two things and was worth
+         finding: the material can then cull back faces, halving what is rasterised; and
+         under `flatShading` three takes the normal from `cross(dFdx(vViewPosition),
+         dFdy(vViewPosition))` and does NOT flip it by `gl_FrontFacing`, so a blob wound the
+         other way is lit by an inward normal - the sun side shaded and the shadow side lit.
+         Measured on the wrong winding: rendering only the front faces returned the far
+         shell at luminance 48.8 against 78.2 for the outer one, which is how the inversion
+         was found. */
+      for (let s = 0; s < FSEG; s++){
+        const s1 = (s + 1) % FSEG;
+        if (lo.length === 1) idx.push(lo[0], hi[s1], hi[s]);
+        else if (hi.length === 1) idx.push(lo[s], hi[0], lo[s1]);
+        else idx.push(lo[s], hi[s], lo[s1], lo[s1], hi[s], hi[s1]);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    return g;
+  })();
+  const FTRI = fGeo.index.count / 3;
+
+  /* ---- the placements. Every one is (x, y, z, species, height, width, yaw) and every one
+     is derived from a field this project already owns, never typed in. ---- */
+  const put = [];
+  const pick = (mix) => {                       // mix is [[speciesKey, weight], ...]
+    let tot = 0; for (const m of mix) tot += m[1];
+    let u = rr() * tot;
+    for (const m of mix){ u -= m[1]; if (u <= 0) return SPI[m[0]]; }
+    return SPI[mix[0][0]];
+  };
+  const add = (x, y, z, sp, scale) => {
+    const S = FSPP[sp];
+    const h = rrange(S.hM[0], S.hM[1]) * (scale === undefined ? 1 : scale);
+    const w = h * rrange(S.wOverH[0], S.wOverH[1]);
+    put.push({ x, y, z, sp, h, w, yaw: rr() * Math.PI * 2, ecc: rrange(0.78, 1.22) });
+  };
+
+  /* ---- ZONES A and B: the apron, sampled off the cliff's OWN built triangles.
+     Not off `talusAt` and `shoreY`: `cliffTop` leaves out the loft's `bay` modulation and
+     its smoothed height scale, which on a 25-degree apron is metres of vertical error and
+     would have floated or buried every plant. The loft's position attribute is the surface
+     the frame draws, so the plants are placed on it by exact barycentric interpolation of
+     the same triangles, in the same winding the index buffer uses.
+     `aVeg` is the coverage the cliff's own fragment shader paints at that vertex, so the
+     three-dimensional population and the stipple under it are driven by ONE field. */
+  const CG = cliffMesh.geometry;
+  const CP = CG.attributes.position.array, CV = CG.attributes.aVeg.array;
+  const CM = CV.length / ROWS;                                  // stations
+  const vAt = (i, k) => CV[i * ROWS + k];
+  const pAt = (i, k, o) => CP[(i * ROWS + k) * 3 + o];
+  /* Plants per square metre, per zone. Closed maquis of 1.3-2.9 m crowns is one plant per
+     8-12 m2; the open stippled zone the crop shows is one tuft per about 10 m2 at the
+     shader's own calibration (see GLSL_TUFT) and the three-dimensional individuals are the
+     larger half of that population, so a third of the density. */
+  const DENS_THICKET = 1 / 11.0, DENS_OPEN = 1 / 27.0;
+  /* The mixes are weighted by the evidence, not by taste. Mastic carries the thicket
+     because it has 82 Zakynthos records against the wild olive's nearest at 5.5 km and a
+     9320 area of 0.57 ha; the burnet carries the open zone because 5420 is 1,224 ha of this
+     site. Thymbra and Hyparrhenia are the phrygana matrix between them. */
+  const MIX_THICKET = [['mastic', 62], ['wildolive', 15], ['burnet', 15], ['hyparrhenia', 8]];
+  const MIX_OPEN    = [['burnet', 38], ['thymbra', 24], ['mastic', 18], ['hyparrhenia', 20]];
+  let apronAreaA = 0, apronAreaB = 0;
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), fn = new THREE.Vector3();
+  const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3();
+  const triAt = (i0, k0, i1, k1, i2, k2) => {
+    va.set(pAt(i0, k0, 0), pAt(i0, k0, 1), pAt(i0, k0, 2));
+    vb.set(pAt(i1, k1, 0), pAt(i1, k1, 1), pAt(i1, k1, 2));
+    vc.set(pAt(i2, k2, 0), pAt(i2, k2, 1), pAt(i2, k2, 2));
+    e1.copy(vb).sub(va); e2.copy(vc).sub(va);
+    fn.crossVectors(e1, e2);
+    return fn.length() * 0.5;
+  };
+  for (let i = 0; i < CM - 1; i++){
+    for (let k = 3; k <= 5; k++){
+      // the loft's own two triangles for this quad: (a, c, b) and (b, c, d) with
+      // a=(i,k) b=(i,k+1) c=(i+1,k) d=(i+1,k+1)
+      const tris = [[i, k, i + 1, k, i, k + 1], [i, k + 1, i + 1, k, i + 1, k + 1]];
+      for (const T of tris){
+        const area = triAt(T[0], T[1], T[2], T[3], T[4], T[5]);
+        if (area < 0.5) continue;
+        fn.normalize();
+        // tufts grow on ground, not on rock: the same statement the cliff's own
+        // vegetation gate makes, at the same inclination
+        const up = Math.abs(fn.y);
+        if (up < 0.55) continue;
+        const cov = (vAt(T[0], T[1]) + vAt(T[2], T[3]) + vAt(T[4], T[5])) / 3;
+        if (cov < 0.05) continue;
+        const thicket = cov >= 0.70;
+        if (thicket) apronAreaA += area; else apronAreaB += area;
+        const dens = thicket ? DENS_THICKET : DENS_OPEN;
+        // coverage scales the density inside its own zone, so the population thins the way
+        // the stipple thins instead of stopping at a contour
+        let n = area * dens * (thicket ? 1 : cov / 0.70);
+        let cnt = Math.floor(n); if (rr() < n - cnt) cnt++;
+        for (let q = 0; q < cnt; q++){
+          let u = rr(), v = rr();
+          if (u + v > 1){ u = 1 - u; v = 1 - v; }
+          const x = va.x + e1.x * u + e2.x * v;
+          const y = va.y + e1.y * u + e2.y * v;
+          const z = va.z + e1.z * u + e2.z * v;
+          add(x, y, z, pick(thicket ? MIX_THICKET : MIX_OPEN));
+        }
+      }
+    }
+  }
+
+  /* ---- ZONE C: the stippled zone on the back of the beach. The seafloor's fragment
+     shader already grades gravel and tufts here; this stands the countable individuals in
+     the same ramp, evaluated with the SAME expression the shader uses so the two cannot
+     drift apart:
+        back = smoothstep(sIn, 30, 56) * (1 - smoothstep(|x + 13|, 96, 120))
+     `shoreY` is the beach surface exactly - the comment on it says so and the cliff's foot
+     stands on it - so no mesh sampling is needed here. The seaward margin off the foot of
+     the rock is 3 m, which keeps a crown out of the apron's toe. */
+  const DENS_BEACH = 1 / 30.0;
+  let beachArea = 0;
+  const footZ = new Float64Array(261);          // first z with land, per metre of x
+  for (let ix = 0; ix <= 260; ix++){
+    const x = -130 + ix; let f = 220;
+    for (let z = 100; z < 215; z += 0.5) if (!inSea(x, z)){ f = z; break; }
+    footZ[ix] = f;
+  }
+  const footAt = x => footZ[Math.max(0, Math.min(260, Math.round(x + 130)))];
+  const CELL = 3.0;
+  for (let x = CRES_X0 + 2; x < CRES_X1 - 2; x += CELL){
+    for (let z = waterlineZ(x) + 24; z < 205; z += CELL){
+      if (z > footAt(x) - 3.0) break;
+      if (!inCrescent(x, z)) continue;
+      const sIn = z - waterlineZ(x);
+      const back = THREE.MathUtils.smoothstep(sIn, 30, 56)
+                 * (1 - THREE.MathUtils.smoothstep(Math.abs(x + 13), 96, 120));
+      if (back < 0.02) continue;
+      beachArea += CELL * CELL * back;
+      let n = CELL * CELL * DENS_BEACH * back;
+      let cnt = Math.floor(n); if (rr() < n - cnt) cnt++;
+      for (let q = 0; q < cnt; q++){
+        const px = x + rr() * CELL, pz = z + rr() * CELL;
+        if (!inCrescent(px, pz) || pz > footAt(px) - 3.0) continue;
+        /* Smaller than the same species on the apron, and it is the substrate that says
+           so: this zone is scoured shingle and coarse carbonate sand a few metres above
+           the swell, not collapsed soil. 0.62 of the apron's draw.
+           This zone is the BACK of the beach and nothing else. The Natura inventory lists
+           no dune habitat and not even 1210 annual drift-line vegetation for this site, so
+           the swash zone, the berm and the open shingle carry no plant at all - and they
+           carry none here either, because the `back` ramp is zero until 30 m inland of the
+           waterline. What the photograph shows at magnification, and what this populates, is
+           the gravel apron where the sand meets the talus toe. */
+        add(px, shoreY(px, pz), pz,
+            pick([['hyparrhenia', 44], ['burnet', 30], ['thymbra', 18], ['mastic', 8]]), 0.62);
+      }
+    }
+  }
+
+  /* ---- ZONES D and E: the splash zone and the vertical faces just above it.
+     Crithmum maritimum is a plant of the first few metres of rock above the sea and of
+     nowhere else; Capparis roots in fissures on vertical faces and hangs. Both are placed
+     on the cliff's own triangles again, and both are gated on three things:
+       - the foot at this station stands in WATER, `shoreY < 0.15`, which by construction is
+         the north wall, both headlands and the two ends of the crescent, and never the
+         200 m back face the bar calls bare;
+       - the triangle is steep, |n.y| < 0.42, i.e. an actual face;
+       - the triangle is OUT of the basal recess, so nothing is planted inside a cave.
+     The y bands are the species' own zonation: samphire 1.0-5.0 m, caper 3.5-13 m.
+
+     AND THE FOURTH GATE IS THE ROUND'S OWN RULE, "only where a registered framing resolves
+     them". The rock that meets water in this world runs far past the cove: the loft carries
+     the straight WNW-facing coast on both sides of the amphitheatre notch, and a plant on
+     the OUTER face of a headland is seen at 1.40 px/m at `mouth` and nowhere else, which is
+     the sub-pixel case round 7 was right about. The gate is the enclosure itself and not a
+     hand-drawn box: a face is kept only if its centroid lies inland of the line joining the
+     two headland tips, (-116, -214) and (108, -120), which is the mouth CONVENTIONS pins at
+     200-250 m and the exact boundary of the bowl every close-up stands inside. The tips
+     themselves fall on the line and are excluded.
+
+     Density is deliberately at the bottom of the bar's "a few percent", and the coverage it
+     actually reaches is measured per framing by `__navFlora` rather than asserted here. */
+  const CREC = CG.attributes.aRec ? CG.attributes.aRec.array : null;
+  const recAt = (i, k) => CREC ? CREC[(i * ROWS + k) * 2] : 0;
+  // inland of the mouth line, i.e. inside the enclosure
+  const inBowl = (x, z) => (x + 116) * (-94) + (z + 214) * 224 > 0;
+  /* One plant per this many square metres of the band it stands in, and the two numbers
+     are far apart on purpose. Brullo et al. describe the Crithmo-Limonietum as "a wide belt
+     along the rocky coast", so the splash band is a belt and is dense; the caper is a
+     scattered curtain from a fissure, and at one per 180 m2 of face it is one plant per
+     about six metres of shoreline in the 6-14 m band. */
+  const DENS_SPLASH = 1 / 15.0, DENS_CAPER = 1 / 180.0;
+  let faceArea = 0, faceRejOut = 0;
+  for (let i = 0; i < CM - 1; i++){
+    for (let k = 2; k <= 9; k++){
+      const tris = [[i, k, i + 1, k, i, k + 1], [i, k + 1, i + 1, k, i + 1, k + 1]];
+      for (const T of tris){
+        const area = triAt(T[0], T[1], T[2], T[3], T[4], T[5]);
+        if (area < 1.0) continue;
+        fn.normalize();
+        /* The band test is on the triangle's own y EXTENT and the species is decided per
+           POINT, not per triangle. The first version banded on the centroid and the loft's
+           rows are the reason it failed: at a wet foot row 6 stands at about 12 m and row 7
+           at 24, so one triangle spans the whole caper band while every splash-zone triangle
+           is a thin sliver - the population came out 281 capers against 34 samphire and 11
+           sea-lavender, which is not the association the reléves describe. */
+        const tyLo = Math.min(va.y, va.y + e1.y, va.y + e2.y);
+        const tyHi = Math.max(va.y, va.y + e1.y, va.y + e2.y);
+        if (tyHi < 1.0 || tyLo > 14.0) continue;
+        /* The two gates are looser in the splash band than above it, and the looseness is
+           the geometry rather than a fudge. The base zone at a wet foot IS the undercut:
+           CONVENTIONS requires the profile to lean only outward from the waterline up, so
+           every triangle below row 7 overhangs, and a gate written for a plane face
+           rejected the whole of it - which is the second reason the first population came
+           out 6:1 in the caper's favour. Crithmum's own habitat is "the crevices and hollows
+           of the rocky surfaces" at the foot of the cliff, i.e. exactly those overhung
+           ledges, so the inclination gate opens to 43 degrees off vertical there and the
+           recess gate to 0.45. Neither opens far enough to reach a cave mouth, where `rec`
+           runs to 1. */
+        const lowTri = tyHi <= 7.5;
+        if (Math.abs(fn.y) > (lowTri ? 0.68 : 0.42)) continue;
+        const rec = (recAt(T[0], T[1]) + recAt(T[2], T[3]) + recAt(T[4], T[5])) / 3;
+        if (rec > (lowTri ? 0.45 : 0.25)) continue;
+        const cx = (va.x + (e1.x + e2.x) / 3), cz = (va.z + (e1.z + e2.z) / 3);
+        if (shoreY(cx, cz) > 0.15) continue;               // the foot must stand in water
+        if (!inBowl(cx, cz)){ faceRejOut++; continue; }
+        /* Which way is OUT of the rock. The loft's triangle winding gives a face normal
+           whose sign is not guaranteed - the mesh is DoubleSide and nothing in the loft
+           ever needed one - so taking `fn` on faith would have planted half the population
+           0.22 m INSIDE the wall. The answer is not a convention, it is a question the
+           world can be asked: the foot here stands in water, so the direction that leaves
+           the rock is the one that lands in the sea. */
+        let ox = fn.x, oz = fn.z;
+        const on = Math.hypot(ox, oz); if (on < 1e-4) continue;
+        ox /= on; oz /= on;
+        if (!inSea(cx + ox * 3.0, cz + oz * 3.0)){
+          ox = -ox; oz = -oz;
+          if (!inSea(cx + ox * 3.0, cz + oz * 3.0)) continue;   // neither side: skip
+        }
+        faceArea += area;
+        /* One candidate per DENS_SPLASH of face area over the whole triangle, then each
+           candidate is kept at its OWN band's rate: the splash band at 1/34 m2 and the
+           caper band at 1/68, so the acceptance above 6 m is exactly 34/68. That is a
+           density per square metre of the band the point actually landed in, which the
+           centroid version could not express. */
+        let n = area * DENS_SPLASH;
+        let cnt = Math.floor(n); if (rr() < n - cnt) cnt++;
+        for (let q = 0; q < cnt; q++){
+          let u = rr(), v = rr();
+          if (u + v > 1){ u = 1 - u; v = 1 - v; }
+          const x = va.x + e1.x * u + e2.x * v;
+          const y = va.y + e1.y * u + e2.y * v;
+          const z = va.z + e1.z * u + e2.z * v;
+          if (y < 1.0 || y > 14.0) continue;
+          let sp;
+          if (y < 6.0){
+            /* The splash band carries the association Brullo et al. name for this island,
+               Crithmo maritimi-Limonietum phitosiani: samphire and the endemic sea-lavender
+               together, roughly three to two. */
+            sp = rr() < 0.62 ? SPI['samphire'] : SPI['limonium'];
+          } else {
+            if (rr() > DENS_CAPER / DENS_SPLASH) continue;
+            sp = SPI['caper'];
+          }
+          // stood a little off the face so a rooted crown is not half inside the rock
+          add(x + ox * 0.22, y, z + oz * 0.22, sp);
+        }
+      }
+    }
+  }
+
+  /* ---- the mesh ---------------------------------------------------------------------- */
+  const N = put.length;
+  const FGAIN = 1.40;                                   // the cliff's declared PI conversion
+  const FBOUNCE = new THREE.Vector3(0.534, 0.445, 0.252);   // and the cliff's own bounce fill
+  const fMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.86, metalness: 0.0,
+    // FrontSide, and see the note on the index winding: these are closed solids, so the
+    // back faces are the inside of the far shell and drawing them costs half the raster
+    // for nothing. The cliff and the wreck are DoubleSide because they are open surfaces.
+    side: THREE.FrontSide, flatShading: true
+  });
+  fMat.onBeforeCompile = (sh) => {
+    sh.uniforms.uFGain = { value: FGAIN };
+    sh.uniforms.uFBounce = { value: FBOUNCE };
+    sh.uniforms.uUnder = UWU; sh.uniforms.uUwIn = UW_IN;
+    sh.uniforms.uUwExt = waterMat.uniforms.uExt;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>',
+        '#include <common>\nattribute vec4 aFProf;\nattribute float aFSun;\nvarying float vFSun;\nvarying vec3 vFPos;')
+      /* The species reshape. `position` is the unit blob; this is the only place a species
+         gets its silhouette, and it is four lines because the profile is four numbers. */
+      .replace('#include <begin_vertex>', [
+        'vFSun = aFSun;',
+        'vec3 fq = position;',
+        'float fr = length(fq.xz);',
+        'float frn = pow(clamp(fr, 0.0, 1.0), aFProf.x);',
+        'if (fr > 1e-4) fq.xz *= frn / fr;',
+        'fq.y *= (fq.y < 0.0) ? aFProf.y : aFProf.z;',
+        'fq.y -= aFProf.w * frn * frn;',
+        'vec3 transformed = fq;',
+        'vFPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;'
+      ].join('\n'));
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>',
+        '#include <common>\nuniform float uFGain;\nuniform vec3 uFBounce;\nuniform float uUnder;\nuniform vec3 uUwIn;\nuniform vec3 uUwExt;\nvarying float vFSun;\nvarying vec3 vFPos;')
+      /* The same three corrections the cliff and the wreck declare, for the same reasons:
+         the PI conversion against SUN_IRR, the marched sun gate on the direct term only,
+         and the bowl's one-bounce warm fill weighted by how much of the hemisphere looks
+         down at the lit berm. A shrub on the apron stands in the same bowl as the rock it
+         stands on, so it takes the rock's own numbers rather than a second set. */
+      .replace('#include <aomap_fragment>', [
+        'reflectedLight.directDiffuse   *= uFGain * vFSun;',
+        'reflectedLight.directSpecular  *= vFSun;',
+        'reflectedLight.indirectDiffuse *= uFGain;',
+        'reflectedLight.indirectDiffuse += diffuseColor.rgb * uFBounce * clamp(0.30 + 0.50 * (1.0 - normal.y), 0.0, 1.30);',
+        '#include <aomap_fragment>'
+      ].join('\n'))
+      // and the round-27 underwater term, verbatim in form. Zero cost above the water.
+      .replace('#include <tonemapping_fragment>', [
+        'if (uUnder > 0.0){',
+        '  vec3 dcamF = vFPos - cameraPosition;',
+        '  float lenvF = max(length(dcamF), 1e-4);',
+        '  float caF = cameraPosition.y, cbF = vFPos.y;',
+        '  float fracF = (caF <= 0.0 && cbF <= 0.0) ? 1.0 : ((caF > 0.0 && cbF > 0.0) ? 0.0 : (caF > 0.0 ? 1.0 - caF / (caF - cbF) : caF / (caF - cbF)));',
+        '  float pathF = lenvF * clamp(fracF, 0.0, 1.0);',
+        '  vec3 trF = exp(-uUwExt * pathF);',
+        '  gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * trF + uUwIn * (1.0 - exp(-uUwExt * 1.5 * pathF)), uUnder);',
+        '}',
+        '#include <tonemapping_fragment>'
+      ].join('\n'));
+  };
+  fMat.customProgramCacheKey = () => 'navFlora1';
+
+  floraMesh = new THREE.InstancedMesh(fGeo, fMat, Math.max(1, N));
+  floraMesh.name = 'flora';
+  floraMesh.frustumCulled = false;
+  floraMesh.count = N;
+  const prof = new Float32Array(Math.max(1, N) * 4);
+  const fsun = new Float32Array(Math.max(1, N));
+  const _fm = new THREE.Matrix4(), _fq = new THREE.Quaternion(), _fe = new THREE.Euler();
+  const _fp = new THREE.Vector3(), _fsc = new THREE.Vector3();
+  const perSp = FSPP.map(() => 0);
+  let hSum = 0, yLo = 1e9, yHi = -1e9, topLo = 1e9, topHi = -1e9;
+  const markFloraSun = () => {
+    for (let n = 0; n < N; n++){
+      const P = put[n];
+      // at 0.55 of the plant's own height, which is where its mass is
+      fsun[n] = sunVisAt(P.x, P.y + P.h * 0.55, P.z);
+    }
+  };
+  for (let n = 0; n < N; n++){
+    const P = put[n], S = FSPP[P.sp];
+    perSp[P.sp]++; hSum += P.h;
+    /* The two numbers that make "no green band on a face and no cap on a rim" checkable
+       rather than promised: the lowest and the highest ROOT in the world, and the highest
+       CROWN. The rim stands at 219.8 m and the apron's own top is about 26 m, so a crown
+       ceiling in the twenties is the assertion. */
+    if (P.y < yLo) yLo = P.y; if (P.y > yHi) yHi = P.y;
+    const crown = P.y + (S.key === 'caper' ? 0.30 * P.h : P.h);
+    if (crown < topLo) topLo = crown; if (crown > topHi) topHi = crown;
+    /* A caper hangs BELOW its root, so its origin is the fissure and its blob is pulled
+       down; every other species sits ON the ground, so its origin is sunk 0.10 m into the
+       surface and the sub-equator half is nearly gone. Both are the profile's job, and the
+       0.10 m sink is the only thing done here. */
+    const sink = S.key === 'caper' ? 0 : 0.10;
+    _fp.set(P.x, P.y - sink, P.z);
+    _fe.set(0, P.yaw, 0, 'XYZ'); _fq.setFromEuler(_fe);
+    /* The blob is a unit sphere, so the half-width and the half-height are what scale it,
+       except vertically: the profile already collapses the sub-equator half, so a plant of
+       height h needs a y scale of h and not h/2. `ecc` is the crown's own eccentricity in
+       plan, drawn per individual, and it is the second thing after the random spin that
+       stops one geometry reading as one object repeated. */
+    _fsc.set(P.w * 0.5 * P.ecc, P.h, P.w * 0.5 / P.ecc);
+    _fm.compose(_fp, _fq, _fsc);
+    floraMesh.setMatrixAt(n, _fm);
+    floraMesh.setColorAt(n, S.col);
+    prof[n * 4] = S.prof[0]; prof[n * 4 + 1] = S.prof[1];
+    prof[n * 4 + 2] = S.prof[2]; prof[n * 4 + 3] = S.prof[3];
+  }
+  markFloraSun();
+  fGeo.setAttribute('aFProf', new THREE.InstancedBufferAttribute(prof, 4));
+  const fSunAttr = new THREE.InstancedBufferAttribute(fsun, 1);
+  fGeo.setAttribute('aFSun', fSunAttr);
+  floraMesh.instanceMatrix.needsUpdate = true;
+  if (floraMesh.instanceColor) floraMesh.instanceColor.needsUpdate = true;
+  scene.add(floraMesh);
+  /* The sun can move: the Conditions panel re-marches every baked field, and a plant whose
+     sun gate stayed at the reference hour would stand lit inside a 200 m shadow. `restore`
+     copies rather than re-marches, for the reason the cliff's own baker states. */
+  {
+    const f0 = Float32Array.from(fsun);
+    SUN_BAKERS.push({
+      name: 'flora',
+      bake(){ markFloraSun(); fSunAttr.needsUpdate = true; },
+      restore(){ fsun.set(f0); fSunAttr.needsUpdate = true; }
+    });
+  }
+
+  floraStats = {
+    instances: N, drawCalls: N > 0 ? 1 : 0, trianglesPerInstance: FTRI,
+    triangles: FTRI * N, onReflectLayer: false, onSubmergedLayer: false,
+    baseSegments: FSEG, baseRings: FROWS.join(','),
+    perSpecies: FSPP.reduce((o, s, i) => (o[s.key] = perSp[i], o), {}),
+    zoneAreaM2: { apronThicket: +apronAreaA.toFixed(0), apronOpen: +apronAreaB.toFixed(0),
+                  backBeach: +beachArea.toFixed(0), splashFace: +faceArea.toFixed(0) },
+    meanHeightM: N ? +(hSum / N).toFixed(2) : 0,
+    rootYM: N ? [+yLo.toFixed(2), +yHi.toFixed(2)] : null,
+    crownTopYM: N ? [+topLo.toFixed(2), +topHi.toFixed(2)] : null,
+    /* Read off the cliff's own built vertices rather than typed, so the comparison cannot
+       go stale if a later round moves the rim. `crownTopYM[1]` against this is the whole
+       "no scrub cap on a rim" claim, made as a number: the highest crown in the world
+       against the highest rock in it. */
+    rimYM: (() => { let m = 0; for (let i = 1; i < CP.length; i += 3) if (CP[i] > m) m = CP[i]; return +m.toFixed(1); })(),
+    facesRejectedOutsideBowl: faceRejOut,
+    albedoLinear: FSPP.reduce((o, s) => (o[s.key] = [+s.col.r.toFixed(6), +s.col.g.toFixed(6),
+                                                     +s.col.b.toFixed(6)], o), {}),
+    /* Declined, each with the number or the source that declined it. A species the brief
+       names and this world does not carry is a decision, and a decision that is not written
+       down is a defect a later round pays for. */
+    declined: {
+      'Pinus halepensis': 'DECLINED ON THE BAR, NOT ON THE BOTANY, and the distinction is ' +
+        'the point. The botany is FOR it: 9540 covers 1,248.01 ha of Natura site GR2210001, ' +
+        'the site description says the hills are "partly occupied by Pinus halepensis ' +
+        'forests", GBIF has three records at 260, 310 and 354 m within about 330 m of this ' +
+        'cove\'s rim, and Kougioumoutzis et al. 2021 name pine REGENERATION as the ' +
+        'succession threat to the Asperula naufraga subpopulation on this very cliff. ' +
+        'Against that, reference/BAR-world.md characteristic 6, read at magnification: no ' +
+        'vegetated cap on any rim is visible in bar-composition-overlook.jpg, and "a scrub ' +
+        'cap on a rim is a failure". The bar is a photograph of this cove and it wins. The ' +
+        'plateau OUTSIDE the cove, where BAR-PALETTE does record real scrub, is resolved at ' +
+        '1.40 px/m at `mouth` and 1.94-2.08 px/m at `cove-basin`, so a tree there would be ' +
+        'carried by two or three pixels of aliasing.',
+      'Cupressus sempervirens': 'declined twice over. Same rim, same failure clause; and ' +
+        'the botany is against it here as well - Dimopoulos et al. make it "native only in ' +
+        'Kriti and some of the East Aegean islands", Euro+Med has Greece as "doubtfully ' +
+        'native", the wild form is the SPREADING var. horizontalis rather than the columnar ' +
+        'shape the brief pictures, and all twelve Zakynthos records are observations at ' +
+        'villages, roadsides and terraces. It is a planted tree on this island.',
+      'Euphorbia dendroides': 'the brief asks for tree spurge "going coppery in the dry ' +
+        'season" and three independent lines say no, so Sarcopoterium spinosum stands where ' +
+        'it would have. (1) It is not on this coast: 1 GBIF record on all of Zakynthos, on ' +
+        'the east side, against 42 on Cephalonia and 30 on Corfu, and 0 in the Navagio box; ' +
+        'the National Marine Park puts the island\'s tree-spurge scrub at Laganas, Marathia ' +
+        'and Marathonisi, all southern peninsulas, and calls it "rare in the Ionian region"; ' +
+        'EUR28\'s 32.22 tree-spurge account does not name the Ionian islands. (2) The season ' +
+        'is wrong for the picture: it is summer-deciduous, the anthocyanin reddening is late ' +
+        'spring, Greek sources have the leaves down "already in May", and from June to the ' +
+        'autumn rains the dome is a BARE grey-red skeleton - so at this scene\'s own hour ' +
+        'the coppery dome the brief describes does not exist. (3) Its salinity indicator is ' +
+        '0.3, non-saline, so it would not stand in the cove\'s spray anyway. Sarcopoterium ' +
+        'spinosum gives the same hemispherical cushion in the same summer-leafless state, ' +
+        'is the named dominant of 1,224.35 ha of this site, and is recorded on north ' +
+        'Zakynthos.',
+      'Capparis on the open 200 m faces above the beach': 'the literature IS for it - ' +
+        'pendulous curtains from bedding-plane fissures, and a GBIF caper at 37.8599 N / ' +
+        '20.6355 E at 354 m, which is this cove\'s own cliff top - and it is still declined ' +
+        'there on two numbers. The best framing that sees those faces is `back-wall` at ' +
+        '4.7-5.9 px/m, i.e. 6 px for a 1.2 m plant, which is round 7\'s objection intact; ' +
+        'and those same pixels carry both quantities this round is forbidden to move, the ' +
+        'apron/wall tone and `bands.back-wall.wall.*`. The cliff shader keeps its ' +
+        'footprint-filtered `spk` speck field there instead, which is the honest treatment ' +
+        'of a sub-resolution feature. Capers ARE built, on the vertical faces of the ' +
+        'wet-footed rock inside the bowl, which `talus-corner` resolves at 52.7 px/m.',
+      'Pancratium maritimum': 'the sea daffodil is a plant of stable coastal SAND - ' +
+        'phytosociological class Ammophiletea arundinaceae, Natura associations 2110/2120 - ' +
+        'and neither of those codes, nor any dune habitat, is mapped at GR2210001; the ' +
+        'island\'s dunes are in the other Natura site, Laganas Bay. GBIF returns 0 records ' +
+        'in the box 37.78-37.95 N / 20.55-20.75 E, which covers this entire coast, against ' +
+        'about 60-70 on the southern and north-eastern sandy shores; the nearest is 13 km ' +
+        'away. The counter-argument exists and is stated: FloraVeg lists it as diagnostic of ' +
+        'N22 Mediterranean shingle beach, so it is a sand specialist rather than a sand ' +
+        'obligate. Navagio\'s deeply mobile, wave-worked white cobble is the hostile end of ' +
+        'that gradient and the occurrence record reflects it.',
+      'any plant on the open beach, the berm and the swash': 'the site carries no dune code ' +
+        'and not even 1210 annual drift-line vegetation, so the defensible answer is that ' +
+        'the beach proper carries no vascular plant. The population this component puts on ' +
+        'the sand is confined to the BACK-beach gravel ramp that ' +
+        'reference/crops/bar-backbeach-vegetation.png shows, 30 m and more inland of the ' +
+        'waterline, where it meets the apron\'s toe.',
+      'drifted pine and leaf litter in rock pockets': 'there are no pines in this cove to ' +
+        'shed - see above - and a litter tint on the apron ground is exactly the apron ' +
+        'albedo this round may not move.',
+      'Thymus species': 'a trap on this island rather than an omission. Of about 24 Greek ' +
+        'Thymus only T. holosericeus reaches the Ionian; the brief\'s "thyme" is ' +
+        'Thymbra capitata here, and that is what is built.',
+      'Juniperus phoenicea, Globularia alypum, Cistus spp., Jacobaea maritima': 'all four ' +
+        'are recorded near this cove and all four are cliff-top or vertical-face plants, ' +
+        'which are the two zones this round leaves alone. Named here so a later round that ' +
+        'is allowed onto the rim does not have to find them again.'
+    }
+  };
+  console.info('[navagio] flora', N, 'plants,', FTRI, 'tris each =', FTRI * N,
+               '|', FSPP.map((s, i) => s.key + ' ' + perSp[i]).join(' '),
+               '| roots y', yLo.toFixed(1), 'to', yHi.toFixed(1),
+               'crowns to', topHi.toFixed(1), 'm against a rim at', floraStats.rimYM, 'm');
+})();
+
+/* ---------------------------------------------------------------------
    7.  SEAFLOOR  (owns the bed geometry and its material)
        Pebble shelf -> shingle bank -> drop-off -> posidonia meadow.
    --------------------------------------------------------------------- */
@@ -7605,6 +8363,10 @@ function wreckClearance(x, y, z, cap){
   wm.onBeforeCompile = (sh) => {
     sh.uniforms.uWGain = { value: WGAIN };
     sh.uniforms.uWBounce = { value: WBOUNCE };
+    // the world's one underwater switch, shared by reference exactly as the cliff shares it
+    sh.uniforms.uUnder = UWU;
+    sh.uniforms.uUwIn  = UW_IN;
+    sh.uniforms.uUwExt = waterMat.uniforms.uExt;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>',
         '#include <common>\nattribute float aSun;\nattribute float aOccW;\nvarying float vSunW;\nvarying float vOccW;\nvarying vec3 vPk;')
@@ -7612,7 +8374,7 @@ function wreckClearance(x, y, z, cap){
         '#include <begin_vertex>\nvSunW = aSun;\nvOccW = aOccW;\nvPk = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>',
-        '#include <common>\nuniform vec3 uWBounce;\nuniform float uWGain;\nvarying float vSunW;\nvarying float vOccW;\nvarying vec3 vPk;\n' + /* glsl */`
+        '#include <common>\nuniform vec3 uWBounce;\nuniform float uWGain;\nuniform float uUnder;\nuniform vec3 uUwIn;\nuniform vec3 uUwExt;\nvarying float vSunW;\nvarying float vOccW;\nvarying vec3 vPk;\n' + /* glsl */`
         float wkH(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0;
           return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
         float wkN(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
@@ -7656,9 +8418,41 @@ function wreckClearance(x, y, z, cap){
            warm plating all round it, not sky. 0.26 up-facing, 0.76 vertical. */
         'reflectedLight.indirectDiffuse += diffuseColor.rgb * uWBounce * vOccW * clamp(0.26 + 0.50 * (1.0 - normal.y), 0.0, 1.30);',
         '#include <aomap_fragment>'
+      ].join('\n'))
+      /* ---- plating seen through water, round 28 -----------------------------------
+         Round 27 gave the cliff, the bed and the sky an underwater term and declared
+         that the wreck carried none. It is the same defect and it gets the same five
+         lines, verbatim in form: the exact submerged part of the sight line between the
+         lens and this fragment, one `exp` per channel against the water's own `uExt`,
+         fading into `uUwIn` - the ONE in-scattered vector `syncUnder` computes on the
+         CPU at the lens's depth. Nothing here is a second water.
+
+         The submerged part IS small and that is the point rather than an excuse for
+         leaving it out: the hull is bedded in the shingle with her keel line at about
+         -1.1 m at the stem, so what a camera under the surface sees of her is the
+         forefoot, the rudder shoe and the strip of plating the swash covers - and
+         until this line those pixels came back at full unattenuated radiance beside a
+         cliff and a bed that had both been attenuated. A rusty forefoot brighter than
+         the rock beside it, from under the water, is the visible failure.
+
+         `vPk` is already the world position - the vertex program has carried it since
+         the plate modulation was added - so this costs one varying it already pays for.
+         `uUnder` is 0 above the water and the whole block is skipped on a uniform
+         branch, so the shipped above-water state is bit-identical. */
+      .replace('#include <tonemapping_fragment>', [
+        'if (uUnder > 0.0){',
+        '  vec3 dcamW = vPk - cameraPosition;',
+        '  float lenvW = max(length(dcamW), 1e-4);',
+        '  float caW = cameraPosition.y, cbW = vPk.y;',
+        '  float fracW = (caW <= 0.0 && cbW <= 0.0) ? 1.0 : ((caW > 0.0 && cbW > 0.0) ? 0.0 : (caW > 0.0 ? 1.0 - caW / (caW - cbW) : caW / (caW - cbW)));',
+        '  float pathW = lenvW * clamp(fracW, 0.0, 1.0);',
+        '  vec3 trW = exp(-uUwExt * pathW);',
+        '  gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * trW + uUwIn * (1.0 - exp(-uUwExt * 1.5 * pathW)), uUnder);',
+        '}',
+        '#include <tonemapping_fragment>'
       ].join('\n'));
   };
-  wm.customProgramCacheKey = () => 'navWreckShading2';
+  wm.customProgramCacheKey = () => 'navWreckShading3';
   wreckMesh = new THREE.Mesh(g, wm);
   wreckMesh.name = 'wreck';
   scene.add(wreckMesh);
@@ -11478,8 +12272,31 @@ const FLEET_TYPES = [
 const FLEET_SEQ = [0, 1, 2, 1, 0, 2];
 const FLEET_MAX = FLEET_SEQ.length;
 const FLEET_SUN_N = 128;      // sun-visibility samples along each loop
-const FLEET_PERIOD_S = 468;   // one period for every journey - see the phase solve
-const FLEET_PHASE_N = 156;    // phase-solve resolution: one sample per 3 s of period
+/* ---- 780 s, not 468, and the number is a naval-architecture constraint rather than a
+   pacing preference. --------------------------------------------------------------------
+   The speed along a loop is a cycloid, so its PEAK is exactly twice its mean:
+   `2 * lengthM / ((1 - dwell) * periodS)`. At 468 s the five long loops peaked at
+   7.88-9.64 m/s, i.e. **15.3 to 18.7 knots**, on hulls of 6.0 to 13.6 m LOA. A 13.6 m
+   semi-displacement fibreglass excursion launch of the kind that works this coast cruises
+   at 8-12 kn; 19 kn is a planing speed this hull form does not have and, at Froude scaling,
+   `J.wash` was saturating - `spd / (0.42 * sqrt(g * loa))` reaches 1.0 at 4.85 m/s on the
+   excursion boat, so every passage was drawing its bow wash pinned at maximum.
+
+   The peak is inversely proportional to the period and to nothing else that is free here.
+   Raising `dwell` moves it the WRONG way (it shortens the passage), and lowering `dwell`
+   to buy the same factor would leave the fleet under way 80 % of the time, which is the
+   boat queue the brief forbids. 780 s scales every peak by 0.600 and lands the five long
+   loops at 4.73-5.79 m/s, **9.2 to 11.2 knots**, inside the band, with the anchored share
+   untouched at 0.54-0.60 of the cycle.
+
+   It moves nothing that is solved. `solveFleetPhases` builds its tracks on normalised time
+   `tt = i / N` and the pair table is a function of the index offset only, so the solved
+   phases and the worst-pair clearance are independent of the period; the framing search
+   never sees the fleet at all, since round 27 put it on the mask-mode rule. What DOES move
+   is where each hull stands at a given clock, so every `act.*.pose` and `people.*` key in
+   `__navRegress` shifts with the schedule, which is a re-timing and not a behaviour change. */
+const FLEET_PERIOD_S = 780;   // one period for every journey - see the phase solve
+const FLEET_PHASE_N = 156;    // phase-solve resolution: one sample per 5 s of period
 
 /* ---- hull form. A semi-displacement fibreglass launch and not a sailing yacht:
    maximum beam well aft, a broad flat transom, a deep forefoot and a hard turn of
@@ -12196,9 +13013,12 @@ fleetMat.customProgramCacheKey = () => 'navFleetShading1';
     }
     if (!got) continue;                             // a shortfall is reported, never faked
     /* Period, dwell and wander, spread so no two boats move together. The dwell is
-       the anchored fraction of the cycle, so 0.58 at a 430 s period is 250 s at the
-       berth and 180 s under way; over 6 journeys that leaves about two hulls moving
-       at any instant, which is what "a few journeys" reads as against a queue. */
+       the anchored fraction of the cycle, so 0.57 at the 780 s period is 445 s at the
+       berth and 335 s under way; over 6 journeys that leaves about two hulls moving
+       at any instant, which is what "a few journeys" reads as against a queue. The
+       dwell is also the only other term in the peak-speed expression - see the note on
+       FLEET_PERIOD_S - and it is left alone there because both directions cost the
+       fleet its anchored share. */
     FJOURNEY.push({
       k, type: ti, x: got.x, z: got.z, curve: got.lp.curve,
       lengthM: got.lp.lengthM, minDepthM: got.lp.minDepthM, minWallDistM: got.lp.minWallDistM,
@@ -15809,7 +16629,25 @@ const idMats = (() => {
       }`
   });
   /* Surface-class mask for the cliff, paired with a normal render of the same frame so
-     the apron/wall tone relationship is a measured ratio of rendered pixels. */
+     the apron/wall tone relationship is a measured ratio of rendered pixels.
+
+     ROUND 28: `vC` IS A VARYING AND THE CLASSES ARE NOT ADJACENT IN VALUE, so a strip of
+     every apron reads back as a class it is not. The apron's own rows carry 4 at k = 3, 4
+     and 1 at k = 5, 6, so the quad between them interpolates 4 -> 1 and every reader's
+     `Math.round(cls / 255 * 8)` walks it through 3 and 2 - i.e. a band across the middle of
+     the apron is counted as RIM and then as WALL. Measured on `back-wall`, whose real rim
+     is above the top of the frame at 54.7 degrees of elevation against a frame ceiling near
+     48: the class pass still returns 24,699 rim pixels, they read at luminance 103.1
+     between the apron's 91.4 and the wall's 116.6, and `__navFlora` finds 14.8 % of them
+     standing behind a plant that is rooted no higher than 28.5 m on a 220.7 m wall.
+     Nothing here is changed, because changing it would move every class count this project
+     has ever registered a framing on. What it means is stated instead: `rim` and `wall`
+     counts on any framing that carries the apron are contaminated at their shared edges,
+     the contamination is a few percent, and the "no scrub cap on a rim" claim is answered
+     by the geometry - `floraStats.crownTopYM` against `floraStats.rimYM` - and not by
+     `ofClass[3]`. A future round that wants clean classes should renumber them so
+     neighbours in space are neighbours in value, or write `floor(vC + 0.5)` from a flat
+     varying. */
   const idClass = new THREE.ShaderMaterial({
     side: THREE.DoubleSide, fog: false,
     vertexShader: `attribute float aClass; varying float vC;
@@ -16121,6 +16959,17 @@ function idPass(p, t, fov, mode){
      and band keys in the regression diff and none of it was a colour change. */
   const vSC = scMesh ? scMesh.visible : false;
   if (mode !== 'real' && scMesh) scMesh.visible = false;
+  /* ---- the flora, round 28, on exactly that rule and load-bearing for exactly that
+     reason. A shrub standing on the apron is not the apron and a caper on a face is not
+     rock, and the clause machinery has no id for either; drawn into the mask passes with
+     its own material its pixels would be classed by whatever byte its colour landed on,
+     which is the omission that moved three registered framings in round 26. Hidden in
+     every mask mode, so every clause, every class count and every band decomposition is
+     taken on the same static world it was taken on before; left alone in 'real', where the
+     frame's own colour is what is being read and a plant that the frame shows has to be in
+     the reading. ---- */
+  const vFL2 = floraMesh ? floraMesh.visible : false;
+  if (mode !== 'real' && floraMesh) floraMesh.visible = false;
   /* ---- and the Activity fleet, which this round found had never been on the rule at
      all. The wreck, both Wallys, the people and the birds are each blacked or hidden in
      every mask mode so that a hull standing in front of the rock is not scored as rock;
@@ -16234,6 +17083,7 @@ function idPass(p, t, fov, mode){
   if (peopleMeshAir) peopleMeshAir.visible = vPA;
   if (birdMesh) birdMesh.visible = vBD;
   if (scMesh) scMesh.visible = vSC;
+  if (floraMesh) floraMesh.visible = vFL2;
   for (let i = 0; i < fleetMeshes.length; i++) fleetMeshes[i].visible = vFL[i];
   for (let i = 0; i < uwM.length; i++) uwM[i].layers.mask = uwL[i];
   yachtMesh.material = mY; yachtMesh.visible = vY; yachtMirror.visible = vYM;
@@ -17056,8 +17906,21 @@ const FRAMINGS = {
   },
   'yacht-small': {
     clear: 3, yachts: true,
+    /* Round 28: the word was wrong and the framing was right, which is the same defect
+       `yacht-large` carried for a round and for the same reason - the side is named by a
+       literal here instead of being solved from the heading. The numbers, all measured off
+       this build: her rest heading is `PI/2 + yawOffDeg` with yawOffDeg -5, so her bow bears
+       **297.5 deg**; the sun bears **265**; the sun therefore stands 32.5 deg off her bow to
+       PORT, and the beam whose horizontal dot with SUN_DIR is positive is (-0.9962, -0.0872),
+       which is her port vector `(bz, -bx)` exactly. The camera the search registered stands
+       at bearing 196 deg from her, i.e. on that same port side - dot 0.981 with the port
+       vector - so the frame does carry the lit side and only the word said otherwise.
+       The side is left as a literal rather than solved the way `yacht-large` solves it,
+       deliberately: solving it would re-place a REGISTERED camera, which this round is
+       forbidden to move. What replaces the literal's guarantee is this paragraph's numbers
+       and the fact that they are re-derivable from `YACHTS[0].yawOffDeg` and `SUN_DIR`. */
     note: 'close-up: 3 m clearance, not 8. The 12.2 m boat lying further in over the ' +
-          'shallower shelf, from seaward and to the south so the lit starboard side ' +
+          'shallower shelf, from seaward and to the south so the lit PORT side ' +
           'is the one in frame, with the crescent and the wall behind it.',
     need: { yachtSmall: [0.012, 0.34], yachtSmallHull: [0.005, 1],
             yachtSmallCols: [0.22, 1], yachtSmallEdge: [0, 0.004],
@@ -17228,6 +18091,42 @@ const FRAMINGS = {
      The clearance stays at 2 m rather than the 3 the other close-ups take, because this
      camera stands in 8 to 16 m of water and 3 m of bed clearance at a 12 m probe cap
      would reject every column over the shelf edge that has the meadow in it. */
+  /* ---- round 28's own close-up: the apron's three zones in one frame -------------------
+     CONVENTIONS: every component registers its own close-up, and a wide framing does not
+     show what this bar asks about - `cove-basin` puts a 1.6 m shrub at 3 px.
+     reference/crops/bar-backbeach-vegetation.png is a picture of a GRADIENT: clean sand,
+     then a stippled zone of countable tufts on pale gravel, then a dense thicket at the
+     foot of the wall. One frame has to carry all three or the gradient cannot be judged,
+     which is why the clause set asks for beach AND rock together and the preference
+     maximises their sum - i.e. it takes the candidate with the least sky and water, which
+     is the one standing closest to the back of the beach.
+
+     Same honest limit the round-26 close-ups carry, and for the same reason: the flora is
+     hidden in every mask mode so that no registered camera moves under it, so it has no id
+     and this framing cannot carry a clause on it. What it asserts is a legal camera with
+     the back of the beach and the rock above it in frame; the plants themselves are
+     asserted numerically by `__navFlora` on this same camera. */
+  'flora-apron': {
+    clear: 3,
+    note: 'close-up: 3 m clearance, not 8. The back of the beach and the talus apron above ' +
+          'it, from the dry sand, so that clean sand, the stippled gravel zone and the ' +
+          'thicket band at the foot of the wall are all in one frame.',
+    need: { rock: [0.30, 0.95], beach: [0.02, 1], bed: [0, 0.05] },
+    prefer: s => s.beach + s.rock,
+    cands(){
+      const o = [];
+      /* The eye height is taken off `shoreY`, not typed: the berm rises 0.045 m per metre
+         inland past the first fifteen, so a literal y that clears the sand at the waterline
+         is inside it forty metres up the beach. */
+      for (const x of [-70, -40, -13, 14, 44])
+        for (const z of [114, 126, 138])
+          for (const dy of [1.8, 4.5, 8.0])
+            for (const fov of [38, 50, 62])
+              o.push({ p: [x, +(shoreY(x, z) + dy).toFixed(2), z],
+                       t: [+(x * 0.8 - 4).toFixed(1), 12, 174], fov });
+      return o;
+    }
+  },
   'below-surface': {
     clear: 2,
     note: 'close-up: under the surface off the shelf edge, 1.8 to 3.4 m down, with the ' +
@@ -20021,6 +20920,105 @@ window.__navShadow = function (dxBeach, dxWater){
     water: { transects: water.length, boundary: step(water), perTransect: water }
   };
 };
+/* ---- __navFlora: the species, counted rather than described ------------------------
+   The clause machinery counts ids and the flora carries none, deliberately - it is hidden
+   in every mask mode so that no framing, no class count and no band decomposition moves
+   under it. So its presence is asserted the way round 23 established for the fish and
+   round 26 for the small craft: render one framing twice, once with the mesh and once
+   without, and count the pixels that changed. Two things are added to that pattern and
+   both are what this round has to report:
+
+   - **coverage**, the changed pixels as a fraction of the frame AND as a fraction of the
+     surface they stand on, so "a few percent" is a number. The denominators come from the
+     id and class passes taken at the same camera and the same size, which is why this
+     handle drives them itself instead of reading `__navFramings`.
+   - **the flora's own rendered colour**, the mean displayed sRGB over exactly the changed
+     pixels of the WITH frame. Every species albedo in section 6b is a ratio off MAQUIS,
+     and this is the only place the rendered result of those ratios can be read.
+
+   With no argument it returns the build-time stats: what was planted, where, and what was
+   declined with the number that declined it. */
+window.__navFlora = function (framings, tSec){
+  if (!floraMesh || !floraStats) return { error: 'no flora built' };
+  if (framings === undefined) return floraStats;
+  const list = Array.isArray(framings) ? framings : [framings];
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  const t = tSec === undefined ? saveT : tSec;
+  waterMat.uniforms.uTime.value = t; seaFloorMat.uniforms.uTime.value = t;
+  updateYachts(t); updateFish(t);
+  const out = {};
+  for (const name of list){
+    const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+    // the denominators, off the same camera at the canvas's own size
+    const masks = withIdSize(W, H, () => {
+      idPass(pr.p, pr.t, pr.fov);          const a = Uint8Array.from(idBuf);
+      idPass(pr.p, pr.t, pr.fov, 'class'); const b = Uint8Array.from(idBuf);
+      return { ids: a, cls: b };
+    });
+    const ids = masks.ids, cls = masks.cls;
+    const vis = floraMesh.visible;
+    const both = Uint8Array.from(canvasRead(pr, W, H));
+    floraMesh.visible = false;
+    const without = Uint8Array.from(canvasRead(pr, W, H));
+    floraMesh.visible = vis;
+    let n = 0, r = 0, g = 0, b = 0, top = -1, bot = -1;
+    let onRock = 0, onApron = 0, onWall = 0, onBeach = 0, rockPx = 0, apronPx = 0, wallPx = 0, beachPx = 0;
+    /* Per surface CLASS as well as per id, because the two automatic failures in
+       reference/BAR-world.md are class statements: "a green band on a face" is class 2 and
+       "a scrub cap on a rim" is class 3. Reporting only a rock total lets both hide inside
+       it, and it did: `colour.back-wall.rim.lum` moved 3 levels in the first regression and
+       the rock total could not say whether a plant was standing on the rim. */
+    const clsN = [0, 0, 0, 0, 0], clsOn = [0, 0, 0, 0, 0];
+    for (let k = 0, i = 0; k < W * H; k++, i += 4){
+      const id = ids[i], c = Math.round(cls[i] / 255 * 8);
+      const isRock = (id === ID.ROCK || id === ID.RIM);
+      if (isRock) rockPx++;
+      if (isRock && c >= 0 && c <= 4) clsN[c]++;
+      if (isRock && (c === 1 || c === 4)) apronPx++;
+      if (isRock && c === 2) wallPx++;
+      if (id === ID.BEACH) beachPx++;
+      const d = (Math.abs(both[i] - without[i]) + Math.abs(both[i + 1] - without[i + 1])
+               + Math.abs(both[i + 2] - without[i + 2])) / 3;
+      if (d <= 0.7) continue;
+      n++; r += both[i]; g += both[i + 1]; b += both[i + 2];
+      const row = (k / W) | 0;                       // readPixels is bottom-up
+      if (top < 0 || row > top) top = row;
+      if (bot < 0 || row < bot) bot = row;
+      if (isRock){ onRock++; if (c >= 0 && c <= 4) clsOn[c]++;
+                   if (c === 1 || c === 4) onApron++; else if (c === 2) onWall++; }
+      else if (id === ID.BEACH) onBeach++;
+    }
+    const R = n ? r / n : 0, G = n ? g / n : 0, B = n ? b / n : 0;
+    out[name] = {
+      canvasPx: [W, H], px: n, ofFrame: +(n / (W * H)).toFixed(5),
+      srgb: n ? [Math.round(R), Math.round(G), Math.round(B)] : null,
+      lum: n ? +(0.2126 * R + 0.7152 * G + 0.0722 * B).toFixed(1) : 0,
+      BoverR: n ? +(B / Math.max(R, 1e-6)).toFixed(3) : null,
+      GoverR: n ? +(G / Math.max(R, 1e-6)).toFixed(3) : null,
+      /* Coverage OF the surface the plants stand on, which is the number the bar's "a few
+         percent" is about. `onApron / apronPx` is the apron's own vegetated fraction seen
+         from this camera; `onWall / wallPx` is the one the bar caps, and it is the number
+         that says whether a green band has appeared on a face. */
+      ofApron: apronPx ? +(onApron / apronPx).toFixed(4) : null,
+      ofWall: wallPx ? +(onWall / wallPx).toFixed(4) : null,
+      ofBeach: beachPx ? +(onBeach / beachPx).toFixed(4) : null,
+      onRockPx: onRock, onApronPx: onApron, onWallPx: onWall, onBeachPx: onBeach,
+      apronPx, wallPx, beachPx,
+      /* class 0 base/notch/skirt, 1 apron, 2 wall proper, 3 rim edge and cliff top,
+         4 the apron's gravel zone. `ofClass` is the fraction of each class's own visible
+         pixels that a plant stands on, and `ofClass[3]` is the rim-cap failure made
+         countable: it must stay at zero. */
+      classPx: clsN.slice(), onClassPx: clsOn.slice(),
+      ofClass: clsN.map((v, ci) => v ? +(clsOn[ci] / v).toFixed(4) : null),
+      rowsFromBottom: n ? [bot, top] : null
+    };
+  }
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT); updateFish(saveT);
+  renderer.info.reset();
+  return out;
+};
 window.__navTone = function (name, width){
   const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
   return withIdWidth(width || 1440, () => {
@@ -21236,6 +22234,29 @@ window.__navRegress = function (){
     if (PRESETS['loggerhead']){
       const v = window.__navMeshVisible('loggerhead', 'loggerhead', REGRESS.t);
       put('turtle.px.loggerhead', v.px); put('turtle.delta.loggerhead', v.meanDelta);
+    }
+  }
+  /* ---- the flora, round 28. The build-time population, and its coverage on two framings:
+     `flora-apron`, which is its own close-up, and `back-wall`, which is where the apron/wall
+     tone is pinned. `ofClass[3]` is the rim-cap failure made countable and it is carried
+     here so a later round cannot grow one quietly. */
+  if (window.__navFlora){
+    const S = window.__navFlora();
+    if (!S.error){
+      put('flora.instances', S.instances); put('flora.triangles', S.triangles);
+      put('flora.trianglesPerInstance', S.trianglesPerInstance);
+      put('flora.drawCalls', S.drawCalls);
+      for (const k in S.perSpecies) put('flora.n.' + k, S.perSpecies[k]);
+      out['flora.rootYM'] = S.rootYM.join(',');
+      out['flora.crownTopYM'] = S.crownTopYM.join(',');
+      const M = window.__navFlora(['flora-apron', 'back-wall'], REGRESS.t);
+      for (const nm in M){
+        const f = M[nm];
+        put('flora.' + nm + '.px', f.px); put('flora.' + nm + '.ofFrame', f.ofFrame);
+        put('flora.' + nm + '.lum', f.lum); put('flora.' + nm + '.BoverR', f.BoverR);
+        out['flora.' + nm + '.srgb'] = f.srgb ? f.srgb.join(',') : null;
+        out['flora.' + nm + '.ofClass'] = f.ofClass.join(',');
+      }
     }
   }
   if (window.__navCrew){
