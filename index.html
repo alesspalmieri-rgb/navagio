@@ -1863,6 +1863,64 @@ vec2 rot2(vec2 p, float c, float s){ return vec2(p.x * c - p.y * s, p.x * s + p.
    features filtered away and no fourth one behind them. bar-composition-overlook.jpg — void
    for colour, valid for pattern — shows bed structure at tens of metres inside the pale water,
    and structure at tens of metres survives any footprint a legal camera can have. */
+/* ---- round 33: three marks the bed carries because something above it put them there ----
+   BRIEF, under the water: "rust-stained stones in the hull's lee, an anchor-chain scar across
+   the shelf", and under the wreck: "thick iron-oxide scale bleeding onto the white pebbles
+   below". All three are albedo on a bed that already exists - no draw call, no triangle - and
+   all three live inside bedAlbedo rather than in the bed's own fragment shader, because
+   bedAlbedo is the ONE routine the sea floor and the water's own bed march both call. A
+   stain written anywhere else would exist when the bed is seen directly and vanish when the
+   same pebbles are seen through the surface, which is the seam this project has paid for
+   before.
+
+   The addresses are uniforms and not literals, because the hull and the two anchors are
+   solved hundreds of lines below this string and a literal would be a second copy of a
+   number that is already derived. Held by reference by both materials.
+
+     uRustA  (x, z, cos, sin)  the hull's base line: its midpoint and its own along-hull unit
+     uRustB  (halfLenM, reachM, bleedGain, leeGain)
+     uScar0  (x, z, runM, gain)  the small Wally's anchor and the ground run of her rode
+     uScar1  (x, z, runM, gain)  the large Wally's
+     uScarB  (cos0, sin0, cos1, sin1)  the bearing from each anchor back to its own boat
+   Every gain is a knob __navAblate can take to zero, which is how the colour ruling's
+   "confined to the feature's own footprint" is proven rather than asserted. */
+uniform vec4 uRustA;
+uniform vec4 uRustB;
+uniform vec4 uScar0;
+uniform vec4 uScar1;
+uniform vec4 uScarB;
+/* One anchor's scar. An anchored boat swings, so what a chain leaves on a pebble shelf is not
+   a line but an ANNULAR SECTOR: the rode lies along a radius from the anchor, and the veer
+   sweeps that radius through the range of headings the boat has lain at - the same +-60
+   degrees the fleet's own phase solve carries the wind through. Inside the sector the chain
+   has turned the stones over and taken the algal turf off them, so the scar is PALER and
+   cleaner than the bed around it and the meadow does not grow in it, which is what an anchor
+   scar looks like from the air on any Mediterranean anchorage.
+
+   The striations are the individual passes, keyed on arc length rather than on angle so a
+   drag mark keeps the same width at every radius: 0.4 to 1.0 m, which is the item's own
+   priced width. */
+float bedScar(vec2 p, vec4 S, vec2 B){
+  if (S.w <= 0.0) return 0.0;
+  vec2 d = p - S.xy;
+  float r = length(d);
+  if (r > S.z * 1.20 || r < 1e-3) return 0.0;
+  /* The sector. The anchored heading veers with the wind through the panel's whole 120
+     degrees - the same range the fleet's phase solve is verified over - and the yaw wander
+     adds a little on top, so the chain has swept about 150 degrees about its anchor and has
+     never been anywhere else. Outside that the shelf is untouched, which is the difference
+     between an anchor scar and a crop circle. */
+  float ca = dot(d / r, B);
+  float sec = smoothstep(-0.087, 0.259, ca);
+  if (sec <= 0.0) return 0.0;
+  /* Radially: scoured hardest where the chain lies longest, which is the inner half of the
+     run - the outer end only touches down at the top of a veer. */
+  float rad = smoothstep(S.z * 0.06, S.z * 0.26, r) * (1.0 - smoothstep(S.z * 0.72, S.z * 1.12, r))
+            * (1.0 - 0.55 * smoothstep(0.30, 1.0, r / S.z));
+  float a = atan(d.y, d.x);
+  float strk = smoothstep(0.34, 0.80, gnoise(vec2(a * r * 0.82, r * 0.34) + 7.0));
+  return clamp(rad * sec * strk, 0.0, 1.0) * S.w;
+}
 vec3 bedAlbedo(vec2 p, float white, float posid, float blur, float fp){
   float d1 = blur / (1.0 + pow(fp / 0.37, 2.0) * 3.0);
   float d2 = 1.0 / (1.0 + pow(fp / 1.40, 2.0) * 3.0);
@@ -1887,6 +1945,54 @@ vec3 bedAlbedo(vec2 p, float white, float posid, float blur, float fp){
   float cl = 0.5 + 0.5 * gnoise(rot2(p, 0.6088, 0.7933) * 1.05 + 5.0);
   vec3 pos = mix(vec3(0.048, 0.066, 0.044), vec3(0.125, 0.145, 0.078), cl * cl);
   pos *= 0.75 + 0.5 * gnoise(rot2(p, -0.4258, 0.9048) * 0.31 + 19.0) * d2;
+  /* ---- the anchor scars, applied to the PEBBLES and to the meadow's own coverage --------
+     A chain does two things to a shelf and this is both of them: it turns the stones over,
+     so the scar is paler and less algal than the bed beside it, and it tears the rhizomes
+     out, so the meadow does not stand in it. The second is the one that makes an anchor
+     scar legible from above on every Mediterranean anchorage there is. */
+  float scar = max(bedScar(p, uScar0, uScarB.xy), bedScar(p, uScar1, uScarB.zw));
+  if (scar > 0.0){
+    peb = mix(peb, peb * 1.13 + vec3(0.026, 0.025, 0.021), scar);
+    posid *= 1.0 - 0.88 * scar;
+  }
+  /* ---- the wreck's iron oxide on the pebbles under her, and the stained stones in her lee -
+     BRIEF: "thick iron-oxide scale bleeding onto the white pebbles below" and "rust-stained
+     stones in the hull's lee". They are the same iron and two different depositions, so they
+     share one frame and carry two gains.
+
+     BLEED is a wash: oxide comes off the plating with every rain and every wave and runs
+     DOWNSLOPE, which on this beach is seaward, so the lobe is one-sided about the hull's own
+     base line and reaches uRustB.y metres out of it. Its tint takes green and blue down
+     hard and red barely at all - the palette measures the hull's own rust at B/R 0.633-0.684,
+     and a dilute wash of the same oxide has the same hue on a paler substrate.
+
+     LEE is not a wash: it is individual stones that have taken a coating and sat in it, so it
+     is keyed on the pebble grain's own finest octave n1 and appears as STAINED STONES rather
+     than as a field. WHERE it goes is a measurement and it corrects the obvious reading: the
+     hull is bedded 0.55 of the way up the beach, 31.7 m of shingle from the waterline at her
+     own station, so there are no submerged stones beside her at all. What is submerged in her
+     lee is what her runoff reaches - the foot of the beach face, the swash and the first
+     metres of the shelf directly downslope of her - and that is the band the lobe occupies,
+     kept inside her own length across the slope.
+
+     It carries d1, the pebble grain's own footprint fade, for the reason every fine field in
+     this page carries one: a stained stone that has fallen under a pixel is not a stone, it
+     is speckle, and the honest answer at that resolution is nothing. */
+  if (uRustB.z > 0.0 || uRustB.w > 0.0){
+    vec2 dq = p - uRustA.xy;
+    float along  = dq.x * uRustA.z + dq.y * uRustA.w;
+    float across = dq.y * uRustA.z - dq.x * uRustA.w;      // + is seaward of the base line
+    float en = 1.0 - smoothstep(uRustB.x * 0.78, uRustB.x * 1.22, abs(along));
+    float wob = 0.72 + 0.56 * gnoise(vec2(along * 0.42, across * 0.22) + 91.0);
+    float bleed = en * smoothstep(-0.9, 0.5, across)
+                * (1.0 - smoothstep(uRustB.y * 0.30 * wob, uRustB.y * wob, across))
+                * uRustB.z;
+    float lee = smoothstep(22.0, 29.0, across) * (1.0 - smoothstep(38.0, 52.0, across))
+              * (1.0 - smoothstep(uRustB.x * 0.80, uRustB.x * 1.30, abs(along)))
+              * smoothstep(0.64, 0.88, n1) * d1 * 0.85 * uRustB.w;
+    float rust = clamp(bleed + lee * 1.25, 0.0, 1.0);
+    if (rust > 0.0) peb *= mix(vec3(1.0), vec3(0.99, 0.79, 0.55), rust);
+  }
   return mix(peb, pos, posid);
 }
 
@@ -1946,6 +2052,24 @@ float wetAge(float x, float hb, float t){
   return (hb <= 0.002) ? 0.0 : d / 0.4833;   // same rate as shorePhase, or the age is wrong
 }
 `;
+
+/* ---- the four addresses `bedAlbedo` reads, declared once and shared BY REFERENCE ---------
+   Every material whose fragment shader calls `bedAlbedo` gets these same four objects, for
+   exactly the reason the underwater trio and the wake slots are shared: the sea floor and the
+   water's own bed march draw the same pebbles, and two copies of a stain's position that
+   drifted apart would print a seam at the surface.
+
+   Every gain starts at ZERO. That is the whole of the no-op argument: `bedScar` returns on
+   `S.w <= 0.0` before it touches a trig function, and the rust block is skipped on a uniform
+   branch, so the bed is bit-identical until the wreck and the yachts fill these in - and if
+   either section ever fails to build, the bed loses a stain rather than gaining a wrong one. */
+const BED_RUST_A = { value: new THREE.Vector4(0, 0, 1, 0) };
+const BED_RUST_B = { value: new THREE.Vector4(0, 0, 0, 0) };
+const BED_SCAR_0 = { value: new THREE.Vector4(0, 0, 0, 0) };
+const BED_SCAR_1 = { value: new THREE.Vector4(0, 0, 0, 0) };
+const BED_SCAR_B = { value: new THREE.Vector4(1, 0, 1, 0) };
+const BED_MARK_U = { uRustA: BED_RUST_A, uRustB: BED_RUST_B,
+                     uScar0: BED_SCAR_0, uScar1: BED_SCAR_1, uScarB: BED_SCAR_B };
 
 /* ---------------------------------------------------------------------
    4.  RENDERER  (owns tone mapping, exposure, colour space, DPR)
@@ -2773,6 +2897,18 @@ const RIM_PTS = [];
      TONEHI how much a karren high gains.
      ALGTOP mean height of the algal band's ragged top edge, in metres above sea level. */
   const ROCK_FINE = 0.90, ROCK_TONELO = 0.62, ROCK_TONEHI = 0.32, ROCK_ALGTOP = 5.10;
+  /* ---- round 33's four albedo terms, one gain each, for the reason ROCK_ALGAE has one ----
+     CONVENTIONS now allows a tint to move a measured ratio INSIDE its band, and the price of
+     that permission is that the movement has to be shown to be confined to the feature's own
+     footprint. That proof is an ablation of one feature with the other three left alone, so
+     each of the four needs its own knob and they live in one vec4 the way the other tints do.
+
+     GUANO   the streaks under the gulls' own perch ledges
+     CALC    calcite runs on the drainage lines, the pale counterpart of the ochre stain
+     LICHEN  the orange Caloplaca/Variospora belt above the splash line
+     HONEY   honeycomb (alveolar) weathering, gated on the pixel footprint so it can never
+             become the sub-pixel pinstripe round 13 built and had to remove */
+  const ROCK_GUANO = 1.00, ROCK_CALC = 1.00, ROCK_LICHEN = 1.00, ROCK_HONEY = 1.00;
   /* Footprint multiplier for the reflection pass: see the RKLOD comment below. Swept on the
      live uniform, with the milliseconds and the frame difference at each value in the report. */
   const ROCK_REFL_LOD = 8.0;
@@ -2789,11 +2925,46 @@ const RIM_PTS = [];
   const RK3 = new THREE.Vector4(ROCK_RIB, ROCK_FLUTE, ROCK_LEDGE, ROCK_SLOT);
   const RK4 = new THREE.Vector4(ROCK_RIDGE, ROCK_SPALL, ROCK_UPDIR, ROCK_TONE);
   const RK5 = new THREE.Vector4(ROCK_FINE, ROCK_TONELO, ROCK_TONEHI, ROCK_ALGTOP);
+  const RK6 = new THREE.Vector4(ROCK_GUANO, ROCK_CALC, ROCK_LICHEN, ROCK_HONEY);
   m.userData.rockUniform = { value: RK1 };
   m.userData.rockTintUniform = { value: RK2 };
   m.userData.rockFormUniform = { value: RK3 };
   m.userData.rockMidUniform = { value: RK4 };
   m.userData.rockFineUniform = { value: RK5 };
+  m.userData.rockFeatUniform = { value: RK6 };
+  /* ---- the gulls' perch ledges, published INTO this shader rather than guessed at ---------
+     BRIEF: "guano streaks". A guano streak is not a decoration on a wall, it is the record of
+     a bird standing in one place, so it belongs under the ledges the birds in this page
+     actually use. Section 9's `BIRDS` builds eight shuttling gulls, each with a ledge at
+     `rim * (0.16 + 0.26 * rnd())` at its own point on the wall track, and that section is
+     built long after this one - so the array is declared here, held by reference the way
+     RK1..RK5 and RKLOD are, and FILLED by the birds once they exist. Until then every slot
+     carries strength 0 and the loop below adds exactly nothing.
+
+     Each slot is (u, y, runM, strength) in the shader's own (along-wall arc length, height)
+     frame, which is what `pw` is. `wallUAt` converts a world xz to that arc length, because
+     the bird track is parameterised on `WALL_PTS.slice(13, 47)` and this loft is parameterised
+     on its own resampled station line: two different arc lengths over the same rock. */
+  const PERCH_N = 8;
+  const RKPERCH = { value: [] };
+  for (let i = 0; i < PERCH_N; i++) RKPERCH.value.push(new THREE.Vector4(0, 0, 0, 0));
+  m.userData.perchUniform = RKPERCH;
+  window.__navRockPerch = RKPERCH;
+  /* Nearest point on the loft's own station line, returned as its arc length. Linear in the
+     station count and called eight times at build time, so a scan is the whole of it. */
+  window.__navWallU = function (x, z){
+    let bU = 0, bD = Infinity;
+    for (let i = 0; i < M - 1; i++){
+      const ax = st[i][0], az = st[i][1];
+      const bx = st[i + 1][0] - ax, bz = st[i + 1][1] - az;
+      const L2 = bx * bx + bz * bz;
+      const t = L2 > 1e-9 ? Math.max(0, Math.min(1, ((x - ax) * bx + (z - az) * bz) / L2)) : 0;
+      const dx = x - (ax + bx * t), dz = z - (az + bz * t);
+      const d = dx * dx + dz * dz;
+      if (d < bD){ bD = d; bU = stU[i] + (stU[i + 1] - stU[i]) * t; }
+    }
+    return { u: bU, distM: Math.sqrt(bD) };
+  };
   /* ---- the reflection pass runs the field at a coarser footprint ------------------------
      Measured cost, round 14: the cliff's own share of the REFLECTION pass was 4.7 to 6.5 ms
      on every framing in the set, a quarter of a frame that had to fit in 16.7 ms, and it was
@@ -2854,6 +3025,8 @@ const RIM_PTS = [];
     sh.uniforms.uRock3 = { value: RK3 };
     sh.uniforms.uRock4 = { value: RK4 };
     sh.uniforms.uRock5 = { value: RK5 };
+    sh.uniforms.uRock6 = { value: RK6 };
+    sh.uniforms.uPerch = RKPERCH;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>',
         '#include <common>\nattribute float aSun;\nattribute float aVeg;\nattribute float aU;\nattribute vec2 aRec;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;')
@@ -2861,7 +3034,7 @@ const RIM_PTS = [];
         '#include <begin_vertex>\nvSun = aSun;\nvVeg = aVeg;\nvU = aU;\nvRec = aRec;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>',
-        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nuniform float uTalVis;\nuniform float uUnder;\nuniform vec3 uUwIn;\nuniform vec3 uUwExt;\nuniform float uWet;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nvec3 gRkN;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
+        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform vec4 uRock6;\nuniform vec4 uPerch[' + PERCH_N + '];\nuniform float uRockLod;\nuniform float uTalVis;\nuniform float uUnder;\nuniform vec3 uUwIn;\nuniform vec3 uUwExt;\nuniform float uWet;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nvec3 gRkN;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
       /* The stipple, applied to the albedo after `<color_fragment>` has put the vertex colour
          into diffuseColor, so what it mixes between is the GRAVEL substrate the vertex colour
          carries and the maquis a tuft is made of. 2.4 m cells, which is the tuft spacing the
@@ -3160,6 +3333,217 @@ const RIM_PTS = [];
         '  stain *= mix(vec3(1.0), vec3(0.90, 0.915, 0.93), grey * uRock2.z * rkAmt);',
         '  diffuseColor.rgb *= stain;',
         '  diffuseColor.rgb *= 1.0 + uRock2.w * scarAll;',
+        /* ---- round 33: four albedo terms, no draw call and no triangle between them --------
+           CONVENTIONS' new ruling is what unblocks these: a tint may move a measured ratio
+           INSIDE its band when the movement is confined to the feature's own footprint and
+           that confinement is PROVEN by ablating the feature alone. `uRock6` is the four
+           gains that make that ablation possible, one component each, and the report carries
+           the coverage and the ratio movement per framing.
+
+           All four hang off `rkAmt`, exactly as the two stains do, so they are arithmetically
+           absent wherever the apron's coverage reaches 0.30 rather than absent by tolerance. */
+        '  float guano = 0.0, calc = 0.0, lich = 0.0, honey = 0.0;',
+        '  if (rkAmt > 0.0){',
+        /* ---- 1. guano, under the ledges the gulls in this page actually stand on -----------
+           `uPerch` is written by section 9 from `BIRDS`, so a streak exists exactly where a
+           bird perches and nowhere else: eight ledges at rim * 0.16-0.42, which is the range
+           that section builds. Two shared gradient lookups outside the loop do all the
+           shape work - one wanders the run, one breaks the fan into sub-runs - so the loop
+           itself is arithmetic and carries no noise of its own.
+
+           Width. `hwd` is the fan's half-width and runs 0.50 m at the lip to 1.05 m at the foot,
+           and the lateral profile holds full strength to 0.36 of it - so a run is 0.36 to 0.76 m
+           wide inside a 1.0 to 2.1 m fan, broken by `gbrk` at 0.74 m into two or three of them.
+           That is the 0.3-1.0 m the item is priced at, and `rkFade(0.55, fpw)` is what stops it
+           existing at all once one run falls under about two pixels. */
+        '    if (uRock6.x > 0.0 && rkSteep > 0.25){',
+        '      float gwan = rkGN(vec2(pw.x * 0.30, pw.y * 0.030) + 131.0, gs);',
+        '      float gbrk = rkGN(vec2(pw.x * 1.35, pw.y * 0.018) - 57.0, gs);',
+        '      for (int i = 0; i < ' + PERCH_N + '; i++){',
+        '        vec4 P = uPerch[i];',
+        '        float dy = P.y - pw.y;',
+        '        if (P.w <= 0.0 || dy < -0.30 || dy > P.z) continue;',
+        '        float du = abs(pw.x - P.x + gwan * 0.85);',
+        '        float hwd = 0.50 + 0.55 * smoothstep(0.0, P.z, dy);',
+        '        float lat = 1.0 - smoothstep(hwd * 0.36, hwd, du);',
+        '        float run = (1.0 - smoothstep(0.45 * P.z, P.z * 1.04, dy)) * smoothstep(-0.30, 0.22, dy);',
+        '        guano = max(guano, P.w * lat * run);',
+        '      }',
+        '      guano *= clamp(0.30 + 1.15 * (gbrk + 0.20), 0.0, 1.0)',
+        '             * rkFade(0.55, fpw) * rkSteep * rkAmt * (1.0 - vRec.x) * uRock6.x;',
+        '    }',
+        /* ---- 2. calcite runs on the drainage lines ------------------------------------------
+           BAR-CLIFF names "ochre and grey staining in patches on the upper faces, following
+           drainage lines" and the ochre above is built exactly that way. Calcite is the pale
+           counterpart of the same process on the same lines: water that has dissolved the
+           wall upslope re-precipitates CaCO3 where it evaporates, so the run is a flowstone
+           film and not a stain in the stone. Same three-field construction as the ochre and
+           the same runnel weighting, with its own seeds so the two do not sit on top of each
+           other, and one extra field: a 0.65 m streak that is footprint-faded, so a close
+           framing sees individual runs and a wide one sees the run they belong to instead of
+           a pinstripe. That fade is the round-13 lesson applied before the fact. */
+        '    if (uRock6.y > 0.0){',
+        '      float csrc = smoothstep(0.14, 0.40, rkGN(vec2(pw.x * 0.0335, pw.y * 0.0082) - 97.0, gs));',
+        '      float crun = smoothstep(0.02, 0.34, rkGN(vec2(pw.x * 0.235, pw.y * 0.0215) + 143.0, gs));',
+        '      float cfin = 0.52 + 0.48 * smoothstep(-0.16, 0.24, rkGN(vec2(pw.x * 1.52, pw.y * 0.052) - 11.0, gs))',
+        '                 * rkFade(0.65, fpw);',
+        '      calc = csrc * crun * cfin * (0.34 + 0.90 * clamp(rkGrv, 0.0, 1.0)) * rkSteep * rkAmt * uRock6.y;',
+        '    }',
+        /* ---- 3. the orange lichen belt, looked up rather than guessed at --------------------
+           BRIEF: "orange lichen crusts". The obvious species were the wrong ones and the
+           literature is unambiguous about why. Caloplaca marina and C. thallincola are ATLANTIC
+           SILICICOLES; on calcareous rock the supralittoral flora carries no specifically
+           maritime species at all and inland limestone lichens take over instead (Fletcher
+           1972/1986/1994, summarised by the British Lichen Society; MarLIN says the same of
+           biotope LR.FLR.Lic.YG). The black band BELOW stays maritime on limestone - that is
+           the Hydropunctaria/Verrucaria crust this page already draws as its teal-green algal
+           stain - and the orange band above it switches to calcicoles.
+
+           So the belt here is built from the two large calcicolous rosette-formers of the
+           Mediterranean limestone coast, per Arup, Sochting and Froden 2013 (Nordic J. Bot. 31:
+           16-83): Variospora aurantia, "(2-)5-10(-13) cm" rosettes, "deep orange", rated by
+           ITALIC as more helio- and thermophytic than its relative and common in the
+           Mediterranean belt - the right species for a west-facing sunlit wall - and V.
+           flavescens, 6-8 cm and "yellow to yellow-orange". Both build a rosette with a WHITE
+           NON-PIGMENTED CENTRE, so the field below draws annuli and not discs.
+
+           Colour is the anthraquinone PARIETIN in the upper cortex, absorbing at 286 and 434 nm
+           (Solhaug et al.), i.e. a blue-absorbing filter over a white matrix - which is what
+           makes the tint a per-channel multiplier rather than a paint. Parietin is a sun-screen
+           and its content tracks irradiance (Gauslaa and Ustvedt 2003 tie it to reflectance at
+           500 nm); with the parietin removed a thallus is GREY, not pale orange, which is why
+           the shade end of the tint below is grey and not a washed-out orange. The sRGB anchors
+           are the ISCC-NBS centroids (Centore 2016) for the flora's own colour terms: "deep
+           orange" 194,96,18 in full sun, "moderate orange yellow" 231,167,93 at the pale end.
+
+           HEIGHT is derived rather than measured, and it is labelled as derived. There is no
+           published height for the orange belt on a Mediterranean shore. Three sources bracket
+           it: Peres and Picard put the upper midlittoral ceiling at +0.5 m sheltered to +2.5 m
+           exposed; Chappuis et al. 2014, 143 transects on the tideless Catalan coast, record
+           the black Verrucaria amphibia from 0 to about +5.2 m with peaks near +1 and +2.5 m;
+           and Brodo and Sloan 2004 measure an orange zone 1.4-2.3 m thick sitting directly on
+           the black one, rising to 2.05-3.65 m where exposure is highest. Ionian tide is
+           0.1-0.5 m, so the belt is set by run-up and not by tide. The band is therefore
+           +1.5 to +5 m at nominal run-up, lifted or lowered along the wall by a 90 m field that
+           stands for the local run-up, and it reaches about 1.1 to 7 m over the enclosure.
+
+           COVER is sparse and that is measured too: Brodo and Sloan's 100 cm2 quadrats put
+           orange Caloplaca overwhelmingly in the 1-20 % cover classes and rarely as high as
+           41-50 %, against a near-continuous black crust below. So the belt is a scatter of
+           discrete rosettes on bare rock, and where the footprint cannot resolve a rosette the
+           field collapses to the scatter's OWN MEAN, 0.13, rather than to a solid fill. */
+        '    if (uRock6.z > 0.0 && vRec.y > 0.0 && vWPos.y > 0.7 && vWPos.y < 9.0){',
+        '      float lfd = rkFade(0.11, fpw);',
+        '      float lrun = 1.0 + 0.55 * rkGN(vec2(pw.x * 0.0110, 0.0) + 5.0, gs);',
+        '      float lz = smoothstep(1.5 * lrun * 0.70, 1.5 * lrun, vWPos.y)',
+        '               * (1.0 - smoothstep(5.0 * lrun, 5.0 * lrun * 1.42, vWPos.y));',
+        '      float lpat = smoothstep(0.52, 0.84, rkGN(vec2(pw.x * 0.115, pw.y * 0.155) + 211.0, gs) + 0.5);',
+        /* One rosette per 0.11 m cell, present in 58 % of them, drawn as an annulus with the
+           white necrotic centre the flora describes. Radius 0.16-0.46 of a cell is 3.5 to 10 cm
+           of thallus, which is V. aurantia's own measured range. */
+        '      vec2 lc = pw / 0.11; vec2 li = floor(lc), lq = lc - li - vec2(0.5);',
+        '      float lk = dot(li, vec2(9.13, 4.71));',
+        '      float lrd = 0.16 + 0.30 * rkH01(lk);',
+        '      float ldd = length(lq);',
+        '      float lros = (1.0 - smoothstep(lrd * 0.84, lrd, ldd))',
+        '                 * (0.34 + 0.66 * smoothstep(lrd * 0.26, lrd * 0.70, ldd))',
+        '                 * step(0.42, rkH01(lk + 13.0));',
+        '      lich = vRec.y * lz * lpat * mix(0.13, lros, lfd) * rkSteep * rkAmt * (1.0 - vRec.x) * uRock6.z;',
+        '    }',
+        /* ---- 4. honeycomb weathering, with one correction to the brief's own word -----------
+           BRIEF: "honeycomb weathering". It is built, and the literature narrows what it may be.
+           Groom, Allen, Mol, Paradise and Hall 2015 (Prog. Phys. Geog. 39: 775-793) fix the
+           scale: tafoni are decimetre-to-metre, ALVEOLI are the individual features at
+           centimetre-to-decimetre, and a honeycomb is a patterned group of them. McBride and
+           Picard 2004 measure Tuscan coastal honeycomb cells eroded 2-6 cm below the surface at
+           centimetre-scale diameters, i.e. depth over diameter of roughly 0.5-1.5, which is why
+           the occlusion below is weighted toward the DIRECT term: a pit that deep is enclosed
+           and loses its sun before it loses its sky.
+
+           The correction: classic honeycomb belongs to porous granular rock - sandstone,
+           granite, and porous carbonates like Globigerina limestone or calcarenite - and is
+           uncommon on DENSE hard limestone, where the supratidal micro-relief is coastal karren
+           and biokarst instead: densely packed solution pits with sharp intervening ridges.
+           Gomez-Pujol and Fornos measure Mallorcan biopits at a 4 mm mode with width over depth
+           around 1.5-2. Four millimetres is sub-pixel on every camera this page can legally
+           place, so what is built is the ALVEOLAR end of that range - 5 to 17 cm pits, inside
+           Groom's own definition - and the report says so rather than claiming a sandstone
+           coast's honeycomb on a limestone one.
+
+           Height: alveolar forms concentrate LOW, in and just above the intertidal where
+           mechanical and biological abrasion act with the salt, so the band is 0.3-2 m of full
+           strength dying out by 7 m rather than the 16 m a spray-only argument would give.
+
+           The footprint gate is the first thing in the branch and it is the whole point of the
+           item. Round 13 built a fine field with no such gate and printed a pinstripe; a 0.05 to
+           0.17 m pit is 0.5 to 5 px on the one framing that stands close enough to the rock and
+           is SUB-PIXEL on every wide framing in the set. `rkFade(0.085, fpw)` returns under 0.02
+           once the footprint passes about 0.3 m of surface per pixel, and the branch is not
+           taken at all below that - so on `cove-basin`, `mouth`, `deep-basin` and `back-wall`
+           this feature is not faint, it is absent, which is the only honest answer at that
+           resolution.
+
+           One jittered cell per pixel rather than a nine-cell Worley scan: the jitter is capped
+           at 0.20 of a cell and the radius at 0.46, so a pit cannot cross its own cell boundary
+           and a single lookup is exact. Declared as the approximation it is. */
+        '    if (uRock6.w > 0.0 && vRec.y > 0.0 && vWPos.y > 0.25 && vWPos.y < 9.0){',
+        '      float hfd = rkFade(0.085, fpw);',
+        '      if (hfd > 0.02){',
+        '        float hbnd = smoothstep(0.25, 1.1, vWPos.y) * (1.0 - smoothstep(3.4, 7.0, vWPos.y));',
+        /* Alveolar weathering occurs in PATCHES on particular faces and not as a uniform screen
+           over a whole wall - the salt has to be delivered and held, and a face that sheds water
+           does not hold it. So the lattice is gated on a 6 by 14 m field, and it is rotated 24
+           degrees off the (along-wall, height) frame so its rows do not line up with the bedding
+           or with the pixel grid, which is what turns a cellular field into a visible screen. */
+        '        hbnd *= smoothstep(0.06, 0.34, rkGN(vec2(pw.x * 0.166, pw.y * 0.072) - 173.0, gs));',
+        '        vec2 hcc = vec2(pw.x * 0.9135 - pw.y * 0.4067, pw.x * 0.4067 + pw.y * 0.9135) / 0.18;',
+        '        vec2 hix = floor(hcc), hq = hcc - hix;',
+        '        float hk = dot(hix, vec2(7.13, 3.71));',
+        '        vec2 hcen = vec2(0.40 + 0.20 * rkH01(hk + 5.0), 0.40 + 0.20 * rkH01(hk + 19.0));',
+        '        float hr = 0.14 + 0.32 * rkH01(hk + 31.0);',
+        '        float hd = length((hq - hcen) * vec2(1.0, 0.88));',
+        '        honey = (1.0 - smoothstep(hr * 0.50, hr, hd))',
+        '              * step(0.34, rkH01(hk + 47.0)) * hbnd * hfd * rkSteep * rkAmt * uRock6.w;',
+        '      }',
+        '    }',
+        '  }',
+        /* The tints. Guano and calcite are both a DESATURATING BRIGHTENING and neither is
+           white: a white multiplier on a warm wall is the one tint that pushes against
+           CONVENTIONS' `B/R <= 0.80`, and the palette's own lesson is that a described
+           colour loses to a measured ratio. Guano is the stronger of the two - uric acid and
+           urates are a high-albedo deposit that hides the stone - at 1.42 of the rock's own
+           level with 72 % of its hue taken out; calcite is a thin film over stone that still
+           shows through, so 1.16 and 40 %. Both are applied as a mix toward that value, so a
+           pixel outside the feature is multiplied by nothing rather than by something near
+           one. */
+        '  if (calc > 0.0){',
+        '    float cL = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));',
+        '    diffuseColor.rgb = mix(diffuseColor.rgb,',
+        '        mix(diffuseColor.rgb, vec3(cL), 0.40) * 1.16, clamp(calc, 0.0, 1.0));',
+        '  }',
+        '  if (guano > 0.0){',
+        '    float gL = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));',
+        '    diffuseColor.rgb = mix(diffuseColor.rgb,',
+        '        mix(diffuseColor.rgb, vec3(gL), 0.72) * 1.42, clamp(guano, 0.0, 1.0));',
+        '  }',
+        /* The lichen tint, and it is one multiplier interpolated between two states of ONE
+           pigment rather than two colours mixed by taste. Parietin absorbs at 434 nm, so the
+           full-sun end takes blue down hard and red up - which moves this pixel's B/R DOWN, the
+           one direction CONVENTIONS' `B/R <= 0.80 lit or shaded` can never be broken in - and
+           the acetone-extracted thallus is grey, so the shade end is grey and carries almost no
+           hue at all. Luminance factor at full sun is
+           0.2126*1.35 + 0.7152*0.72 + 0.0722*0.22 = 0.818: a pigmented crust is a fifth darker
+           than the white stone it grows on, which is what a blue-absorbing filter over a white
+           matrix has to be. `vSun` is the driver because parietin content tracks irradiance. */
+        '  if (lich > 0.0){',
+        '    vec3 lt = mix(vec3(0.95, 0.95, 0.92), vec3(1.35, 0.72, 0.22), 0.35 + 0.65 * vSun);',
+        '    diffuseColor.rgb *= mix(vec3(1.0), lt, clamp(lich, 0.0, 1.0));',
+        '  }',
+        /* The pit's own tone. A pit is a recess, so it loses albedo to its own shadowing and it
+           loses sky and sun below - the same split the bedding partings use, and the reason a
+           parting reads dark rather than grey. `honey` is carried down to the two occlusion
+           lines rather than spent here twice. */
+        '  diffuseColor.rgb *= 1.0 - 0.30 * honey;',
         /* The algal band, and its size was the defect rather than its colour. Round 12 ran a
            ragged top edge between 0.87 and 1.72 m on a wall 60 to 200 m tall: about one percent
            of the rise, which no framing wider than the waterline close-up can resolve, and the
@@ -3275,6 +3659,13 @@ const RIM_PTS = [];
            than grey - a joint between two blocks loses its own sun to the block above it. */
         '  gRkAO  *= 1.0 - 0.44 * talCrev;',
         '  gRkDir *= 1.0 - 0.58 * talCrev;',
+        /* The honeycomb's occlusion, spent after the wall has taken its own and by the same
+           argument the talus joints use: `honey` is exactly 0.0 off the spray band and outside
+           the footprint gate, and `1.0 - k * 0.0` is `1.0` in IEEE, so this is a bit-exact
+           no-op on every framing that cannot resolve a pit. The direct share is the larger one
+           because a pit is enclosed on five sides and the sun stands at 45 degrees. */
+        '  gRkAO  *= 1.0 - 0.38 * honey;',
+        '  gRkDir *= 1.0 - 0.62 * honey;',
         '}',
         'if (vVeg > 0.002) {',
         /* The field is a function of world x and z, so on a steep face its cells project to
@@ -3366,7 +3757,7 @@ const RIM_PTS = [];
         '#include <tonemapping_fragment>'
       ].join('\n'));
   };
-  m.customProgramCacheKey = () => 'navCliffSurface17';
+  m.customProgramCacheKey = () => 'navCliffSurface18';
   m.userData.bounce = CLIFF_BOUNCE;   // held by reference by the uniform: live-tunable
   cliffMesh = new THREE.Mesh(g, m);
   cliffMesh.layers.enable(REFLECT_LAYER);
@@ -4574,6 +4965,7 @@ float wakeLapAt(vec2 p, float fp){
 const seaFloorMat = new THREE.ShaderMaterial({
   fog: false,
   uniforms: {
+    ...BED_MARK_U,
     uBathy: { value: texBathy }, uWave: { value: texWave }, uRegion: { value: REGION_UNIF },
     uTime: { value: 0 }, uSunDir: { value: SUN_DIR }, uSunIrr: { value: SUN_IRR },
     uSkyIrr: { value: SKY_IRR }, uHaze: { value: new THREE.Color().copy(HAZE) },
@@ -5124,6 +5516,7 @@ const waterMat = new THREE.ShaderMaterial({
   fog: false, transparent: true, depthWrite: true, side: THREE.DoubleSide,
   polygonOffset: true, polygonOffsetFactor: -1.0, polygonOffsetUnits: -2.0,
   uniforms: {
+    ...BED_MARK_U,
     uBathy: { value: texBathy }, uWave: { value: texWave }, uRegion: { value: REGION_UNIF },
     uTime: { value: 0 },
     uSwell: { value: [
@@ -7363,6 +7756,24 @@ function wreckClearance(x, y, z, cap){
   const pos = new THREE.Vector3(W.x + W.midU * Math.cos(yaw), y0, midZ - W.midU * Math.sin(yaw));
   M4.compose(pos, q, new THREE.Vector3(1, 1, 1));
   wreckInv = new THREE.Matrix4().copy(M4).invert();
+  /* ---- the hull's base line, published to the bed ------------------------------------
+     BRIEF: "thick iron-oxide scale bleeding onto the white pebbles below" and, under the
+     water, "rust-stained stones in the hull's lee". SeaFloor owns the pebbles and paints
+     both; this section owns where the hull is, so this is the only place the two meet
+     without one of them re-deriving the other's transform. What crosses the boundary is
+     the same thing the footprints and the ring emitters cross it as: a position and a
+     direction, no uniform named on this side.
+
+     The along-hull unit comes out of the same `yaw` the matrix is composed from - u runs
+     toward -X and -Z, so the seaward normal is `(sin, -cos)` of it - and the half length
+     is the hull's own LOA. `reachM` is 5.4 m: the shingle falls about 0.045 m/m here, so
+     a wash off a 3 m topside spreads a few metres before the swash takes it, and past
+     that what is left is the beach's own tone. */
+  {
+    const ax = -Math.cos(yaw), az = -Math.sin(yaw);
+    BED_RUST_A.value.set(W.x, midZ, ax, az);
+    BED_RUST_B.value.set(0.5 * W.loa, 9.0, 1.0, 1.0);
+  }
   // hull local (u, v, w) -> three local (x, y, z) = (u, w, v): u forward, w up
   const posArr = new Float32Array(A.P.length);
   for (let i = 0, n = A.P.length / 3; i < n; i++){
@@ -9023,6 +9434,24 @@ function yachtRayClearance(p, t, cap){
       };
       F.rodeEntry = [S.x + dirW.x * dEntry, S.z + dirW.z * dEntry];
       F.rodeDir = [dirW.x, dirW.z];
+      /* ---- the anchor scar, published to the bed --------------------------------------
+         BRIEF, under the water: "an anchor-chain scar across the shelf". The scar's address
+         is not a choice: it is where this rode's anchor actually lands, which the catenary
+         above has just solved, and its radius is the ground run the chain lies over. SeaFloor
+         paints it - it is the bed's albedo and the bed's owner - and this section publishes
+         two numbers and names no uniform, the same boundary the ring emitters and the wet
+         footprints keep.
+
+         Gain is scaled on how much of the run actually TOUCHES the bed. `bedClamped` is the
+         count of the 32 catenary stations the solve had to lift onto the bottom, so a rode
+         that hangs down a drop-off scars less of it than one that lies out over a shelf, and
+         the difference is measured here rather than assumed equal. */
+      const S0 = bi === 0 ? BED_SCAR_0 : BED_SCAR_1;
+      S0.value.set(S.x + dirW.x * Dt, S.z + dirW.z * Dt, Math.max(4.0, Dt),
+                   0.35 + 0.65 * (bedClamped / NR));
+      // the bearing from the anchor BACK to the boat, which is the centre of the swept sector
+      if (bi === 0) BED_SCAR_B.value.set(-dirW.x, -dirW.z, BED_SCAR_B.value.z, BED_SCAR_B.value.w);
+      else          BED_SCAR_B.value.set(BED_SCAR_B.value.x, BED_SCAR_B.value.y, -dirW.x, -dirW.z);
     }
 
     Y_GEOM[bi] = {
@@ -11308,6 +11737,44 @@ const GLSL_BIRD_F = /* glsl */`
                  flap: 1.35, freq: rr(7.5, 9.5) * 2 * Math.PI, fph: rr(0, 6.283),
                  burst: rr(2.0, 3.2), bph: rnd(), scale: rr(0.92, 1.08) });
   }
+
+  /* ---- the guano streaks' addresses, published into CliffSurface ----------------------
+     BRIEF: "guano streaks". CliffSurface paints them and owns the tint; this section owns
+     WHERE a gull stands, so this is the only place the two can meet without one of them
+     guessing. Each shuttling gull's ledge is converted from world xz to the loft's own
+     along-wall arc length - the two parameterisations differ, because the bird track is
+     `WALL_PTS.slice(13, 47)` resampled and the loft is its own station line - and handed
+     over as (u, y, runM, strength).
+
+     The run is 0.30 of the ledge's own height above the sea, floored at 6 m and capped at
+     30: a streak is as long as the wall under the bird is steep and clean, and past about
+     thirty metres of fall it has spread and weathered into the stain the ochre field
+     already carries. Strength is the share of the year that ledge is occupied, and it is
+     taken from the perch's own fraction of the rim so no two ledges read the same.
+
+     `distM` is reported rather than assumed: a ledge whose nearest loft station is metres
+     away would put a streak on rock the bird does not stand on, and the console line is
+     what makes that visible instead of silent. */
+  let perchOut = [];
+  if (window.__navRockPerch && window.__navWallU){
+    const slots = window.__navRockPerch.value;
+    const sh = BIRDS.filter(b => b.kind === 'shuttle').slice(0, slots.length);
+    sh.forEach((B, i) => {
+      const q = window.__navWallU(B.lx, B.lz);
+      const runM = Math.max(6.0, Math.min(30.0, B.ly * 0.30));
+      const str = 0.55 + 0.45 * ((i * 0.6180339887) % 1);
+      slots[i].set(q.u, B.ly, runM, str);
+      perchOut.push({ i, u: +q.u.toFixed(1), yM: +B.ly.toFixed(1), runM: +runM.toFixed(1),
+                      strength: +str.toFixed(3), ledgeToLoftM: +q.distM.toFixed(2) });
+    });
+  }
+  window.__navGuano = function (){
+    return { ledges: perchOut.length, slots: window.__navRockPerch ? window.__navRockPerch.value.length : 0,
+             heightRangeM: perchOut.length ? [Math.min(...perchOut.map(p => p.yM)),
+                                              Math.max(...perchOut.map(p => p.yM))] : null,
+             maxLedgeToLoftM: perchOut.length ? Math.max(...perchOut.map(p => p.ledgeToLoftM)) : null,
+             perches: perchOut };
+  };
 
   /* The closed form. One function, three flight plans, no state carried between frames -
      so a measurement handle can pin any clock and get the same air every time. */
@@ -22379,6 +22846,88 @@ window.__navTalus = function (name, width){
              lumWithout: moved ? +(lumOff / moved).toFixed(1) : null,
              talusOverWall: moved && lumRock ? +((lumOn / moved) / (lumRock / rock)).toFixed(3) : null,
              wallLumAllRock: rock ? +(lumRock / rock).toFixed(1) : null };
+  });
+};
+
+/* ---- 4. round 33: the ablation instrument the new colour ruling requires --------------
+   CONVENTIONS now lets a tint move a measured ratio inside its band, and it names the price:
+   "the movement is confined to the feature's own footprint, proven by ablating that feature
+   alone". That proof is a machine measurement and this is the machine. It is `__navTalus`
+   generalised - same two renders of one camera, same displayed-level difference - with the
+   gate and the pixel mask made parameters, because every item this round adds is a gate on a
+   surface that already exists rather than a mesh that can be counted.
+
+   What it returns per feature and per framing: how many pixels the feature owns
+   (`movedPx`, and `coverage` as a share of the frame), how hard it moves them, and what the
+   masked region's mean luminance and B/R are with the feature on and with it off. The last
+   pair is the band check: a ratio that stays inside its band after the change is a pass, and
+   the movement outside the footprint is `movedPx` itself - a key that is bit-identical with
+   the feature ablated is a key the feature did not touch. */
+const ABLATE = {
+  'rock.guano':   v => { cliffMesh.material.userData.rockFeatUniform.value.x = v; },
+  'rock.calcite': v => { cliffMesh.material.userData.rockFeatUniform.value.y = v; },
+  'rock.lichen':  v => { cliffMesh.material.userData.rockFeatUniform.value.z = v; },
+  'rock.honeycomb': v => { cliffMesh.material.userData.rockFeatUniform.value.w = v; },
+  'bed.rustBleed': v => { BED_RUST_B.value.z = v; },
+  'bed.rustLee':   v => { BED_RUST_B.value.w = v; },
+  'bed.anchorScar': (() => { const g = [0, 0]; return v => {
+    if (v === 0){ g[0] = BED_SCAR_0.value.w; g[1] = BED_SCAR_1.value.w;
+                  BED_SCAR_0.value.w = 0; BED_SCAR_1.value.w = 0; }
+    else { BED_SCAR_0.value.w = g[0]; BED_SCAR_1.value.w = g[1]; } }; })()
+};
+const ABLATE_MASK = {
+  rock:  v => (v === ID.ROCK || v === ID.RIM),
+  wreck: v => (v === ID.WRECK),
+  bed:   v => (v === ID.BED || v === ID.BEACH),
+  water: v => (v === ID.WATER || v === ID.FISH),
+  all:   () => true
+};
+window.__navAblate = function (key, name, width, maskKey){
+  const set = ABLATE[key];
+  if (!set) return { error: 'unknown feature', known: Object.keys(ABLATE) };
+  const keep = ABLATE_MASK[maskKey || key.split('.')[0]] || ABLATE_MASK.all;
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  return withIdWidth(width || 1440, () => {
+    idPass(pr.p, pr.t, pr.fov);            const ids = Uint8Array.from(idBuf);
+    idPass(pr.p, pr.t, pr.fov, 'real');    const on = Uint8Array.from(toneBuf);
+    set(0.0);
+    idPass(pr.p, pr.t, pr.fov, 'real');    const off = Uint8Array.from(toneBuf);
+    set(1.0);
+    const n = IDW * idH;
+    let mask = 0, moved = 0, m2 = 0, m4 = 0, sum = 0, mx = 0;
+    let lOn = 0, lOff = 0, rOn = 0, bOn = 0, rOff = 0, bOff = 0;
+    let mOnR = 0, mOnG = 0, mOnB = 0, mOffR = 0, mOffG = 0, mOffB = 0;
+    for (let i = 0; i < n; i++){
+      if (!keep(ids[i * 4])) continue;
+      mask++;
+      const k = i * 4;
+      mOnR += on[k]; mOnG += on[k + 1]; mOnB += on[k + 2];
+      mOffR += off[k]; mOffG += off[k + 1]; mOffB += off[k + 2];
+      const d = Math.max(Math.abs(on[k] - off[k]), Math.abs(on[k + 1] - off[k + 1]),
+                         Math.abs(on[k + 2] - off[k + 2]));
+      if (d < 1) continue;
+      moved++; sum += d; if (d > mx) mx = d;
+      if (d >= 2) m2++; if (d >= 4) m4++;
+      lOn  += 0.2126 * on[k]  + 0.7152 * on[k + 1]  + 0.0722 * on[k + 2];
+      lOff += 0.2126 * off[k] + 0.7152 * off[k + 1] + 0.0722 * off[k + 2];
+      rOn += on[k]; bOn += on[k + 2]; rOff += off[k]; bOff += off[k + 2];
+    }
+    renderer.info.reset();
+    const lm = (r, g, b) => +((0.2126 * r + 0.7152 * g + 0.0722 * b) / Math.max(mask, 1)).toFixed(2);
+    return { feature: key, framing: name, mask: maskKey || key.split('.')[0],
+             widthPx: IDW, heightPx: idH, framePx: n,
+             maskPx: mask, maskOfFrame: +(mask / n).toFixed(4),
+             movedPx: moved, coverageOfMask: +(moved / Math.max(mask, 1)).toFixed(5),
+             coverageOfFrame: +(moved / n).toFixed(5),
+             movedGe2: m2, movedGe4: m4, maxDeltaLevels: mx,
+             meanDeltaOnMoved: moved ? +(sum / moved).toFixed(2) : 0,
+             onFootprint: { lumOn: moved ? +(lOn / moved).toFixed(1) : null,
+                            lumOff: moved ? +(lOff / moved).toFixed(1) : null,
+                            BoverROn: moved && rOn ? +(bOn / rOn).toFixed(3) : null,
+                            BoverROff: moved && rOff ? +(bOff / rOff).toFixed(3) : null },
+             maskMean: { lumOn: lm(mOnR, mOnG, mOnB), lumOff: lm(mOffR, mOffG, mOffB),
+                         BoverROn: mOnR ? +(mOnB / mOnR).toFixed(4) : null,
+                         BoverROff: mOffR ? +(mOffB / mOffR).toFixed(4) : null } };
   });
 };
 

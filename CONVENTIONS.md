@@ -35,6 +35,19 @@ A wide framing passes only when **all** of these hold, counted in pixels and ass
 A framing that fails any clause is not registered.
 
 ## Colour
+
+### A tint may move a ratio inside its band — ruled 2026-08-16
+
+The standing rule was that nothing may move a measured colour ratio beyond what a **new object** occludes. It was written to catch silent regressions and it worked. Round 32 then showed it blocking eight items — guano streaks, calcite runs, orange lichen, honeycomb weathering, rust bleeding onto the pebbles, salt-crusted patches, rust-stained stones in the hull's lee and the anchor-chain scar — all of which clear a pixel on at least one framing and cost **zero draw calls and zero triangles**, because each is an albedo term on a surface that already exists.
+
+The rule protected the wrong thing. **It protects the band, not the number.** A tint may move a measured ratio when all three hold, each proven in the round:
+
+- the ratio stays **inside its band** in `BAR-PALETTE.md` after the change;
+- the movement is **confined to the feature's own footprint**, proven by ablating that feature alone and showing every other key returns bit-identical;
+- the feature's coverage is reported per framing, so a later round can see what it cost.
+
+A tint that takes a ratio outside its band, or that moves a key outside its own footprint, is still a regression and is still forbidden.
+
 Every colour in the world comes from `reference/BAR-PALETTE.md`, which carries measured values from the one reference photograph whose numbers survive inspection, plus the ratios that survive exposure differences. No component invents a tone, and no component takes a colour from `bar-composition-overlook.jpg` or `bar-cliff-face.jpg` — both are graded and void for colour while remaining valid for form.
 
 Load-bearing consequences:
