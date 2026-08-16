@@ -3548,6 +3548,40 @@ const WATER_RING_LD = 3.2;                                   // amplitude e-fold
 const WATER_RING_SLOTS = [];
 for (let i = 0; i < WATER_RING_MAX; i++) WATER_RING_SLOTS.push(new THREE.Vector4(0, 0, 0, 0));
 
+/* ---- the wake, round 25, and it goes through the ring entry point ------------------
+   Round 19 declared a hull wake out of scope because WaterSurface owns the surface.
+   Round 24 then built the mechanism the item needed - one publishing call, no uniform
+   named outside this section - so the wake is the same contract with a second record
+   shape. A caller that hands `waterSetRings` an entry carrying `dx, dz` is handing over
+   a hull under way instead of a body in the water, and everything below is this
+   section's own answer to that.
+
+   The pattern is a Kelvin wake and it is STEADY IN THE HULL'S FRAME, which is why it
+   carries no time term of its own: the crests stand still relative to the boat and
+   sweep through the water as the boat moves, which is what a wake is. Two families:
+
+     divergent   the two cusp arms, at the Kelvin half-angle asin(1/3) = 19.47 deg,
+                 which in deep water is independent of speed. Crests run outward
+                 along each arm's own normal.
+     transverse  crests square across the track inside the V, wavelength 2*pi*V^2/g,
+                 which IS speed-dependent and is the term that lengthens as a boat
+                 speeds up.
+
+   Both decay astern on the hull's own length scale and both vanish with speed, so a
+   boat at anchor emits nothing and the term costs one uniform branch. Declared
+   simplifications: one wavenumber serves both families rather than the full
+   stationary-phase spectrum, and the slope is the phase gradient alone - the envelope's
+   own derivative is dropped, exactly as the ring term drops it and for the same reason.
+   17 m is the longest wake this cove can hold without running a train into the beach. */
+const WATER_WAKE_MAX = 3;
+const WATER_WAKE_TAN = 1 / (2 * Math.SQRT2);        // tan(19.47 deg), the Kelvin half-angle
+const WATER_WAKE_LEN = 26.0;                        // metres astern the pattern is drawn to
+const WATER_WAKE_A = [], WATER_WAKE_B = [];
+for (let i = 0; i < WATER_WAKE_MAX; i++){
+  WATER_WAKE_A.push(new THREE.Vector4(0, 0, 1, 0));
+  WATER_WAKE_B.push(new THREE.Vector4(0, 0, 0, 0));
+}
+
 const waterMat = new THREE.ShaderMaterial({
   fog: false, transparent: true, depthWrite: true, side: THREE.DoubleSide,
   polygonOffset: true, polygonOffsetFactor: -1.0, polygonOffsetUnits: -2.0,
@@ -3709,7 +3743,16 @@ const waterMat = new THREE.ShaderMaterial({
        phase. `uRingBound` is xy the centre of the active set, z its reach and w the
        switch — 0 whenever nothing is in the water, and 0 is a bit-exact no-op. */
     uRing: { value: WATER_RING_SLOTS },
-    uRingBound: { value: new THREE.Vector4(0, 0, 0, 0) }
+    uRingBound: { value: new THREE.Vector4(0, 0, 0, 0) },
+    /* Wake emitters, on exactly the same contract as the rings: the hull hands over a
+       record through `waterSetRings` and never names one of these. A is xy the world
+       position of the transom the pattern trails from and zw the unit heading; B is
+       (amplitude m, length m, tan of the half-angle, along-track wavenumber).
+       `uWakeBound` is xy the centre of the active set, z its reach and w the switch —
+       0 whenever no hull is under way, and 0 is a bit-exact no-op. */
+    uWakeA: { value: WATER_WAKE_A },
+    uWakeB: { value: WATER_WAKE_B },
+    uWakeBound: { value: new THREE.Vector4(0, 0, 0, 0) }
   },
   vertexShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
     varying vec3 vW;
@@ -3742,6 +3785,9 @@ const waterMat = new THREE.ShaderMaterial({
     uniform sampler2D uSub;
     uniform vec4 uRing[${WATER_RING_MAX}];
     uniform vec4 uRingBound;
+    uniform vec4 uWakeA[${WATER_WAKE_MAX}];
+    uniform vec4 uWakeB[${WATER_WAKE_MAX}];
+    uniform vec4 uWakeBound;
 
     /* The ring term. Two early-outs before the array is touched: a uniform branch that
        is taken whole-frame whenever nobody is in the water, and a bound test so the
@@ -3766,6 +3812,51 @@ const waterMat = new THREE.ShaderMaterial({
            * cos(${WATER_RING_K.toFixed(5)} * r - ${WATER_RING_W.toFixed(5)} * t + e.w) * (d / r);
       }
       return s * filt;
+    }
+
+    /* The wake term. Same two early-outs as the ring term and the same footprint fade,
+       because a 3 m crest under a 3 m pixel is aliasing rather than a wake. Steady in
+       the hull's frame: xi is the distance astern of the transom and eta the offset
+       across the track, both taken from the emitter's own live position, so the whole
+       pattern travels with the boat and no time term appears here. */
+    vec2 wakeSlope(vec2 p, float fp){
+      if (uWakeBound.w < 0.5) return vec2(0.0);
+      if (distance(p, uWakeBound.xy) > uWakeBound.z) return vec2(0.0);
+      vec2 s = vec2(0.0);
+      for (int i = 0; i < ${WATER_WAKE_MAX}; i++){
+        vec4 A = uWakeA[i], B = uWakeB[i];
+        if (B.x <= 0.0) continue;                       // an inactive slot is exactly nothing
+        vec2 d = A.zw, n = vec2(-d.y, d.x);
+        vec2 q = p - A.xy;
+        float xi = -dot(q, d);                          // astern, metres
+        if (xi <= 0.0 || xi >= B.y) continue;
+        float eta = dot(q, n);
+        float ae = abs(eta), sg = eta < 0.0 ? -1.0 : 1.0;
+        float arm = xi * B.z;                           // the cusp line at this station
+        // fades: in over the first two metres so the transom is not a step, out over
+        // the last quarter of the run, and exponentially on the hull's own length
+        /* The footprint fade, and it is keyed on THIS emitter's own wavenumber rather
+           than on a fixed length. A fixed 1.10 m reference was measured killing the term
+           where it is most wanted: the overhead framing's pixel covers 1.13 m of surface
+           and the wake's crests are 7-10 m apart, so a crest spanning seven pixels was
+           being faded to 0.15 as if it were aliasing. What aliases is phase per pixel, so
+           that is what this reads - fp * k, faded as it approaches the Nyquist pi. */
+        float fade = B.x * exp(-xi / (B.y * 0.40))
+                   * smoothstep(0.0, 2.0, xi)
+                   * (1.0 - smoothstep(B.y * 0.72, B.y, xi))
+                   / (1.0 + pow(fp * B.w / 2.6, 2.0) * 3.0);
+        float ct = inversesqrt(1.0 + B.z * B.z), st = B.z * ct;
+        // divergent arms: a band on each cusp line, broadening astern
+        float w = 0.85 + 0.14 * xi;
+        float g = exp(-pow((ae - arm) / w, 2.0));
+        float phD = B.w * (xi * ct + ae * st);
+        vec2 gD = -d * ct + n * (sg * st);
+        // transverse crests, square across the track and only inside the V
+        float inV = 1.0 - smoothstep(arm * 0.75, arm * 1.15 + 0.6, ae);
+        float phT = B.w * xi;
+        s += (fade * B.w) * (g * -sin(phD) * gD + (inV * 0.55) * -sin(phT) * (-d));
+      }
+      return s;
     }
 
     float ggx(float ndh, float a){ float a2 = a * a; float d = ndh * ndh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-9); }
@@ -3820,7 +3911,7 @@ const waterMat = new THREE.ShaderMaterial({
       float gain = catsPaw * (0.85 + 0.9 * smoothstep(9.0, 1.2, depthS)) * uChop;
       vec2 cs; float lost;
       chopField(p, uTime, fp, gain, cs, lost);
-      vec2 slope = sg + cs + ringSlope(p, uTime, fp);
+      vec2 slope = sg + cs + ringSlope(p, uTime, fp) + wakeSlope(p, fp);
       vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
       if (!gl_FrontFacing) N = -N;
 
@@ -4047,7 +4138,26 @@ const waterMat = new THREE.ShaderMaterial({
       if (uSubAmt > 0.0){
         vec2 suv = vClip.xy / max(vClip.w, 1e-4) * 0.5 + 0.5;
         float subL = min(wd, 12.0);
-        suv -= vec2(slope.x, slope.y) * uReflJit * (0.254 * subL / (dist + subL));
+        vec2 sOff = vec2(slope.x, slope.y) * uReflJit * (0.254 * subL / (dist + subL));
+        /* BOUNDED, and the bound is load-bearing rather than tidy. This is a backward
+           warp: each surface fragment fetches the submerged image at its own displaced
+           uv, and the map stays single-valued only while the displacement varies slowly
+           against the object's own screen size. It does not. wd is the water column at
+           the fragment and the comment above already records that it over-states the
+           path for an object hanging high in that column - a snorkeller 0.2 m under a
+           3.2 m column is over-stated sixteenfold - and the slope carries the fully
+           resolved chop, which near the camera reaches 0.3 and turns the over-statement
+           into a displacement of tens of pixels that reverses between neighbouring
+           fragments. Measured on the snorkellers framing at t = 123.6 s: the left leg of
+           the swimmer at (-31.8, 108.7) lost a 49-pixel band between the ankle and the
+           fin, delta exactly 0 over a 7x7 neighbourhood, and zeroing uReflJit for a pass
+           closed it and returned 81/81 samples covered. The cap is on the DISPLACEMENT
+           and not on the slope, so the wobble survives everywhere it was already small
+           and only the tearing regime is clipped. 0.0045 of the frame is 6.5 px across
+           at 1440 - under the width of the narrowest thing in the image that has a
+           silhouette, which is a fish. */
+        sOff *= min(1.0, ${(0.0045).toFixed(5)} / max(length(sOff), 1e-6));
+        suv -= sOff;
         vec4 sub = texture2D(uSub, clamp(suv, vec2(0.0008), vec2(0.9992)));
         upwell = mix(upwell, sub.rgb, clamp(sub.a, 0.0, 1.0) * uSubAmt);
       }
@@ -4337,10 +4447,16 @@ const waterMat = new THREE.ShaderMaterial({
    measurement handle that moves the camera between the two halves of an A/B pair would
    otherwise change the water under it, and every colour number in this page is read
    exactly that way. */
-let waterRingsOn = true, waterRingCount = 0;
+let waterRingsOn = true, waterRingCount = 0, waterWakeCount = 0;
 function waterSetRings(list){
   const U = waterMat.uniforms.uRing.value, B = waterMat.uniforms.uRingBound.value;
-  const L = (waterRingsOn && list) ? list.slice() : [];
+  const all = (waterRingsOn && list) ? list : [];
+  /* One list, two record shapes, and the caller declares which by whether it carried a
+     heading. A hull under way hands over `{ x, z, dx, dz, amp, speedMS, lenM }`; a body
+     in the water hands over `{ x, z, amp, phase }`. Neither names a uniform. */
+  const L = [], WK = [];
+  for (const e of all) (e.dx === undefined ? L : WK).push(e);
+  waterSetWakes(WK);
   L.sort((a, b) => (b.amp - a.amp) || (a.i - b.i));
   const n = Math.min(L.length, WATER_RING_MAX);
   let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
@@ -4357,12 +4473,55 @@ function waterSetRings(list){
   else B.set(0.5 * (x0 + x1), 0.5 * (z0 + z1),
              0.5 * Math.hypot(x1 - x0, z1 - z0) + WATER_RING_R, 1);
 }
+/* The wake half of the same call. Selection is by amplitude and by index for exactly the
+   reason the rings' is: never by distance to the camera, because a measurement handle
+   that moves the camera between the two halves of an A/B pair must not change the water
+   under it. `lenM` is the hull's own LOA and the run astern is scaled on it, capped at
+   the longest train this cove can hold. */
+function waterSetWakes(list){
+  const A = waterMat.uniforms.uWakeA.value, B = waterMat.uniforms.uWakeB.value,
+        BD = waterMat.uniforms.uWakeBound.value;
+  const L = (waterRingsOn && list) ? list.slice() : [];
+  L.sort((a, b) => (b.amp - a.amp) || (a.i - b.i));
+  const n = Math.min(L.length, WATER_WAKE_MAX);
+  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, reach = 0;
+  for (let i = 0; i < WATER_WAKE_MAX; i++){
+    if (i < n){
+      const e = L[i];
+      const dl = Math.hypot(e.dx, e.dz) || 1;
+      const run = Math.min(WATER_WAKE_LEN, Math.max(6.0, (e.lenM || 8) * 2.2));
+      /* The transverse wavelength is the speed's own: lambda = 2*pi*V^2/g, so a boat at
+         3 m/s trails 5.8 m crests and one at 6 m/s trails 23 m of them. Floored at 2 m
+         because below about 1.8 m/s the train is shorter than the hull that makes it and
+         what a real boat leaves there is a ripple, not a wake.
+
+         And CEILED at the drawn run over 2.6, which is a declared truncation rather than
+         physics. These journeys peak at 7.9-9.9 m/s, where the transverse system is 40-63 m
+         long: correct, and off the end of a pattern this section only draws two hull
+         lengths of. What stands in those first two lengths in a real wake is the divergent
+         system, whose along-track wavelength is the shorter one, so the cap is the right
+         family rather than a fudge - but it is a cap and it is stated. */
+      const lam = Math.min(run / 2.6,
+                           Math.max(2.0, 2 * Math.PI * (e.speedMS || 0) * (e.speedMS || 0) / 9.80665));
+      A[i].set(e.x, e.z, e.dx / dl, e.dz / dl);
+      B[i].set(e.amp, run, WATER_WAKE_TAN, 2 * Math.PI / lam);
+      if (e.x < x0) x0 = e.x; if (e.x > x1) x1 = e.x;
+      if (e.z < z0) z0 = e.z; if (e.z > z1) z1 = e.z;
+      if (run > reach) reach = run;
+    } else { A[i].set(0, 0, 1, 0); B[i].set(0, 0, 0, 0); }
+  }
+  waterWakeCount = n;
+  if (!n) BD.set(0, 0, 0, 0);
+  else BD.set(0.5 * (x0 + x1), 0.5 * (z0 + z1),
+              0.5 * Math.hypot(x1 - x0, z1 - z0) + reach * 1.05, 1);
+}
 /* The term's own switch, for a bracketed A-B-A on frame cost. It is the only way to
    price this item: what it costs is the difference between a frame with the rings and
-   a frame without them on one tab. */
+   a frame without them on one tab. Rings and wakes share the switch because they share
+   the entry point; `__navRings(false)` empties both. */
 window.__navRings = function (v){
   if (v !== undefined){ waterRingsOn = !!v; if (!waterRingsOn) waterSetRings([]); }
-  const B = waterMat.uniforms.uRingBound.value;
+  const B = waterMat.uniforms.uRingBound.value, WB = waterMat.uniforms.uWakeBound.value;
   return { on: waterRingsOn, active: waterRingCount, slots: WATER_RING_MAX,
            wavelengthM: WATER_RING_L, celerityMS: +(WATER_RING_W / WATER_RING_K).toFixed(4),
            omegaRadS: +WATER_RING_W.toFixed(4), reachM: WATER_RING_R,
@@ -4370,7 +4529,16 @@ window.__navRings = function (v){
            bound: [+B.x.toFixed(2), +B.y.toFixed(2), +B.z.toFixed(2), B.w],
            emitters: waterMat.uniforms.uRing.value.slice(0, Math.max(waterRingCount, 0))
              .map(v4 => ({ x: +v4.x.toFixed(2), z: +v4.y.toFixed(2),
-                           ampM: +v4.z.toFixed(4), phase: +v4.w.toFixed(3) })) };
+                           ampM: +v4.z.toFixed(4), phase: +v4.w.toFixed(3) })),
+           wakesActive: waterWakeCount, wakeSlots: WATER_WAKE_MAX,
+           halfAngleDeg: +(Math.atan(WATER_WAKE_TAN) * 180 / Math.PI).toFixed(2),
+           wakeBound: [+WB.x.toFixed(2), +WB.y.toFixed(2), +WB.z.toFixed(2), WB.w],
+           wakes: waterMat.uniforms.uWakeA.value.slice(0, Math.max(waterWakeCount, 0))
+             .map((a, i) => { const b = waterMat.uniforms.uWakeB.value[i];
+               return { x: +a.x.toFixed(2), z: +a.y.toFixed(2),
+                        dir: [+a.z.toFixed(3), +a.w.toFixed(3)],
+                        ampM: +b.x.toFixed(4), runM: +b.y.toFixed(2),
+                        lambdaM: +(2 * Math.PI / Math.max(b.w, 1e-6)).toFixed(2) }; }) };
 };
 
 /* --- water geometry: dense cove grid + a seam-sharing skirt to the horizon --- */
@@ -6339,6 +6507,10 @@ let fleetTick = null;
    chain people -> repulsors -> fish holds at every one of them with no second call
    site to keep in step. */
 let peopleTick = null;
+/* And Birds', on the same hook and for the same reason: one call site rather than the
+   twenty that pair `updateYachts(t)` with `updateFish(t)`. Nothing in the air reads
+   anything the fleet or the people write, so it runs last and its order is free. */
+let birdTick = null;
 const Y_M = [new THREE.Matrix4(), new THREE.Matrix4()];
 const Y_N = [new THREE.Matrix3(), new THREE.Matrix3()];
 const Y_STEMD = [new THREE.Vector3(), new THREE.Vector3()];
@@ -6450,7 +6622,8 @@ function yachtPose(i, t){
 function updateYachts(t){ Y_UNIF.uMirT.value = t;
   for (let i = 0; i < YACHTS.length; i++) yachtPose(i, t);
   if (fleetTick) fleetTick(t);
-  if (peopleTick) peopleTick(t); }
+  if (peopleTick) peopleTick(t);
+  if (birdTick) birdTick(t); }
 
 /* Distance from a point to a boat's solid, in metres, negative inside it, taken on
    the hull's own curves and its rig envelope rather than on a box. The framing
@@ -7630,7 +7803,7 @@ const FISH_SPECIES = [
     /* FishBase: 25.0 cm TL max, 13.0 cm TL common. Adults 0.125 m here; the juvenile
        fraction is built at 0.42 of adult length, which is the size class that forms the
        tight groups over cavities. */
-    schools: 4, per: 44, lenM: 0.125, lenSdM: 0.021, lenMinM: 0.085, lenMaxM: 0.185,
+    schools: 7, per: 54, lenM: 0.125, lenSdM: 0.021, lenMinM: 0.085, lenMaxM: 0.185,
     /* Held between these depths whatever the bed does. Chromis chromis hangs in midwater
        ABOVE the structure, and a cloud that follows a 25 m bed down is neither this species
        nor visible: measured on the fish-damsel close-up, a school clamped at 16 m gave 819
@@ -7638,8 +7811,18 @@ const FISH_SPECIES = [
        transmits 0.0003 of red, 0.10 of green and 0.69 of blue and there is very little left
        of a fish whose albedo is 0.05 to begin with. 11 m is inside the species' documented
        2-40 m and is the part of that range this cove's boulder field and drop-off lip
-       actually occupy. */
-    dMinM: 3.0, dMaxM: 11.0,
+       actually occupy.
+
+       ROUND 25 lifts the band to 2.2-7.5 m, and the reason is the same arithmetic run
+       the other way. uExt is (0.455, 0.126, 0.0205) per metre and the sight line is
+       double the depth at a typical camera elevation, so every metre the school comes up
+       is worth about 18 % of the luminance it arrives with. At 11 m the cloud measured
+       0-5,163 changed pixels on its own close-up depending on where it had wandered to,
+       and 166 over the whole of cove-basin: a species the brief asks for in the first
+       frame and that a wide frame could not see. 2-40 m is the documented range and
+       2.2-7.5 m is the shallow half of it, which is also where this cove's boulder field
+       and shelf lip actually are. */
+    dMinM: 2.2, dMaxM: 7.5,
     juvFrac: 0.09, juvScale: 0.42,
     depth: 0.42, width: 0.135, taper: 0.62, fork: 0.30, forkNotch: 0.55,
     // dark brown-black over a slate belly, the unpaired fins carrying a blue sheen
@@ -7647,15 +7830,22 @@ const FISH_SPECIES = [
     stripe: [0.055, 0.085, 0.190], stripeN: 0.0, stripeW: 0.0,
     juv: [0.055, 0.185, 0.620],
     spec: 0.55, specP: 90.0,
-    // loose three-dimensional cloud: this species hangs over structure, it does not march
-    spread: [4.6, 2.8, 4.6], wander: 0.62, beatHz: [2.1, 3.2],
+    /* Loose three-dimensional cloud: this species hangs over structure, it does not
+       march. Round 25 tightens it from [4.6, 2.8, 4.6] with 44 fish to [3.9, 2.2, 3.9]
+       with 54, which is 2.4 times the number density. At 60 m a single 12 cm fish is a
+       third of a pixel and only the cloud is ever visible, so what reads at a distance
+       is fish per square metre of silhouette and not fish. */
+    spread: [3.9, 2.2, 3.9], wander: 0.62, beatHz: [2.1, 3.2],
     align: 0.35, home: 'boulders'
   },
   {
     key: 'salema', latin: 'Sarpa salpa',
     // FishBase: 51 cm TL max, commonly 15-30 cm. 0.24 m mean sits inside "commonly".
-    schools: 2, per: 46, lenM: 0.240, lenSdM: 0.042, lenMinM: 0.150, lenMaxM: 0.350,
-    dMinM: 2.2, dMaxM: 14.5,
+    schools: 4, per: 52, lenM: 0.240, lenSdM: 0.042, lenMinM: 0.150, lenMaxM: 0.350,
+    // 1.8-9.0 m, up from 2.2-14.5, on the same extinction argument as the damselfish.
+    // Sarpa salpa grazes the meadow and the algal turf on the shelf, both of which are
+    // in the top ten metres here, so the shallower band is also the truer one.
+    dMinM: 1.8, dMaxM: 9.0,
     juvFrac: 0.0, juvScale: 1.0,
     depth: 0.345, width: 0.118, taper: 0.58, fork: 0.26, forkNotch: 0.62,
     // silver-blue back, white belly, ELEVEN golden-yellow longitudinal stripes
@@ -7670,7 +7860,7 @@ const FISH_SPECIES = [
   {
     key: 'sandsmelt', latin: 'Atherina boyeri',
     // 20 cm maximum; the wash-zone shoals are the small classes, 0.075 m mean here
-    schools: 3, per: 60, lenM: 0.075, lenSdM: 0.013, lenMinM: 0.045, lenMaxM: 0.110,
+    schools: 6, per: 68, lenM: 0.075, lenSdM: 0.013, lenMinM: 0.045, lenMaxM: 0.110,
     dMinM: 0.32, dMaxM: 3.2,
     juvFrac: 0.0, juvScale: 1.0,
     depth: 0.175, width: 0.105, taper: 0.42, fork: 0.20, forkNotch: 0.45,
@@ -7865,9 +8055,9 @@ const GLSL_FISH_F = /* glsl */`
   function siteOk(kind, x, z){
     if (!inSea(x, z)) return false;
     const y = bedAt(x, z), d = -y, t = waterlineZ(x) - z, dw = wallDist(x, z);
-    if (kind === 'boulders') return d > 4.0 && d < 18.0 && dw > 6.0
+    if (kind === 'boulders') return d > 3.2 && d < 18.0 && dw > 6.0
                                  && (dw < 34.0 || Math.abs(t - edgeT(x, z)) < 20.0);
-    if (kind === 'meadow')   return d > 4.5 && d < 17.0 && dw > 12.0
+    if (kind === 'meadow')   return d > 3.6 && d < 17.0 && dw > 12.0
                                  && t > 35.0 && t < meadowT(x, z) + 30.0;
     return d > 0.6 && d < 4.2 && t > 3.0 && t < 17.0 && shelfPresence(x, z) > 0.55;
   }
@@ -7904,15 +8094,24 @@ const GLSL_FISH_F = /* glsl */`
     for (let j = 0; j < sp.schools; j++){
       wanted++;
       let hx = 0, hz = 0, R = 0, tries = 0, ok = false;
-      const RMIN = sp.home === 'wash' ? 5.0 : 9.0;
+      const RMIN = sp.home === 'wash' ? 4.0 : 6.0;
       while (tries++ < 6000 && !ok){
         hx = rr(-165, 150); hz = rr(-120, 118);
         if (!siteOk(sp.home, hx, hz)) continue;
         // no two schools of a species on top of each other
         let clash = false;
-        for (const o of SCH) if (o.sp === si && Math.hypot(o.hx - hx, o.hz - hz) < 55) clash = true;
+        for (const o of SCH) if (o.sp === si && Math.hypot(o.hx - hx, o.hz - hz) < 34) clash = true;
         if (clash && tries < 5000) continue;
-        R = sp.home === 'wash' ? rr(14, 26) : rr(24, 52);
+        /* ROUND 25: the excursion radius, cut from 24-52 m to 8-18 m and from 14-26 to
+           6-12 in the wash. A 41 m radius is not a school holding over its structure, it
+           is a school touring the cove, and it cost this component its own three
+           close-ups: a camera aimed at a centroid at build time measured 17,639 changed
+           water pixels at t = 0 and exactly 0 at t = 60, 240 and 480 s, because the
+           school had left. Chromis chromis and Sarpa salpa both hold station over one
+           patch of structure for hours, so the smaller excursion is the truer behaviour
+           as well as the visible one. The path stays non-repeating - the frequencies are
+           still in pairwise irrational ratio - it simply covers less ground. */
+        R = sp.home === 'wash' ? rr(6, 12) : rr(8, 18);
         for (let shrink = 0; shrink < 12; shrink++){
           let all = true;
           for (let a = 0; a < 24 && all; a++){
@@ -8237,7 +8436,593 @@ const GLSL_FISH_F = /* glsl */`
     fishStats.species.map(s => s.key + ' ' + s.count + ' @ ' + (s.lenMeanM * 100).toFixed(1) + ' cm').join(' | '),
     '| schools', placed + '/' + wanted, '| tris', totalTris, '|', fishStats.buildMs + 'ms');
 })();
-function updateFish(t){ if (window.__navFishUpdate) window.__navFishUpdate(t); }
+
+/* ---- the close-ups TRACK their school, and the reason is measured -------------------
+   `fishCands` aims each of the three fish framings at one school's centroid at t = 0 and
+   the search then picks a camera on a ring about that point. The centroid moves. Round
+   23 registered the three cameras as constants and round 25 measured what that costs:
+   `fish-salema` returned 17,639 changed water pixels at t = 0 and exactly 0 at t = 60,
+   240 and 480 s; `fish-damsel` 5,163 and then 0 at t = 120. A fixed camera aimed at a
+   wandering target is a camera aimed at empty water for most of the clock.
+
+   The excursion radius is now 8-18 m, so the tracking is a small correction rather than
+   a second camera solve, and it is deliberately the SIMPLEST one that keeps the framing
+   the search chose: the whole rig - camera, aim point and fov - is translated by the
+   centroid's own displacement from where it stood at t = 0. Every angle, every distance
+   and every clause the search passed is therefore preserved exactly; only the world
+   under the rig has moved.
+
+   The displacement is capped PER BEARING, measured once at build time by walking the
+   translation out along twelve bearings until `clearanceOf` drops below the framing's own
+   requirement. Per bearing and not one radius, because one radius is the worst bearing's:
+   the damselfish framing stands close to the south headland, so a single cap read 4 m
+   while every seaward bearing cleared 24. A tracked camera therefore cannot be pushed
+   into rock, and what it may not follow it simply stops following - the school then walks
+   across the frame instead of sitting in the middle of it, which is what a real camera on
+   a real shoal does.
+
+   PRESETS[name].p and .t are mutated IN PLACE. Every handle in this file takes its
+   preset by reference and then pins the clock through `updateFish`, so the camera a
+   measurement uses is the camera this function last wrote for that clock. */
+const FISH_TRACK = {};
+const FISH_TRACK_BINS = 12;
+function fishTrackRegister(name, schoolIndex){
+  if (schoolIndex === undefined || schoolIndex === null) return;
+  FISH_TRACK[name] = { i: schoolIndex, c0: null, cap: null };
+}
+function fishTrackSolve(){
+  for (const name in FISH_TRACK){
+    const T = FISH_TRACK[name], pr = PRESETS[name];
+    if (!pr){ delete FISH_TRACK[name]; continue; }
+    T.c0 = window.__navFishCentroid(T.i, 0);
+    T.p0 = pr.p.slice(); T.t0 = pr.t.slice();
+    const need = (FRAMINGS[name] && FRAMINGS[name].clear) || 3;
+    T.cap = new Float32Array(FISH_TRACK_BINS);
+    for (let a = 0; a < FISH_TRACK_BINS; a++){
+      const th = 2 * Math.PI * a / FISH_TRACK_BINS;
+      const ux = Math.cos(th), uz = Math.sin(th);
+      let cap = 0;
+      for (let r = 1.5; r <= 24.01; r += 1.5){
+        const dx = r * ux, dz = r * uz;
+        const clr = clearanceOf([T.p0[0] + dx, T.p0[1], T.p0[2] + dz],
+                                [T.t0[0] + dx, T.t0[1], T.t0[2] + dz], Math.max(need, 8) * 1.5);
+        if (clr.inside || clr.min < need) break;
+        cap = r;
+      }
+      T.cap[a] = cap;
+    }
+  }
+}
+function fishTrackApply(t){
+  for (const name in FISH_TRACK){
+    const T = FISH_TRACK[name], pr = PRESETS[name];
+    if (!pr || !T.c0 || !T.cap) continue;
+    const c = window.__navFishCentroid(T.i, t);
+    if (!c) continue;
+    let dx = c.x - T.c0.x, dz = c.z - T.c0.z;
+    const d = Math.hypot(dx, dz);
+    if (d > 1e-6){
+      /* The cap for this bearing, taken as the smaller of the two bins it lies between so
+         a camera can never slide past a wall through the gap in the sampling. */
+      const f = (Math.atan2(dz, dx) / (2 * Math.PI) * FISH_TRACK_BINS + FISH_TRACK_BINS)
+                % FISH_TRACK_BINS;
+      const a0 = Math.floor(f) % FISH_TRACK_BINS, a1 = (a0 + 1) % FISH_TRACK_BINS;
+      const cap = Math.min(T.cap[a0], T.cap[a1]);
+      if (d > cap){ const k = cap / d; dx *= k; dz *= k; }
+    }
+    pr.p[0] = T.p0[0] + dx; pr.p[2] = T.p0[2] + dz;
+    pr.t[0] = T.t0[0] + dx; pr.t[2] = T.t0[2] + dz;
+  }
+}
+function updateFish(t){
+  if (window.__navFishUpdate) window.__navFishUpdate(t);
+  fishTrackApply(t);
+}
+window.__navFishTrack = () => Object.keys(FISH_TRACK).map(n => ({
+  framing: n, school: FISH_TRACK[n].i,
+  capM: FISH_TRACK[n].cap ? Array.from(FISH_TRACK[n].cap).map(v => +v.toFixed(1)) : null,
+  capMinM: FISH_TRACK[n].cap ? Math.min(...FISH_TRACK[n].cap) : null,
+  capMaxM: FISH_TRACK[n].cap ? Math.max(...FISH_TRACK[n].cap) : null,
+  schoolRadiusM: (fishSchools[FISH_TRACK[n].i] ? +fishSchools[FISH_TRACK[n].i].R.toFixed(1) : null),
+  home: FISH_TRACK[n].c0 ? [+FISH_TRACK[n].c0.x.toFixed(2), +FISH_TRACK[n].c0.z.toFixed(2)] : null,
+  cameraNow: PRESETS[n] ? PRESETS[n].p.map(v => +v.toFixed(2)) : null }));
+
+/* ---------------------------------------------------------------------
+   9.5  BIRDS  (owns everything in the air, and nothing else)
+   ---------------------------------------------------------------------
+
+   BRIEF: "gulls shuttle between ledges and water and mob a thermal, swifts cut the cliff
+   face". Two species, because those are two different flights and one of them cannot be
+   made to look like the other by changing a number.
+
+   Yellow-legged gull, Larus michahellis. 1.40 m span, 0.62 m body, the Ionian's own large
+   gull. Slow deep beat at about 3 Hz broken by long glides, wings held in a shallow
+   dihedral, and it banks into every turn. Two jobs here: eight birds SHUTTLE, dropping off
+   a ledge on the wall, gliding down to skim the water, turning and climbing back; five MOB
+   A THERMAL over the south side of the basin, circling and rising and then peeling off
+   down-slope on a widening spiral.
+
+   Common swift, Apus apus. 0.42 m span, 0.17 m body, and the only thing it does is cut.
+   Fourteen birds run the cliff face at 13-17 m/s on a weaving track a few metres off the
+   rock, beating in bursts of a second and gliding between them on stiff swept wings.
+   A third of them are low on the wall and the rest high.
+
+   Why they are affordable at any distance: a 1.40 m gull at 200 m subtends 7.0 mrad,
+   which at the cove-basin framing's 688 px per radian is 4.8 px, and it is white against
+   rock or sky. A 12 cm fish at the same distance is 0.4 px. That asymmetry is the whole
+   reason the sky can be populated at a wide framing and the water cannot.
+
+   ONE geometry, ONE material, ONE draw call. The two species share a vertex list and
+   differ by a second position attribute the vertex shader mixes to, so the page compiles
+   one more program and issues one more call for both. Poses are a CLOSED FORM in t
+   exactly as the fish's are, evaluated at three clocks so heading and bank come out of
+   the path, and `updateBirds(t)` is called beside `updateFish(t)` at every site.
+   --------------------------------------------------------------------- */
+let birdMesh = null, birdStats = null;
+const BIRD_MAX = 27;
+/* The wall track: the cove's own enclosure, from the southern headland's inner tip round
+   to the northern tip, as a polyline with cumulative arc length and an inward normal.
+   Taken straight off WALL_PTS, so it is the rock Cliffs built and not a second guess at
+   it. The normal is chosen to point at the cove's centre, which is well defined for an
+   enclosure that is concave in plan. */
+const BIRD_TRACK = (() => {
+  const P = WALL_PTS.slice(13, 47);
+  const pts = [], nrm = [], s = [0];
+  for (let i = 0; i < P.length; i++){
+    const a = P[Math.max(i - 1, 0)], b = P[Math.min(i + 1, P.length - 1)];
+    let tx = b[0] - a[0], tz = b[1] - a[1];
+    const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+    let nx = -tz, nz = tx;
+    if (nx * (0 - P[i][0]) + nz * (20 - P[i][1]) < 0){ nx = -nx; nz = -nz; }
+    pts.push([P[i][0], P[i][1]]); nrm.push([nx, nz]);
+    if (i) s.push(s[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+  }
+  return { pts, nrm, s, len: s[s.length - 1] };
+})();
+/* A point on the track at arc length u, with its inward normal and the rim height there,
+   so a bird's altitude is a fraction of the wall it is flying. */
+function birdTrackAt(u, out){
+  const T = BIRD_TRACK;
+  let q = u % T.len; if (q < 0) q += T.len;
+  let i = 0; while (i < T.s.length - 2 && T.s[i + 1] < q) i++;
+  const seg = Math.max(T.s[i + 1] - T.s[i], 1e-6), f = (q - T.s[i]) / seg;
+  const ax = T.pts[i][0], az = T.pts[i][1], bx = T.pts[i + 1][0], bz = T.pts[i + 1][1];
+  out.x = ax + (bx - ax) * f; out.z = az + (bz - az) * f;
+  out.nx = T.nrm[i][0] + (T.nrm[i + 1][0] - T.nrm[i][0]) * f;
+  out.nz = T.nrm[i][1] + (T.nrm[i + 1][1] - T.nrm[i][1]) * f;
+  const nl = Math.hypot(out.nx, out.nz) || 1; out.nx /= nl; out.nz /= nl;
+  out.rim = Math.max(40, rimHeight(out.x, out.z));
+  return out;
+}
+
+const GLSL_BIRD_V = /* glsl */`
+  attribute vec3 aPos2; attribute vec3 aNrm2; attribute vec3 aCol2;
+  attribute vec3 aColB; attribute float aWing;
+  attribute vec4 aBird;                       // (species, flapAmp, flapFreq, phase)
+  varying vec3 vP; varying vec3 vN; varying vec3 vC;
+  void main(){
+    float sp = aBird.x;
+    vec3 p = mix(position, aPos2, sp);
+    vec3 n = mix(normal, aNrm2, sp);
+    vec3 col = mix(aColB, aCol2, sp);
+    /* The beat. The wing rotates about the body's long axis by an angle that grows from
+       nothing at the shoulder to its full value at the tip, so the wing BENDS through the
+       stroke instead of hinging as a board, and the downstroke is faster than the
+       recovery - which is what makes a bird's beat read as a bird's. Both wings go up
+       together, hence the sign of z. */
+    float ph = aBird.z * uTime + aBird.w;
+    float beat = sin(ph) - 0.22 * sin(2.0 * ph);
+    float ang = (aBird.y * beat + 0.10) * aWing;
+    float sgn = p.z < 0.0 ? 1.0 : -1.0;
+    float c = cos(ang * sgn), s = sin(ang * sgn);
+    p = vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
+    n = vec3(n.x, n.y * c - n.z * s, n.y * s + n.z * c);
+    vec4 wp = instanceMatrix * vec4(p, 1.0);
+    vP = wp.xyz;
+    vN = normalize((instanceMatrix * vec4(n, 0.0)).xyz);
+    vC = col;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }`;
+const GLSL_BIRD_F = /* glsl */`
+  varying vec3 vP; varying vec3 vN; varying vec3 vC;
+  void main(){
+    vec3 N = normalize(vN);
+    if (!gl_FrontFacing) N = -N;
+    /* Declared convention, as CONVENTIONS requires: shaded from irradiance with the 1/PI
+       diffuse factor omitted, the same as WaterSurface, SeaFloor, the fish and the people.
+       A bird in the air over this cove sees the whole sky and the sun is never occluded
+       for it above the rim, so there is no marched visibility term - what varies is which
+       way the wing is facing, and the underside is lit by the water and the sand rather
+       than by the sun, which is the term that stops a banking gull going black. */
+    float ndl = max(dot(N, uSunDir), 0.0);
+    float up = clamp(N.y, -1.0, 1.0);
+    vec3 sky = uSkyIrr * (0.55 + 0.45 * up);
+    vec3 below = vec3(0.66, 0.70, 0.72) * max(-up, 0.0) * 0.55;   // sea and sand bounce
+    vec3 col = vC * (uSunIrr * ndl + sky + below + uBounce * 0.25) * 0.80;
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    gl_FragColor.a = 1.0;
+  }`;
+
+(function buildBirds(){
+  const t0 = performance.now();
+  let seed = 90210;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const rr = (a, b) => a + (b - a) * rnd();
+
+  /* One vertex list, two shapes. `emit` is run twice over the SAME topology code, so the
+     index buffer is written once and both shapes are guaranteed to agree on it - which is
+     the only way a per-vertex mix between them means anything. */
+  const A = { P: [], N: [], P2: [], N2: [], C: [], C2: [], W: [], I: [] };
+  let pass = 0;
+  const push = (x, y, z, nx, ny, nz, wing, cg, cs) => {
+    if (pass === 0){
+      A.P.push(x, y, z); A.N.push(nx, ny, nz); A.W.push(wing);
+      A.C.push(cg[0], cg[1], cg[2]); A.C2.push(cs[0], cs[1], cs[2]);
+      return A.P.length / 3 - 1;
+    }
+    A.P2.push(x, y, z); A.N2.push(nx, ny, nz);
+    return A.P2.length / 3 - 1;
+  };
+  const quad = (a, b, c, d) => { if (pass === 0) A.I.push(a, b, c, a, c, d); };
+  // linear albedos
+  const G_WHITE = [0.760, 0.770, 0.780], G_MANTLE = [0.300, 0.335, 0.365],
+        G_TIP   = [0.030, 0.031, 0.035], G_BILL  = [0.520, 0.400, 0.055];
+  const S_DARK  = [0.048, 0.043, 0.038], S_THROAT = [0.230, 0.215, 0.195];
+
+  /* The shape, parameterised, and the two species are two calls to it. `span` is the full
+     wingspan, `body` the nose-to-tail length, `sweep` how far back the tip sits behind the
+     shoulder as a fraction of the semi-span - 0.18 for a gull's broad arm and 0.72 for a
+     swift's scythe - and `chord` the wing's own depth at the shoulder. */
+  function shape(P){
+    const nose = P.body * 0.42, tail = -P.body * 0.58, rB = P.body * 0.115;
+    // ---- body: a tapered spindle, six sides, five stations ----
+    const ST = [[nose, 0.18], [nose * 0.45, 0.85], [0.0, 1.00], [tail * 0.45, 0.62], [tail, 0.16]];
+    const ring = [];
+    for (const [xs, rs] of ST){
+      const r = rB * rs, row = [];
+      for (let k = 0; k < 6; k++){
+        const th = 2 * Math.PI * k / 6;
+        const cy = Math.cos(th), cz = Math.sin(th);
+        row.push(push(xs, r * cy * 0.86 + P.body * 0.012, r * cz, 0, cy, cz, 0, G_WHITE,
+                      k < 3 ? S_DARK : S_THROAT));
+      }
+      ring.push(row);
+    }
+    for (let i = 0; i < ring.length - 1; i++)
+      for (let k = 0; k < 6; k++){ const j = (k + 1) % 6;
+        quad(ring[i][k], ring[i][j], ring[i + 1][j], ring[i + 1][k]); }
+    // head and bill, a short cone off the nose
+    const hb = push(nose, P.body * 0.030, 0, 1, 0.2, 0, 0, G_BILL, S_DARK);
+    for (let k = 0; k < 6; k++){ const j = (k + 1) % 6;
+      if (pass === 0) A.I.push(ring[0][k], ring[0][j], hb); }
+    const tb = push(tail - P.body * 0.10, 0, 0, -1, 0, 0, 0, G_WHITE, S_DARK);
+    for (let k = 0; k < 6; k++){ const j = (k + 1) % 6;
+      if (pass === 0) A.I.push(ring[4][j], ring[4][k], tb); }
+    // ---- wings: four stations out the span, leading edge swept, trailing edge cut ----
+    const semi = P.span * 0.5, sh = rB * 0.9;
+    for (const sgn of [1, -1]){
+      const cols = [];
+      for (const f of [0.0, 0.34, 0.68, 1.0]){
+        const z = sgn * (sh + (semi - sh) * f);
+        const back = -P.sweep * semi * f * f;                       // sweep grows outboard
+        const ch = P.chord * (1.0 - P.taper * f);                   // and the chord narrows
+        const le = push(back + ch * 0.42, P.body * 0.02 + P.dihedral * semi * f, z,
+                        0, 1, 0, f, f > 0.72 ? G_TIP : (f > 0.30 ? G_MANTLE : G_WHITE),
+                        S_DARK);
+        const te = push(back - ch * 0.58, P.body * 0.02 + P.dihedral * semi * f, z,
+                        0, 1, 0, f, f > 0.72 ? G_TIP : (f > 0.30 ? G_MANTLE : G_WHITE),
+                        S_DARK);
+        cols.push([le, te]);
+      }
+      for (let i = 0; i < 3; i++){
+        if (sgn > 0) quad(cols[i][0], cols[i + 1][0], cols[i + 1][1], cols[i][1]);
+        else quad(cols[i][1], cols[i + 1][1], cols[i + 1][0], cols[i][0]);
+      }
+    }
+    // ---- tail fan: a triangle behind the body, forked on the swift ----
+    const tr = push(tail * 0.72, P.body * 0.02, 0, 0, 1, 0, 0, G_WHITE, S_DARK);
+    const tl1 = push(tail - P.tail, P.body * 0.02, P.body * 0.11, 0, 1, 0, 0, G_WHITE, S_DARK);
+    const tl2 = push(tail - P.tail, P.body * 0.02, -P.body * 0.11, 0, 1, 0, 0, G_WHITE, S_DARK);
+    if (pass === 0) A.I.push(tr, tl1, tl2, tr, tl2, tl1);
+  }
+  const GULL  = { span: 1.40, body: 0.62, sweep: 0.18, chord: 0.20, taper: 0.42,
+                  dihedral: 0.05, tail: 0.13 };
+  const SWIFT = { span: 0.42, body: 0.17, sweep: 0.72, chord: 0.062, taper: 0.62,
+                  dihedral: -0.02, tail: 0.075 };
+  shape(GULL); pass = 1; shape(SWIFT);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(A.P, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(A.N, 3));
+  geo.setAttribute('aPos2', new THREE.Float32BufferAttribute(A.P2, 3));
+  geo.setAttribute('aNrm2', new THREE.Float32BufferAttribute(A.N2, 3));
+  geo.setAttribute('aColB', new THREE.Float32BufferAttribute(A.C, 3));
+  geo.setAttribute('aCol2', new THREE.Float32BufferAttribute(A.C2, 3));
+  geo.setAttribute('aWing', new THREE.Float32BufferAttribute(A.W, 1));
+  geo.setIndex(A.I);
+  const triPer = A.I.length / 3;
+
+  /* ---- the cast, and every one of them is a closed form in t ---- */
+  const BIRDS = [];
+  const _tw = { x: 0, z: 0, nx: 0, nz: 0, rim: 0 };
+  // five shuttling gulls: a ledge on the wall, a patch of water to work, and a cycle
+  for (let i = 0; i < 8; i++){
+    const u = BIRD_TRACK.len * (0.07 + 0.84 * (i + rr(-0.06, 0.06)) / 8);
+    birdTrackAt(u, _tw);
+    const perch = 0.16 + 0.26 * rnd();
+    BIRDS.push({ kind: 'shuttle', sp: 0, u,
+                 lx: _tw.x + _tw.nx * 1.2, lz: _tw.z + _tw.nz * 1.2,
+                 ly: _tw.rim * perch,
+                 wx: _tw.x + _tw.nx * rr(34, 78), wz: _tw.z + _tw.nz * rr(34, 78),
+                 per: rr(23, 38), ph: rnd(), skew: rr(-1, 1),
+                 flap: 1.05, freq: rr(2.6, 3.4) * 2 * Math.PI, fph: rr(0, 6.283),
+                 scale: rr(0.93, 1.07) });
+  }
+  // three gulls mobbing a thermal off the south headland's sunlit shoulder
+  /* The thermal stands over the south side of the basin, inside the bowl and clear of the
+     rock, because a column of birds nobody can see is not what the brief asked for: this
+     one is in frame from cove-basin, from mouth and from the beach. */
+  const TH = { x: -70, z: -58, r: 21, lo: 74, hi: 172 };
+  for (let i = 0; i < 5; i++){
+    BIRDS.push({ kind: 'thermal', sp: 0, cx: TH.x + rr(-9, 9), cz: TH.z + rr(-9, 9),
+                 r: TH.r * rr(0.72, 1.30), lo: TH.lo + rr(-12, 12), hi: TH.hi + rr(-16, 16),
+                 per: rr(46, 66), ph: rnd(), dir: (i % 3 === 1) ? -1 : 1,
+                 flap: 0.72, freq: rr(2.2, 2.9) * 2 * Math.PI, fph: rr(0, 6.283),
+                 scale: rr(0.93, 1.07) });
+  }
+  // nine swifts cutting the face, half high and half low, both ways along it
+  for (let i = 0; i < 14; i++){
+    BIRDS.push({ kind: 'swift', sp: 1,
+                 u0: BIRD_TRACK.len * rnd(), v: rr(13, 17) * (i % 2 ? -1 : 1),
+                 off: rr(4.5, 13.0), offA: rr(2.2, 5.0), offW: rr(0.28, 0.62),
+                 hi: (i % 3 === 0) ? rr(0.24, 0.40) : rr(0.46, 0.78),
+                 hiA: rr(0.045, 0.105), hiW: rr(0.21, 0.47), hiP: rr(0, 6.283),
+                 offP: rr(0, 6.283),
+                 flap: 1.35, freq: rr(7.5, 9.5) * 2 * Math.PI, fph: rr(0, 6.283),
+                 burst: rr(2.0, 3.2), bph: rnd(), scale: rr(0.92, 1.08) });
+  }
+
+  /* The closed form. One function, three flight plans, no state carried between frames -
+     so a measurement handle can pin any clock and get the same air every time. */
+  function birdAt(B, t, out){
+    if (B.kind === 'swift'){
+      const u = B.u0 + B.v * t;
+      birdTrackAt(u, _tw);
+      const off = B.off + B.offA * Math.sin(B.offW * t + B.offP);
+      const h = _tw.rim * (B.hi + B.hiA * Math.sin(B.hiW * t + B.hiP));
+      out.set(_tw.x + _tw.nx * off, h, _tw.z + _tw.nz * off);
+      return out;
+    }
+    if (B.kind === 'thermal'){
+      /* Circling, and the altitude is a smooth up-and-down rather than a saw: a gull
+         works a thermal up, peels off at the top, glides out and down and rejoins. The
+         circle widens on the way down, which is the glide. */
+      const w = 2 * Math.PI / B.per;
+      const a = B.dir * (t * w * 2.1 + B.ph * 6.283);
+      const s = 0.5 - 0.5 * Math.cos(t * w + B.ph * 6.283);
+      const y = B.lo + (B.hi - B.lo) * (s * s * (3 - 2 * s));
+      const r = B.r * (1.0 + 0.75 * (1 - s));
+      out.set(B.cx + r * Math.cos(a), y, B.cz + r * Math.sin(a));
+      return out;
+    }
+    /* The shuttle. Four phases in one cycle and a single smooth parameter: sit on the
+       ledge, drop away from the wall and glide down to the water, run the surface, then
+       climb back to the ledge. Height follows the same parameter, so the bird is at the
+       water only while it is running it. */
+    const q = ((t / B.per + B.ph) % 1 + 1) % 1;
+    const ease = v => v * v * (3 - 2 * v);
+    let f, y, side = 0;
+    if (q < 0.16){ f = 0; y = B.ly; }                                   // on the ledge
+    else if (q < 0.44){ const v = ease((q - 0.16) / 0.28); f = v; y = B.ly + (0.9 - B.ly) * v; }
+    else if (q < 0.62){ const v = (q - 0.44) / 0.18; f = 1; y = 0.9 + 0.45 * Math.sin(v * Math.PI);
+                        side = Math.sin(v * 2 * Math.PI) * 16 * B.skew; }
+    else { const v = ease((q - 0.62) / 0.38); f = 1 - v; y = 0.9 + (B.ly - 0.9) * v; }
+    const dx = B.wx - B.lx, dz = B.wz - B.lz;
+    const px = -dz, pz = dx, pl = Math.hypot(px, pz) || 1;
+    out.set(B.lx + dx * f + px / pl * side, y, B.lz + dz * f + pz / pl * side);
+    return out;
+  }
+
+  const mat = new THREE.ShaderMaterial({
+    fog: false, side: THREE.DoubleSide, transparent: false, depthWrite: true,
+    uniforms: { uTime: waterMat.uniforms.uTime, uSunDir: waterMat.uniforms.uSunDir,
+                uSunIrr: waterMat.uniforms.uSunIrr, uSkyIrr: waterMat.uniforms.uSkyIrr,
+                uBounce: waterMat.uniforms.uBounce },
+    vertexShader: `uniform float uTime;` + GLSL_BIRD_V,
+    fragmentShader: `uniform vec3 uSunDir, uSunIrr, uSkyIrr, uBounce;` + GLSL_BIRD_F
+  });
+  mat.customProgramCacheKey = () => 'navBirds1';
+
+  const aBird = new Float32Array(BIRD_MAX * 4);
+  const aBirdAttr = new THREE.InstancedBufferAttribute(aBird, 4);
+  aBirdAttr.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('aBird', aBirdAttr);
+  birdMesh = new THREE.InstancedMesh(geo, mat, BIRD_MAX);
+  birdMesh.name = 'birds';
+  birdMesh.frustumCulled = false;
+  birdMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  birdMesh.count = BIRDS.length;
+  // layer 0 only: the fleet's own rule, and a gull's reflection is not what this page is
+  // judged on while its cost is a second pass over every one of them
+  scene.add(birdMesh);
+
+  const _b0 = new THREE.Vector3(), _b1 = new THREE.Vector3(), _b2 = new THREE.Vector3(),
+        _bf = new THREE.Vector3(), _bu = new THREE.Vector3(), _bs = new THREE.Vector3(),
+        _bM = new THREE.Matrix4(), _bS = new THREE.Vector3();
+  const BH = 0.09;                       // central-difference step, seconds
+  window.__navBirdUpdate = function (t){
+    if (!birdMesh) return;
+    const im = birdMesh.instanceMatrix;
+    for (let i = 0; i < BIRDS.length; i++){
+      const B = BIRDS[i];
+      birdAt(B, t - BH, _b0); birdAt(B, t, _b1); birdAt(B, t + BH, _b2);
+      _bf.copy(_b2).sub(_b0);
+      if (_bf.lengthSq() < 1e-9) _bf.set(1, 0, 0);
+      _bf.normalize();
+      _bs.set(0, 1, 0).cross(_bf);
+      if (_bs.lengthSq() < 1e-9) _bs.set(0, 0, 1);
+      _bs.normalize();
+      _bu.crossVectors(_bf, _bs).normalize();
+      /* Bank, off the turn the path is making, exactly as the fish take theirs. A gull
+         rolls into a turn and a swift rolls hard into one; without it a bird circling a
+         thermal stays level and reads as a sprite carried round on a wire. */
+      const turn = _b2.clone().sub(_b1).normalize().sub(_b1.clone().sub(_b0).normalize()).dot(_bs);
+      const bank = Math.max(-1.15, Math.min(1.15, turn * (B.sp ? 26 : 18)));
+      const cb = Math.cos(bank), sb = Math.sin(bank);
+      const ux = _bu.x * cb + _bs.x * sb, uy = _bu.y * cb + _bs.y * sb, uz = _bu.z * cb + _bs.z * sb;
+      const sx = _bs.x * cb - _bu.x * sb, sy = _bs.y * cb - _bu.y * sb, sz = _bs.z * cb - _bu.z * sb;
+      _bu.set(ux, uy, uz); _bs.set(sx, sy, sz);
+      _bM.makeBasis(_bf, _bu, _bs);
+      _bM.scale(_bS.set(B.scale, B.scale, B.scale));
+      _bM.setPosition(_b1);
+      _bM.toArray(im.array, i * 16);
+      /* Flap amplitude. A gull on the ledge folds its wings, a gull gliding down holds
+         them still and a gull climbing beats; a swift beats in bursts and glides between
+         them. All of it is a function of the same t, so nothing is remembered. */
+      let amp = B.flap;
+      if (B.kind === 'shuttle'){
+        const q = ((t / B.per + B.ph) % 1 + 1) % 1;
+        amp *= q < 0.16 ? 0.04 : q < 0.44 ? 0.16 : q < 0.62 ? 0.55 : 1.0;
+      } else if (B.kind === 'thermal'){
+        amp *= 0.30 + 0.35 * (0.5 + 0.5 * Math.sin(t * 0.37 + B.ph * 6.283));
+      } else {
+        const g = 0.5 + 0.5 * Math.sin(2 * Math.PI * (t / B.burst + B.bph));
+        amp *= 0.08 + 0.92 * Math.pow(g, 2.2);
+      }
+      aBird[i * 4] = B.sp; aBird[i * 4 + 1] = amp;
+      aBird[i * 4 + 2] = B.freq; aBird[i * 4 + 3] = B.fph;
+    }
+    im.needsUpdate = true; aBirdAttr.needsUpdate = true;
+  };
+  window.__navBirdUpdate(0);
+
+  birdStats = {
+    total: BIRDS.length, drawCalls: 1, trianglesEach: triPer,
+    triangles: triPer * BIRDS.length, verticesEach: A.P.length / 3,
+    species: [
+      { key: 'yellow-legged gull', latin: 'Larus michahellis', spanM: GULL.span,
+        bodyM: GULL.body, n: BIRDS.filter(b => b.sp === 0).length,
+        shuttle: BIRDS.filter(b => b.kind === 'shuttle').length,
+        thermal: BIRDS.filter(b => b.kind === 'thermal').length,
+        beatHz: BIRDS.filter(b => b.sp === 0).map(b => +(b.freq / 6.2831853).toFixed(2)) },
+      { key: 'common swift', latin: 'Apus apus', spanM: SWIFT.span, bodyM: SWIFT.body,
+        n: BIRDS.filter(b => b.sp === 1).length,
+        speedMS: BIRDS.filter(b => b.sp === 1).map(b => +Math.abs(b.v).toFixed(1)),
+        beatHz: BIRDS.filter(b => b.sp === 1).map(b => +(b.freq / 6.2831853).toFixed(2)) }
+    ],
+    trackLenM: +BIRD_TRACK.len.toFixed(1),
+    buildMs: +(performance.now() - t0).toFixed(0)
+  };
+  window.__navBirdCast = () => BIRDS.map((B, i) => ({ i, kind: B.kind, sp: B.sp }));
+  window.__navBirdAt = function (t){
+    const v = new THREE.Vector3();
+    return BIRDS.map((B, i) => { birdAt(B, t, v);
+      const perched = B.kind === 'shuttle' && ((t / B.per + B.ph) % 1 + 1) % 1 < 0.16;
+      return { i, kind: B.kind, species: B.sp ? 'swift' : 'gull', perched: perched ? 1 : 0,
+               x: +v.x.toFixed(2), y: +v.y.toFixed(2), z: +v.z.toFixed(2),
+               wallDistM: +wallDist(v.x, v.z).toFixed(2) }; });
+  };
+  console.info('[navagio] birds', BIRDS.length, '=',
+    birdStats.species[0].n + ' gulls (' + birdStats.species[0].shuttle + ' shuttling, ' +
+    birdStats.species[0].thermal + ' on the thermal) +', birdStats.species[1].n + ' swifts',
+    '| tris each', triPer, '| total', birdStats.triangles, '| 1 draw call |',
+    birdStats.buildMs + 'ms');
+})();
+function updateBirds(t){ if (window.__navBirdUpdate) window.__navBirdUpdate(t); }
+birdTick = updateBirds;
+window.__navBirds = function (times){
+  if (!birdStats) return { error: 'no birds built' };
+  const T = times && times.length ? times : [0, 3.5, 7.0];
+  const frames = T.map(t => window.__navBirdAt(t));
+  const out = JSON.parse(JSON.stringify(birdStats));
+  /* Three claims, checked rather than asserted: every bird is in the air over the sea or
+     the beach and not inside rock; every bird MOVES between clocks; and the two species
+     move differently, which is the whole of "a gull that shuttles and a swift that cuts
+     are different motions". The last one is a speed and an altitude band, both measured
+     off the same closed form the frame draws. */
+  let insideRock = 0, belowGround = 0, still = 0;
+  const spd = { gull: [], swift: [] }, alt = { gull: [], swift: [] };
+  for (let k = 0; k < frames.length; k++){
+    for (const b of frames[k]){
+      if (b.y < 0.4) belowGround++;
+      /* Inside the massif, and this is the real test rather than a proximity one: a point
+         that is outside the sea polygon is over land, and if it is also below the rim
+         there it is inside the rock. Every station this component places is inside the
+         bowl by construction and this is what checks that it stayed there. */
+      if (!inSea(b.x, b.z) && b.y < rimHeight(b.x, b.z) * 0.98) insideRock++;
+      alt[b.species].push(b.y);
+    }
+  }
+  /* A bird that does not move is a failure UNLESS it is a gull standing on its ledge,
+     which is a sixth of the shuttle cycle and is the whole point of a shuttle. Both are
+     counted, separately, so the distinction is in the table rather than in a paragraph. */
+  let perchedStill = 0;
+  const V = window.__navBirdAt(0.5), V0 = window.__navBirdAt(0.0);
+  for (let i = 0; i < V.length; i++){
+    const d = Math.hypot(V[i].x - V0[i].x, V[i].y - V0[i].y, V[i].z - V0[i].z) / 0.5;
+    spd[V[i].species].push(+d.toFixed(2));
+    if (d < 0.02){ if (V[i].perched || V0[i].perched) perchedStill++; else still++; }
+  }
+  for (let k = 1; k < frames.length; k++)
+    for (let i = 0; i < frames[k].length; i++){
+      const a = frames[k - 1][i], b = frames[k][i];
+      if (Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) < 0.01){
+        if (a.perched || b.perched) perchedStill++; else still++;
+      }
+    }
+  const mm = a => a.length ? { min: +Math.min(...a).toFixed(2), max: +Math.max(...a).toFixed(2),
+                               mean: +(a.reduce((p, q) => p + q, 0) / a.length).toFixed(2) } : null;
+  out.clocks = T;
+  out.stillBirds = still; out.stillOnLedge = perchedStill;
+  out.insideRock = insideRock; out.belowGroundOrWater = belowGround;
+  out.speedMS = { gull: mm(spd.gull), swift: mm(spd.swift) };
+  out.altitudeM = { gull: mm(alt.gull), swift: mm(alt.swift) };
+  out.positions = frames;
+  return out;
+};
+/* And what they are worth on the canvas, which is the only claim about visibility a
+   builder is allowed to make. One A/B per framing per clock with the mesh hidden and
+   shown, off `canvasRead`, so the number is the frame's own difference and not a
+   projection of where a bird ought to be. Reported at the WIDE framings on purpose: a
+   close-up of a gull would prove nothing the brief asked for. */
+window.__navBirdsVisible = function (names, times){
+  if (!birdMesh) return { error: 'no birds built' };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  const T = times && times.length ? times : [0, 3.5, 7.0];
+  const NM = names && names.length ? names : ['cove-basin', 'mouth', 'back-wall', 'deep-basin'];
+  const out = {};
+  for (const nm of NM){
+    const pr = PRESETS[nm]; if (!pr) continue;
+    const rows = [];
+    for (const t of T){
+      waterMat.uniforms.uTime.value = t; seaFloorMat.uniforms.uTime.value = t;
+      updateYachts(t); updateFish(t);
+      const on = Uint8Array.from(canvasRead(pr, W, H));
+      const vB = birdMesh.visible; birdMesh.visible = false;
+      const off = Uint8Array.from(canvasRead(pr, W, H));
+      birdMesh.visible = vB;
+      let n = 0, sum = 0, mx = 0, blobs = 0, prev = false;
+      for (let i = 0; i < W * H; i++){
+        const d = Math.max(Math.abs(on[i * 4] - off[i * 4]), Math.abs(on[i * 4 + 1] - off[i * 4 + 1]),
+                           Math.abs(on[i * 4 + 2] - off[i * 4 + 2]));
+        const hit = d >= 2;
+        if (hit){ n++; sum += d; if (d > mx) mx = d; }
+        // runs along a scanline, a cheap lower bound on how many separate birds are in frame
+        if (hit && !prev && (i % W)) blobs++;
+        prev = hit && (i % W) !== W - 1;
+      }
+      rows.push({ t, px: n, meanDelta: n ? +(sum / n).toFixed(2) : 0, maxDelta: mx, runs: blobs });
+    }
+    out[nm] = rows;
+  }
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT); updateFish(saveT);
+  renderer.info.reset();
+  return { canvasPx: [W, H], framings: out };
+};
 
 /* ---------------------------------------------------------------------
    10.  ACTIVITY  (owns the density fleet, its journeys, and the Wally toggle)
@@ -9189,6 +9974,49 @@ function fleetUpdate(t){
   }
 }
 
+/* ---- the wake list, round 25 --------------------------------------------------------
+   What a moving hull publishes, and it publishes it through the People tick's own call
+   to `waterSetRings` rather than through a uniform. Round 19 called a hull wake out of
+   scope on the single-owner rule; the rule is kept exactly - nothing here names a water
+   uniform, sizes an array or decides what a wake looks like - and what crosses the
+   boundary is a hull's position, heading, speed and length.
+
+   ABSENT AT ANCHOR BY CONSTRUCTION. `J.speedMS` is exactly 0 through the whole dwell,
+   because `fleetPose` freezes u at 0 there, and the cycloid brings it to 0 again at both
+   ends of the run. The gate is on speed and not on `stateAt`, so a boat easing out of
+   its berth grows a wake instead of switching one on.
+
+   `J.wash` is the fleet's own Froude-scaled bow-wash strength, already computed for the
+   hull's foam attribute, and the amplitude rides on it so a 6 m tender at 4 m/s throws a
+   bigger wake for its length than a 13.6 m excursion boat at the same speed. The origin
+   is the transom, one half-length astern of the pose origin along the heading, because
+   that is where the pattern starts. */
+/* Metres at wash 1, the crest the arms carry. 0.055 was measured against the chop it has
+   to stand out of and found level with it: at the 7.3 m wavelength these speeds produce,
+   a 0.055 m crest is a surface slope of 0.048, and WaterSurface's own resolved chop runs
+   a slope RMS near 0.07. A wake that is not steeper than the ripple is not a wake. 0.12
+   gives 0.104 of slope, six degrees, which is still a quarter of the 0.44 steepness limit
+   and small beside a real 8.6 m hull at 7.5 m/s. */
+const FLEET_WAKE_AMP = 0.12;
+function fleetWakes(){
+  const out = [];
+  for (let k = 0; k < FJOURNEY.length; k++){
+    const J = FJOURNEY[k];
+    if (J.k >= FLEET.density || !J._p) continue;
+    const spd = J.speedMS || 0;
+    if (spd < 0.35) continue;                  // at rest, and at rest a hull leaves nothing
+    const T = FLEET_TYPES[J.type];
+    const yaw = THREE.MathUtils.degToRad(J.yawDeg);
+    const dx = Math.cos(yaw), dz = -Math.sin(yaw);
+    // ramp in over the first 1.5 m/s so the pattern grows with the boat rather than popping
+    const amp = FLEET_WAKE_AMP * Math.max(0, Math.min(1, (spd - 0.35) / 1.5))
+              * (0.45 + 0.85 * J.wash);
+    out.push({ i: k, x: J._p.x - dx * T.loa * 0.5, z: J._p.z - dz * T.loa * 0.5,
+               dx, dz, amp, speedMS: spd, lenM: T.loa });
+  }
+  return out;
+}
+
 /* The fleet steps on the same clock and through the same call the yachts do - see
    `updateYachts` above - so every place in this file that pins `uTime`, poses the
    boats and restores them afterwards pins and restores the fleet too, with no second
@@ -9247,11 +10075,13 @@ fleetUpdate(0);
                   same red over the same path.
      people-air   on layer 0, keeps the fragments ABOVE it and shades them directly.
 
-   The cut is per fragment against aWaterY, the swell height at that person's own x,z
-   evaluated on the CPU by ySwellAt - the same function the hulls heave on - so the
-   split follows the wave the water is actually drawing rather than a flat y = 0. The
-   two tests are exact complements, so every fragment is painted exactly once: there
-   is no seam and no doubled pixel.
+   The cut is per fragment against WaterSurface's own `surfaceField`, evaluated in the
+   fragment stage at the fragment's own x,z, so the split is the surface the water is
+   drawing at that pixel and not an approximation of it. Round 24 keyed it on one number
+   per person taken from `ySwellAt`; round 25 measured that number 0.168 m below the
+   surface at one swimmer and the band between the two disappeared from the frame
+   entirely - see `pplRunupY`. The two tests remain exact complements, so every fragment
+   is painted exactly once: there is no seam and no doubled pixel.
 
    ---- the cycle, and why it is a closed form -----------------------------------
 
@@ -9322,6 +10152,34 @@ const PPL_RING = { swim: 0.024, wade: 0.030, hold: 0.009, enter: 0.028, board: 0
    behind her) and 0 for a hull's shadow (a whole cloud slid aside, shape kept). */
 const PPL_REP_SWIM = { r: 4.6, k: 1.55, tight: 1 };
 const PPL_REP_HULL = { k: 2.20, tight: 0 };
+
+/* ---- the surface a body floats on, and why it is not `ySwellAt` -------------------
+   `ySwellAt` is the hulls' heave and it is the swell alone. WaterSurface's own
+   `surfaceField` adds the shore run-up on top of it, weighted by
+   smoothstep(5.2, 0.20, depth), and inside the crescent that term is not small: measured
+   on the snorkellers framing at t = 123.6 s, the surface the water shader drew over the
+   swimmer at (-31.8, 108.7) stood at +0.056 m - read back off the uDebug depth map as
+   wd 3.263 over a bed at -3.207 - while `ySwellAt` returned -0.112. A body posed on the
+   second number floats 0.168 m under the first, and the waterline split that keyed on it
+   handed a 0.17 m band of every prone swimmer to the ABOVE-water mesh, which the opaque
+   surface then drew over. Measured on the same frame: not one pixel of `people-air`
+   survived to the canvas, and the left leg lost 26 of 81 samples between hip and fin.
+
+   This mirrors surfaceField's run-up term line for line, off the same raw bed and the
+   same three GLSL_COMMON functions the shader uses, so the pose and the fragment cut are
+   the same surface. `geoAmp` is omitted: it is 1 everywhere inside 400 m of the cove
+   centre and no person is ever outside that. */
+function pplRunupY(x, z, t){
+  const d = Math.max(0, -bedAt(x, z));
+  const u = Math.min(1, Math.max(0, (d - 5.2) / (0.20 - 5.2)));
+  const w = u * u * (3 - 2 * u);                       // smoothstep(5.2, 0.20, depth)
+  if (w <= 0) return 0;
+  const th = (t * 0.4833 + 0.0080 * x + 0.42 * Math.sin(0.0208 * x + 0.7)) - 0.34 * (d / 0.28);
+  const s = Math.sin(th + 0.55 * Math.sin(th));
+  const amp = 0.55 * (0.60 + 0.62 * Math.pow(0.5 + 0.5 * Math.sin(t * 0.1517 + 1.3), 1.6));
+  return amp * w * Math.pow(0.5 + 0.5 * s, 2.3);
+}
+function pplSurfaceY(x, z, t){ return ySwellAt(x, z, t).h + pplRunupY(x, z, t); }
 
 const PPL = { n: 0, cast: [], stations: null, built: false };
 let peopleMeshSub = null, peopleMeshAir = null, peopleAttr = null, peopleStats = null;
@@ -9818,8 +10676,7 @@ function pplSunShadow(){
       x += (w.x - x) * onDeckW; z += (w.z - z) * onDeckW;
       deckY = w.y;
     }
-    const sw = ySwellAt(x, z, t);
-    const waterY = sw.h;
+    const waterY = pplSurfaceY(x, z, t);
     const bed = bedAt(x, z);
     const footY = bed + (deckY === null ? 0 : (deckY - bed) * onDeckW);
     /* The lurch, and it lives in the wade state alone. Loose shingle gives under a
@@ -10023,7 +10880,7 @@ function pplSunShadow(){
     attribute vec3 aFlags;                 // (part, gearFlag, tintFlag)
     attribute vec3 aTintP; attribute vec2 aStroke;
     attribute vec4 aInst;                  // (gear, beat, limbPhase, waterY)
-    varying vec3 vP; varying vec3 vN; varying vec3 vC; varying float vCut;
+    varying vec3 vP; varying vec3 vN; varying vec3 vC;
     void main(){
       float aPart = aFlags.x, aGearV = aFlags.y, aTintV = aFlags.z;
       float aGear = aInst.x, aBeat = aInst.y, aLimbPh = aInst.z, aWaterY = aInst.w;
@@ -10048,18 +10905,30 @@ function pplSunShadow(){
       vP = wp.xyz;
       vN = normalize((instanceMatrix * vec4(n, 0.0)).xyz);
       vC = aCol * mix(vec3(1.0), aTintP, aTintV);
-      vCut = aWaterY;
       gl_Position = projectionMatrix * viewMatrix * wp;
     }`;
   const GLSL_PPL_F = /* glsl */`
     uniform float uAbove;
-    varying vec3 vP; varying vec3 vN; varying vec3 vC; varying float vCut;
+    varying vec3 vP; varying vec3 vN; varying vec3 vC;
     void main(){
-      /* The waterline split. vCut is the swell height at this person's own x,z, so the
-         cut follows the wave the surface is drawing. The two tests are exact
-         complements: every fragment of the figure is painted by exactly one of the two
-         meshes, so there is no seam and no doubled pixel. */
-      float below = step(vP.y, vCut);
+      /* The waterline split, and it is taken PER FRAGMENT off the water's own
+         surfaceField - the same call, the same uniforms and the same discipline
+         idWater follows so its waterline is identical to the pixel. The two tests
+         remain exact complements, so every fragment of the figure is still painted by
+         exactly one of the two meshes and there is no seam and no doubled pixel.
+
+         A per-instance constant is what this used to be, and it was wrong twice over.
+         It omitted the shore run-up, measured 0.168 m at one swimmer; and even with the
+         right value at the hip it is one number for a body 1.8 m long lying within a few
+         centimetres of a surface that is not flat. Both errors have the same
+         consequence, because the split has to agree with the surface that OCCLUDES: a
+         fragment put above the cut is drawn by the air mesh, and if the real surface
+         there is higher the opaque water then draws over it while the submerged mesh has
+         already discarded it. Nobody paints it. That is the detached fin. */
+      float geo = smoothstep(2200.0, 400.0, length(vP.xz - vec2(0.0, 20.0)));
+      float shP; vec2 sgP; float dsP;
+      surfaceField(vP.xz, uTime, geo, shP, sgP, dsP);
+      float below = step(vP.y, shP);
       if (mix(below, 1.0 - below, uAbove) < 0.5) discard;
       vec3 N = normalize(vN);
       if (!gl_FrontFacing) N = -N;
@@ -10095,13 +10964,18 @@ function pplSunShadow(){
     }`;
 
   function pplMaterial(above){
+    /* GLSL_WAVE joins the fragment stage so the waterline split can call the surface's
+       own `surfaceField`, and `uSwell` is taken by reference off waterMat exactly as the
+       rest of `submergedUniforms` is: WaterSurface stays the single owner and People
+       reads the same four vectors the surface displaces on. */
     const m = new THREE.ShaderMaterial({
       fog: false, side: THREE.DoubleSide, transparent: false, depthWrite: true,
-      uniforms: Object.assign(submergedUniforms(), { uAbove: { value: above } }),
+      uniforms: Object.assign(submergedUniforms(),
+                              { uSwell: waterMat.uniforms.uSwell, uAbove: { value: above } }),
       vertexShader: GLSL_COMMON + GLSL_PPL_V,
-      fragmentShader: GLSL_COMMON + GLSL_SUBMERGED + GLSL_PPL_F
+      fragmentShader: GLSL_COMMON + GLSL_WAVE + GLSL_SUBMERGED + GLSL_PPL_F
     });
-    m.customProgramCacheKey = () => 'navPeople1';
+    m.customProgramCacheKey = () => 'navPeople2';
     return m;
   }
 
@@ -10159,7 +11033,9 @@ function pplSunShadow(){
     if (!want){
       peopleMeshSub.count = 0; peopleMeshSub.visible = false;
       peopleMeshAir.count = 0; peopleMeshAir.visible = false;
-      // density 0: both published lists empty, and both are bit-exact no-ops downstream
+      /* density 0: both published lists empty, and both are bit-exact no-ops downstream.
+         The fleet is empty at density 0 too - every journey's own step is >= 1 - so a
+         wake cannot exist here either and this stays the whole of the switch. */
       waterSetRings([]);
       window.__navRepulsors.length = 0;
       return;
@@ -10208,7 +11084,12 @@ function pplSunShadow(){
     peopleMeshAir.count = want; peopleMeshAir.visible = true;
     peopleMeshSub.instanceMatrix.needsUpdate = true;
     for (const k in peopleAttr) peopleAttr[k].needsUpdate = true;
-    waterSetRings(rings);
+    /* The hulls' wakes go out on the SAME call, appended to the same list, because
+       `waterSetRings` is the surface's only entry point and a second publisher would be
+       a second thing to keep in step. The fleet is posed by `fleetTick` immediately
+       before this runs - see the note on `peopleTick` beside `updateYachts` - so the
+       positions and headings here are this frame's, not last frame's. */
+    waterSetRings(rings.concat(fleetWakes()));
     pplRepulsors();
   };
   console.info('[navagio] people', CAST.length + ' cast',
@@ -10515,6 +11396,186 @@ window.__navPeopleVisible = function (name, tSec){
            submergedFraction: (sub.px + air.px) ? +(sub.px / (sub.px + air.px)).toFixed(3) : 0 };
 };
 
+/* ---- limb continuity, and it is the round-25 fin bug's own instrument --------------
+   A blind critic saw "a fin detached from any leg" at the snorkellers framing. That is an
+   appearance, and CONVENTIONS says a builder never reports one, so this turns it into a
+   number: for every prone swimmer in frame, the straight line from the hip to the fin tip
+   is projected to the canvas, sampled at 80 stations, and each station is classed as
+   BODY or NOT by whether the frame changes there when the two people meshes are hidden.
+   What comes back is `maxGapSamples`, the longest run of NOT strictly between the first
+   and last BODY station - a hole in a limb, in samples of 1/80 of its own length.
+
+   Two independent defects were found with it and both are fixed:
+     15 samples on the left leg   the submerged image's refraction warp tearing - see the
+                                  bound on sOff in WaterSurface
+     26 samples on the right leg  the air/sub split keyed on a surface height 0.168 m
+                                  below the real one - see pplRunupY and the per-fragment
+                                  cut in GLSL_PPL_F
+   Both read 0 after. The dilation is 5x5 because a limb 3 px wide seen through a moving
+   surface does not land on a straight line of pixel centres. */
+window.__navLimbCut = function (name, times){
+  if (!PPL.built) return { error: 'no people built' };
+  const pr = PRESETS[name] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  const T = times && times.length ? times : [0, 3.6, 7.2];
+  const _v = new THREE.Vector3(), _M = new THREE.Matrix4();
+  const out = [];
+  let worst = 0, legs = 0;
+  for (const t of T){
+    waterMat.uniforms.uTime.value = t; seaFloorMat.uniforms.uTime.value = t;
+    updateYachts(t); updateFish(t);
+    // the camera the readback will use, set here so the projection and the pixels agree
+    const sp = camera.position.clone(), st = controls.target.clone(),
+          sf = camera.fov, sa = camera.aspect;
+    camera.position.fromArray(pr.p); controls.target.fromArray(pr.t);
+    camera.fov = pr.fov; camera.aspect = W / H;
+    camera.updateProjectionMatrix(); camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+    const proj = (x, y, z) => { _v.set(x, y, z).project(camera);
+      return [Math.round((_v.x + 1) / 2 * W), Math.round((1 - _v.y) / 2 * H), _v.z]; };
+    /* Hip and fin tip in the body's own frame, carried through the SAME limb rotation the
+       vertex shader applies and then through the instance matrix, so the line sampled is
+       the line the geometry is on. */
+    const aStroke = peopleMeshSub.geometry.getAttribute('aStroke');
+    const aInst = peopleMeshSub.geometry.getAttribute('aInst');
+    const seg = [];
+    for (let i = 0; i < PPL.n; i++){
+      const S = PPL_STATE[i]; if (!S || S.prone < 0.5) continue;
+      peopleMeshSub.getMatrixAt(i, _M);
+      const legA = aStroke.getY(i), beat = aInst.getY(i), lph = aInst.getZ(i);
+      for (const sgnZ of [1, -1]){
+        const part = sgnZ > 0 ? 3 : 4, sg = (part % 2) > 0.5 ? 1 : -1;
+        const ang = legA * Math.sin(beat * t + lph + Math.PI / 2) * sg;
+        const c = Math.cos(ang), s = Math.sin(ang);
+        const pivY = PPL_HIP;
+        const rot = (lx, ly) => [lx * c - (ly - pivY) * s, pivY + lx * s + (ly - pivY) * c];
+        const hp = rot(0, PPL_HIP), ft = rot(0.010, -0.345);
+        _v.set(hp[0], hp[1], sgnZ * 0.082).applyMatrix4(_M);
+        const a = proj(_v.x, _v.y, _v.z);
+        _v.set(ft[0], ft[1], sgnZ * 0.078 + 0.010).applyMatrix4(_M);
+        const b = proj(_v.x, _v.y, _v.z);
+        if (a[2] < 0 || a[2] > 1 || b[2] < 0 || b[2] > 1) continue;
+        if (Math.min(a[0], b[0]) < 0 || Math.max(a[0], b[0]) >= W) continue;
+        if (Math.min(a[1], b[1]) < 0 || Math.max(a[1], b[1]) >= H) continue;
+        seg.push({ key: S.key, s: sgnZ, a, b, state: S.state });
+      }
+    }
+    camera.position.copy(sp); controls.target.copy(st);
+    camera.fov = sf; camera.aspect = sa; camera.updateProjectionMatrix(); camera.lookAt(controls.target);
+    if (!seg.length){ out.push({ t, legs: [] }); continue; }
+    const on = Uint8Array.from(canvasRead(pr, W, H));
+    const vS = peopleMeshSub.visible, vA = peopleMeshAir.visible;
+    peopleMeshSub.visible = false; peopleMeshAir.visible = false;
+    const off = Uint8Array.from(canvasRead(pr, W, H));
+    peopleMeshSub.visible = vS; peopleMeshAir.visible = vA;
+    // readPixels is bottom-up; the projection above is top-down, so the row is flipped here
+    const hit = (x, y) => {
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++){
+        const jx = x + dx, jy = y + dy;
+        if (jx < 0 || jy < 0 || jx >= W || jy >= H) continue;
+        const k = ((H - 1 - jy) * W + jx) * 4;
+        if (Math.abs(on[k] - off[k]) + Math.abs(on[k + 1] - off[k + 1])
+          + Math.abs(on[k + 2] - off[k + 2]) > 9) return 1;
+      }
+      return 0;
+    };
+    const legRows = [];
+    for (const g of seg){
+      const N = 80, cls = [];
+      for (let i = 0; i <= N; i++)
+        cls.push(hit(Math.round(g.a[0] + (g.b[0] - g.a[0]) * i / N),
+                     Math.round(g.a[1] + (g.b[1] - g.a[1]) * i / N)));
+      const first = cls.indexOf(1), last = cls.lastIndexOf(1);
+      let gap = 0, run = 0;
+      if (first >= 0) for (let i = first; i <= last; i++){ if (!cls[i]){ run++; if (run > gap) gap = run; } else run = 0; }
+      legs++; if (gap > worst) worst = gap;
+      legRows.push({ key: g.key, side: g.s > 0 ? 'starboard' : 'port', state: g.state,
+                     lengthPx: Math.round(Math.hypot(g.b[0] - g.a[0], g.b[1] - g.a[1])),
+                     coveredSamples: cls.filter(v => v).length, maxGapSamples: gap });
+    }
+    out.push({ t, legs: legRows });
+  }
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT); updateFish(saveT);
+  renderer.info.reset();
+  return { framing: name, canvasPx: [W, H], samplesPerLeg: 80, legsTested: legs,
+           worstGapSamples: worst, frames: out };
+};
+
+/* ---- the wake, measured three ways ------------------------------------------------
+   1. what the hulls PUBLISH, straight off the emitter records the surface is holding, so
+      "absent at anchor" is a count and not a claim;
+   2. what the water DOES with it, as an A/B of the rendered canvas with the term on and
+      off at one camera and one clock - the same instrument every other water item in this
+      page is priced with;
+   3. whether the pattern is a V, by scanning the water's own surface height across the
+      track at a series of stations astern and reporting where the crest stands. The scan
+      is analytic and mirrors the shader's `wakeSlope` phase term, which is declared: it
+      is the only way to state an angle in degrees rather than in pixels.
+   The bit that matters for the single-owner rule is that all three read WaterSurface's own
+   uniforms; nothing outside this section knows the wake's shape. */
+window.__navWake = function (tSec, name){
+  const fr = name || 'cove-basin';
+  const pr = PRESETS[fr] || { p: camera.position.toArray(), t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  const t = tSec === undefined ? saveT : tSec;
+  waterMat.uniforms.uTime.value = t; seaFloorMat.uniforms.uTime.value = t;
+  updateYachts(t); updateFish(t);
+  const R = window.__navRings();
+  const boats = FJOURNEY.filter(J => J.k < FLEET.density).map(J => ({
+    key: J.key, state: J.stateAt, speedMS: +(J.speedMS || 0).toFixed(2),
+    wash: +(J.wash || 0).toFixed(3), loaM: FLEET_TYPES[J.type].loa,
+    wakePublished: (J.speedMS || 0) >= 0.35 ? 1 : 0 }));
+  // 2. the rendered A/B, on this frame, on this camera
+  const on = Uint8Array.from(canvasRead(pr, W, H));
+  /* The WAKE alone, not the whole emitter term. `__navRings(false)` empties the swimmers'
+     rings as well, and at this clock the rings are worth 308 changed pixels on their own -
+     an A/B taken that way would credit the wake with them. The bound's switch is the one
+     thing that gates the wake term and nothing else, so it is what is toggled. */
+  const wb = waterMat.uniforms.uWakeBound.value, wbw = wb.w;
+  wb.w = 0;
+  const off = Uint8Array.from(canvasRead(pr, W, H));
+  wb.w = wbw;
+  let changed = 0, sum = 0, mx = 0, x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (let i = 0; i < W * H; i++){
+    const d = Math.max(Math.abs(on[i * 4] - off[i * 4]), Math.abs(on[i * 4 + 1] - off[i * 4 + 1]),
+                       Math.abs(on[i * 4 + 2] - off[i * 4 + 2]));
+    if (d < 1) continue;
+    changed++; sum += d; if (d > mx) mx = d;
+    const px = i % W, py = (i / W) | 0;
+    if (px < x0) x0 = px; if (px > x1) x1 = px;
+    if (py < y0) y0 = py; if (py > y1) y1 = py;
+  }
+  // 3. the arms. Where the divergent band stands, station by station astern.
+  const arms = [];
+  if (R.wakesActive){
+    const e = R.wakes[0], k = 2 * Math.PI / e.lambdaM;
+    const ct = 1 / Math.sqrt(1 + WATER_WAKE_TAN * WATER_WAKE_TAN), st = WATER_WAKE_TAN * ct;
+    for (let xi = 2; xi <= Math.min(16, e.runM); xi += 2){
+      const arm = xi * WATER_WAKE_TAN, w = 0.85 + 0.14 * xi;
+      let best = 0, bestE = 0;
+      for (let eta = 0; eta <= 12; eta += 0.05){
+        const g = Math.exp(-Math.pow((eta - arm) / w, 2));
+        const v = Math.abs(g * Math.sin(k * (xi * ct + eta * st)));
+        if (v > best){ best = v; bestE = eta; }
+      }
+      arms.push({ asternM: xi, cuspLineM: +arm.toFixed(2), crestPeakAtM: +bestE.toFixed(2),
+                  halfAngleDeg: +(Math.atan2(bestE, xi) * 180 / Math.PI).toFixed(2) });
+    }
+  }
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT); updateFish(saveT);
+  renderer.info.reset();
+  return { framing: fr, t: +t.toFixed(2), canvasPx: [W, H],
+           kelvinHalfAngleDeg: R.halfAngleDeg, wakesActive: R.wakesActive,
+           wakeBound: R.wakeBound, emitters: R.wakes, boats,
+           renderedChangedPx: changed, renderedMeanDelta: changed ? +(sum / changed).toFixed(2) : 0,
+           renderedMaxDelta: mx,
+           bbox: changed ? [x0, H - 1 - y1, x1 - x0 + 1, y1 - y0 + 1] : null,
+           arms };
+};
+
 /* ---- the fish reaction, measured on, off and after ------------------------------
    The claim this round has to support is not "a repulsor list exists" - round 23
    proved that - it is that the schools REACT and then REFORM. Three states of the
@@ -10633,8 +11694,13 @@ controls.update();
    an analytic inside-the-massif test, and a raycast along the view direction.
    ===================================================================== */
 const ID = { NONE: 0, SKY: 40, ROCK: 80, RIM: 120, BEACH: 160, BED: 200, WATER: 240,
-             WRECK: 20, YACHT: 60 };
+             WRECK: 20, YACHT: 60, FISH: 100 };
 const idC = v => (v / 255).toFixed(6);
+/* A fish pixel IS a water pixel - it is water the frame got its colour from a fish
+   through - so every clause and every scan that asks "is this water" must keep saying
+   yes. That is what this predicate is for, and it is why adding the class moved no
+   registered framing: `water` still counts them and `fish` counts them again. */
+const isWaterId = v => (v === ID.WATER || v === ID.FISH);
 // The collar's two thresholds, declared once: metres of depth that still counts as a
 // pale shallow shelf, and metres from the foot of the rock that still counts as
 // hugging it. 6 m is the depth at which the baked pebble brightness is still within
@@ -10709,7 +11775,8 @@ const idMats = (() => {
     uniforms: {
       uBathy: waterMat.uniforms.uBathy, uWave: waterMat.uniforms.uWave,
       uRegion: waterMat.uniforms.uRegion, uTime: waterMat.uniforms.uTime,
-      uSwell: waterMat.uniforms.uSwell
+      uSwell: waterMat.uniforms.uSwell,
+      uFishMask: { value: null }, uIdRes: { value: new THREE.Vector2(320, 187) }
     },
     vertexShader: GLSL_COMMON + GLSL_WAVE + `
       varying vec3 vW;
@@ -10723,6 +11790,7 @@ const idMats = (() => {
       }`,
     fragmentShader: GLSL_COMMON + GLSL_WAVE + `
       varying vec3 vW;
+      uniform sampler2D uFishMask; uniform vec2 uIdRes;
       void main(){
         vec2 p = vW.xz;
         vec4 bs = bathyAt(p);
@@ -10731,7 +11799,17 @@ const idMats = (() => {
         float sh; vec2 sg; float ds;
         surfaceField(p, uTime, geo, sh, sg, ds);
         if (sh - bedY <= 0.0) discard;
-        gl_FragColor = vec4(${idC(ID.WATER)}, 0.0, 0.0, 1.0);
+        /* The fish class, and it is written HERE for the same reason the waterline is
+           taken from surfaceField here: a fish is only ever seen through the surface, so
+           the id of a fish pixel has to be decided by the surface fragment that composites
+           it. uFishMask is the fish meshes alone, drawn from this same camera into a target
+           of this same size in the same pass - which is exactly the set the real frame's
+           uSub carries at a water fragment - so a pixel called FISH is a pixel whose colour
+           in the rendered frame came from a fish. A fish standing in front of rock above
+           the waterline is correctly NOT counted, because no water fragment is drawn there
+           and this shader never runs. */
+        float fish = texture2D(uFishMask, gl_FragCoord.xy / uIdRes).r;
+        gl_FragColor = vec4(fish > 0.5 ? ${idC(ID.FISH)} : ${idC(ID.WATER)}, 0.0, 0.0, 1.0);
       }`
   });
   /* Surface-class mask for the cliff, paired with a normal render of the same frame so
@@ -10833,7 +11911,26 @@ const idMats = (() => {
         gl_FragColor = vec4(${idC(ID.YACHT)}, vK, clamp(vS, 0.0, 1.0) * max(dot(n, uSunDir), 0.0), 1.0);
       }`
   });
-  return { sky: idSky, cliff: idCliff, floor: idFloor, water: idWater,
+  /* The fish coverage material. It runs the fish's OWN vertex program - GLSL_FISH_V, the
+     same swimming wave and the same instance matrices - so the silhouette this mask
+     carries is the silhouette the submerged pass draws, in the same pose, at the same
+     instant. That is the discipline idWater follows on the surface and idYacht on the
+     hulls, and it is what makes a pixel count an assertion. It writes coverage, not an
+     id: the id is decided by idWater, because a fish is only ever a water pixel. */
+  const idFish = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, fog: false, depthWrite: true,
+    uniforms: { uTime: waterMat.uniforms.uTime },
+    vertexShader: GLSL_COMMON + GLSL_FISH_V,
+    fragmentShader: `varying vec3 vP; varying vec3 vN; varying vec3 vTint;
+      varying vec2 vUVf; varying float vSeed;
+      void main(){
+        // the same discard the real fish fragment makes, so the mask and the image agree
+        if (vP.y > -0.005) discard;
+        gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+      }`
+  });
+  idFish.customProgramCacheKey = () => 'navFishId1';
+  return { sky: idSky, cliff: idCliff, floor: idFloor, water: idWater, fish: idFish,
            collar: idCollar, cls: idClass, black: idBlack, berm: idBerm, direct: idDirect,
            wreck: idWreck, yacht: idYacht };
 })();
@@ -10856,6 +11953,7 @@ let IDW = 320;
 const ID_ASPECT = 1440 / 841;
 let idAspect = ID_ASPECT;
 let idTarget = null, idBuf = null, idH = 0, toneTarget = null, toneBuf = null;
+let fishMaskTarget = null;
 function withIdWidth(w, fn){
   const save = IDW;
   IDW = w; idH = 0; idResize();
@@ -10890,6 +11988,45 @@ function idResize(){
     colorSpace: THREE.SRGBColorSpace
   });
   toneBuf = new Uint8Array(IDW * idH * 4);
+  /* The fish coverage mask, at exactly the id target's size so idWater can address it
+     with gl_FragCoord and no filtering of any kind stands between the two. */
+  if (fishMaskTarget) fishMaskTarget.dispose();
+  fishMaskTarget = new THREE.WebGLRenderTarget(IDW, idH, {
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    type: THREE.UnsignedByteType, depthBuffer: true, generateMipmaps: false
+  });
+  idMats.water.uniforms.uFishMask.value = fishMaskTarget.texture;
+  idMats.water.uniforms.uIdRes.value.set(IDW, idH);
+}
+/* The fish, alone, into that mask, from the pass's own camera. Only the fish: the other
+   two SUBMERGED_LAYER meshes are the people and the yachts' keels and neither is a fish.
+   Depth is written among the fish and against nothing else, which is exactly the
+   occlusion the real submerged pass gives them - `renderSubmerged` draws that layer on
+   its own too, so a fish behind a boulder shows in the frame and shows here, and the mask
+   and the frame agree by construction rather than by argument. */
+function renderFishMask(){
+  if (!fishMeshes.length || !fishMaskTarget) return;
+  const cam = camera, mask = cam.layers.mask;
+  const hid = [];
+  scene.traverse(o => {
+    if (o.isMesh && o.layers.mask === (1 << SUBMERGED_LAYER) && !/^fish-/.test(o.name || '')){
+      hid.push([o, o.visible]); o.visible = false;
+    }
+  });
+  const mats = fishMeshes.map(F => F.mesh.material);
+  for (const F of fishMeshes) F.mesh.material = idMats.fish;
+  const prevA = renderer.getClearAlpha();
+  renderer.getClearColor(_idClear);
+  cam.layers.set(SUBMERGED_LAYER);
+  renderer.setClearColor(0x000000, 1);
+  renderer.setRenderTarget(fishMaskTarget);
+  renderer.clear(true, true, false);
+  renderer.render(scene, cam);
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(_idClear, prevA);
+  cam.layers.mask = mask;
+  fishMeshes.forEach((F, i) => { F.mesh.material = mats[i]; });
+  for (const [o, v] of hid) o.visible = v;
 }
 
 /* Whether the boats take part in a mask pass. It is true everywhere except inside the
@@ -10955,6 +12092,12 @@ function idPass(p, t, fov, mode){
      'real' only. */
   const vPA = peopleMeshAir ? peopleMeshAir.visible : false;
   if (mode !== 'real' && peopleMeshAir) peopleMeshAir.visible = false;
+  /* The birds, on exactly the People rule and for exactly the People reason: a gull
+     crossing a cliff face must not be scored as rock, and the clause machinery has no id
+     for it. Hidden in every mask mode, left alone in 'real' where the frame's own colour
+     is what is being read. */
+  const vBD = birdMesh ? birdMesh.visible : false;
+  if (mode !== 'real' && birdMesh) birdMesh.visible = false;
   const mY = yachtMesh.material, vY = yachtMesh.visible, vYM = yachtMirror.visible;
   if (mode !== 'real'){
     yachtMesh.material = (mode === undefined || mode === 'id') ? idMats.yacht : idMats.black;
@@ -11009,6 +12152,9 @@ function idPass(p, t, fov, mode){
      colour of a water pixel is the thing being measured, so a frame measured here contains
      the fish that frame contains. */
   if (mode === 'real') renderSubmerged();
+  /* And the fish coverage mask, in the clause pass only, because idWater is the only
+     material that reads it and it is the only mode idWater is bound in. */
+  if (mode === undefined || mode === 'id') renderFishMask();
   renderer.getClearColor(_idClear);
   const saveAlpha = renderer.getClearAlpha();
   if (mode !== 'real') renderer.setClearColor(0x000000, 1);
@@ -11027,6 +12173,7 @@ function idPass(p, t, fov, mode){
   waterMeshes[0].visible = vW0; waterMeshes[1].visible = vW1;
   wreckMesh.material = mK; wreckMesh.visible = vK; wreckShadow.visible = vKS;
   if (peopleMeshAir) peopleMeshAir.visible = vPA;
+  if (birdMesh) birdMesh.visible = vBD;
   yachtMesh.material = mY; yachtMesh.visible = vY; yachtMirror.visible = vYM;
   camera.position.copy(_idSaveP); controls.target.copy(_idSaveT);
   camera.fov = saveFov; camera.aspect = saveAsp;
@@ -11039,7 +12186,7 @@ function idPass(p, t, fov, mode){
 function idStats(){
   const n = IDW * idH;
   const c = { sky: 0, rock: 0, rim: 0, beach: 0, bed: 0, water: 0, none: 0,
-              wreck: 0, wreckHold: 0, wreckPaint: 0, wreckSun: 0 };
+              wreck: 0, wreckHold: 0, wreckPaint: 0, wreckSun: 0, fish: 0 };
   /* Per boat: every pixel, the glossy-topside class on its own, the teak on its own,
      and the rig on its own. A clause on `yacht*Hull` is then an assertion about the
      hull and not about a mast that happens to cross the frame.
@@ -11060,7 +12207,7 @@ function idStats(){
     else if (v === ID.RIM) c.rim++;
     else if (v === ID.BEACH) c.beach++;
     else if (v === ID.BED) c.bed++;
-    else if (v === ID.WATER) c.water++;
+    else if (isWaterId(v)){ c.water++; if (v === ID.FISH) c.fish++; }
     else if (v === ID.YACHT){
       const k = Math.round(idBuf[i * 4 + 1] / 255 * 16);
       const a = yc[k & 1];
@@ -11134,13 +12281,13 @@ function idStats(){
     for (let y = idH - 1; y >= 0; y--){
       const v = idBuf[(y * IDW + x) * 4];
       if (firstY < 0 && v !== ID.SKY && v !== ID.NONE){ firstId = v; firstY = y; }
-      if (waterY < 0 && v === ID.WATER) waterY = y;
+      if (waterY < 0 && isWaterId(v)) waterY = y;
       if (v === ID.BEACH){ hasBeach = 1; if (beachTop < 0) beachTop = y; }
       if (v === ID.SKY) skyPx++;
     }
     if (firstId === ID.RIM){ rimCols++; rockCols++; }
     else if (firstId === ID.ROCK) rockCols++;
-    else if (firstId === ID.WATER) waterCols++;
+    else if (isWaterId(firstId)) waterCols++;
     if (waterY >= 0) wcols++;
     if (hasBeach){ beachCols++; if (skyPx > 0){ skyBeachCols++; skyBeachPx += skyPx; } }
     // apparent height of rock above the water in this column, in pixels
@@ -11157,6 +12304,15 @@ function idStats(){
     px: [IDW, idH],
     rock: f(c.rock + c.rim), rockOnly: f(c.rock), rim: f(c.rim),
     water: f(c.water), sky: f(c.sky), beach: f(c.beach), bed: f(c.bed), none: f(c.none),
+    /* The fish, at last countable. `fish` is the fraction of the WHOLE frame that is a
+       water pixel a fish is seen through, and `fishOfWater` the fraction of the water
+       that is one - the second is what a clause on a close-up wants, because a close-up
+       is nearly all water and the first number then reads as an area. Both are subsets of
+       `water`, which is unchanged, so no framing this project already registered moved
+       when the class was added. `fishPx` is the raw count, for the wide framings where
+       the fraction rounds to zero and the count does not. */
+    fish: f(c.fish), fishPx: c.fish,
+    fishOfWater: c.water ? +(c.fish / c.water).toFixed(5) : 0,
     wreck: f(c.wreck), wreckHold: f(c.wreckHold), wreckPaint: f(c.wreckPaint),
     wreckSunFrac: c.wreck ? +(c.wreckSun / c.wreck).toFixed(4) : 0,
     /* Area alone is Goodhart-able on a hull exactly as coverage was on a cliff: 40 % of
@@ -11859,38 +13015,45 @@ const FRAMINGS = {
      wide framing does not show what this bar asks about - measured, `overhead` puts a
      12 cm fish at 0.1 px because its pixel footprint is 1.13 m.
 
-     The clause machinery counts ids, and the fish carry no id: they are drawn only into
-     the submerged image, so the id pass cannot see them and no clause can be written on
-     them. What these framings assert is therefore what the machinery CAN assert - a legal
-     camera, over water, close enough to resolve a fish - and the fish's own presence is
-     asserted separately and numerically by __navSubmerged on this same framing, which is
-     in __navRegress as fish.visible.px. Both halves are counted; neither is judged.
+     ROUND 25 GAVE THEM AN ID. Round 23's note here said the clause machinery counts ids
+     and the fish carry none, so what these framings could assert was a legal camera over
+     water and nothing about the fish. That was true and it was the wrong thing to accept:
+     a framing search that cannot see the object the framing is named after will happily
+     place a camera on empty water, and it did. `idWater` now writes ID.FISH wherever the
+     surface fragment it is drawing composites a fish - the same decision the real frame
+     makes, taken by the same shader, off a coverage mask drawn with the fish's own vertex
+     program - so `fishOfWater` is a counted fraction and these three carry a clause on
+     it. The bound is deliberately low: it is a presence test, not a density target, and
+     the density is what `prefer` maximises.
 
-     Every candidate is AIMED at the school's own centroid at t = 0, so a framing that
-     passes the water and clearance clauses is by construction pointing at the school. */
+     Every candidate is AIMED at the school's own centroid at t = 0, and the registered
+     camera then FOLLOWS that centroid - see `fishTrackApply`. A fixed camera aimed at a
+     wandering school is a camera aimed at empty water, measured: 17,639 changed water
+     pixels at t = 0 and 0 at t = 60 s on this same framing before the tracking. */
   'fish-damsel': {
     clear: 3,
     note: 'close-up: the damselfish cloud over the drop-off edge, from 10-16 m at eye ' +
-          'height, looking down into the column the school hangs in.',
-    need: { water: [0.55, 1], rock: [0, 0.30], sky: [0, 0.16] },
-    prefer: s => s.water,
-    cands: () => fishCands('damselfish', [6, 10, 15], [1.5, 3.2], [34, 44])
+          'height, looking down into the column the school hangs in. Tracks its school.',
+    need: { water: [0.55, 1], rock: [0, 0.30], sky: [0, 0.16], fishOfWater: [0.002, 1] },
+    prefer: s => s.fishOfWater,
+    cands: () => fishCands('damselfish', [6, 10, 15], [1.5, 3.2], [34, 44], 'fish-damsel')
   },
   'fish-salema': {
     clear: 3,
     note: 'close-up: the salema shoal over the outer shelf, low and near, so the golden ' +
-          'stripes stand at more than one pixel.',
-    need: { water: [0.55, 1], rock: [0, 0.30], sky: [0, 0.16] },
-    prefer: s => s.water,
-    cands: () => fishCands('salema', [9, 15], [1.4, 2.8], [32, 42])
+          'stripes stand at more than one pixel. Tracks its school.',
+    need: { water: [0.55, 1], rock: [0, 0.30], sky: [0, 0.16], fishOfWater: [0.002, 1] },
+    prefer: s => s.fishOfWater,
+    cands: () => fishCands('salema', [9, 15], [1.4, 2.8], [32, 42], 'fish-salema')
   },
   'fish-smelt': {
     clear: 3,
     note: 'close-up: the sand smelt in the wash zone, from 7-12 m, where the beach and ' +
-          'the swash are in frame because that is where this species lives.',
-    need: { water: [0.35, 1], rock: [0, 0.35], sky: [0, 0.20] },
-    prefer: s => s.water,
-    cands: () => fishCands('sandsmelt', [7, 12], [1.2, 2.4], [30, 40])
+          'the swash are in frame because that is where this species lives. Tracks its ' +
+          'school.',
+    need: { water: [0.35, 1], rock: [0, 0.35], sky: [0, 0.20], fishOfWater: [0.0012, 1] },
+    prefer: s => s.fishOfWater,
+    cands: () => fishCands('sandsmelt', [7, 12], [1.2, 2.4], [30, 40], 'fish-smelt')
   },
 
   /* ---- the people's own close-up. CONVENTIONS: every component registers one, and a
@@ -11941,7 +13104,7 @@ function peopleCands(){
 /* Candidate cameras on a ring about one school's centroid at t = 0. Deterministic: the
    centroid is a closed form in t and the search runs once, so the framing a preset lands
    on is the same on every load. */
-function fishCands(key, ring, ys, fovs){
+function fishCands(key, ring, ys, fovs, framing){
   const o = [];
   const S = (window.__navFishSchools ? window.__navFishSchools() : []).filter(s => s.key === key);
   if (!S.length) return [{ p: [0, 30, -120], t: [0, 0, 0], fov: 40 }];
@@ -11952,6 +13115,8 @@ function fishCands(key, ring, ys, fovs){
      to show what the bar asks about. */
   let sel = S[0], selY = -1e9;
   for (const s of S){ const y = window.__navFishCentroid(s.i, 0).y; if (y > selY){ selY = y; sel = s; } }
+  // the school this framing is about, so the camera can follow it - see fishTrackApply
+  fishTrackRegister(framing, sel.i);
   const c = window.__navFishCentroid(sel.i, 0);
   for (const d of ring) for (let a = 0; a < 8; a++){
     const th = 2 * Math.PI * a / 8;
@@ -12009,6 +13174,7 @@ function placeFramings(){
     for (const r of runners){
       tried++;
       const st = r.stats || { rock: 0, rockOnly: 0, rim: 0, water: 0, sky: 0, beach: 0, bed: 1,
+                              fish: 0, fishPx: 0, fishOfWater: 0,
                               none: 0, rimCols: 0, rockCols: 0, horizonCols: 0, wallOverWater: 0,
                               wreck: 0, wreckHold: 0, wreckPaint: 0, wreckSunFrac: 0,
                               wreckCols: 0, wreckEdge: 1, px: [IDW, idH],
@@ -12070,6 +13236,9 @@ function placeFramings(){
     if (win) PRESETS[name] = { p: win.c.p, t: win.c.t, fov: win.c.fov };
   }
   yachtsInIdPass = true;      // every measurement after the search sees the world as it is
+  // the three fish close-ups now follow their school; the cap on how far is solved here,
+  // once, because it costs a clearance solve per bearing per step
+  fishTrackSolve();
   console.info('[navagio] silhouette test v2:', Object.keys(PRESETS).length + '/' +
     Object.keys(FRAMINGS).length, 'framings registered,', renders, 'id renders,',
     rejectedCheap, 'rejected on clearance,', (performance.now() - t0).toFixed(0) + ' ms');
@@ -13367,7 +14536,7 @@ window.__navFoam = function (name, times){
     idPass(pr.p, pr.t, pr.fov, 'real');
     let cres = 0, foam = 0, strong = 0, peak = 0, sum = 0;
     for (let i = 0; i < IDW * idH; i++){
-      if (ids[i * 4] !== ID.WATER) continue;
+      if (!isWaterId(ids[i * 4])) continue;   // a fish pixel is still a water pixel
       if (toneBuf[i * 4 + 2] < 26) continue;     // outside the crescent's swash gate
       cres++;
       const r = toneBuf[i * 4];
@@ -13553,7 +14722,7 @@ window.__navColour = function (name, tSec){
            this band's 227 and dragged `wetOverDrySand` to 1.00. */
         if (y >= 2.85 && y <= 3.35) add('sandDry', i);
         else if (y > 0.30 && y <= 1.60) add('sandWet', i);
-      } else if (id === ID.WATER){
+      } else if (isWaterId(id)){
         add('water', i);
         const f = fm[i], wd = fm[i + 1], cr = fm[i + 2];
         if (f > 128) add('foam', i);
@@ -14275,11 +15444,11 @@ window.__navEdges = function (name, thr){
     let waterPx = 0;
     for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++){
       const k = y * W + x;
-      if (ids[k * 4] !== ID.WATER) continue;
+      if (!isWaterId(ids[k * 4])) continue;
       waterPx++;
-      if (ids[(k - W) * 4] === ID.WATER && ids[(k + W) * 4] === ID.WATER &&
+      if (isWaterId(ids[(k - W) * 4]) && isWaterId(ids[(k + W) * 4]) &&
           Math.abs(L[k + W] - L[k - W]) > T) rows[y]++;
-      if (ids[(k - 1) * 4] === ID.WATER && ids[(k + 1) * 4] === ID.WATER &&
+      if (isWaterId(ids[(k - 1) * 4]) && isWaterId(ids[(k + 1) * 4]) &&
           Math.abs(L[k + 1] - L[k - 1]) > T) cols[x]++;
     }
     const top = (a, n) => [...a].map((v, i) => [i, v]).sort((p, q) => q[1] - p[1]).slice(0, n)
@@ -14909,7 +16078,7 @@ window.__navWaterHue = function (name, tSec){
     const acc = { all: null, shelf: null, deep: null };
     for (const k in acc) acc[k] = { n: 0, v: 0, s: 0, lum: 0 };
     for (let i = 0; i < W * H; i++){
-      if (ids[i * 4] !== ID.WATER) continue;
+      if (!isWaterId(ids[i * 4])) continue;   // a fish pixel is still a water pixel
       const R = px[i * 4] / 255, G = px[i * 4 + 1] / 255, B = px[i * 4 + 2] / 255;
       const mx = Math.max(R, G, B), mn = Math.min(R, G, B), d = mx - mn;
       let h = 0;
@@ -14991,7 +16160,7 @@ window.__navSubmerged = function (name, tSec){
       const d = Math.max(Math.abs(on[i * 4] - off[i * 4]),
                          Math.abs(on[i * 4 + 1] - off[i * 4 + 1]),
                          Math.abs(on[i * 4 + 2] - off[i * 4 + 2]));
-      if (ids[i * 4] !== ID.WATER){
+      if (!isWaterId(ids[i * 4])){
         if (d >= 1){
           other++; otherSum += d; if (d > otherMax) otherMax = d;
           const nm = IDNAME[ids[i * 4]] || ('id' + ids[i * 4]);
@@ -15002,7 +16171,7 @@ window.__navSubmerged = function (name, tSec){
           for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++){
             const jx = px + dx, jy = py + dy;
             if (jx < 0 || jx >= W || jy < 0 || jy >= H) continue;
-            if (ids[(jy * W + jx) * 4] === ID.WATER) touch = 1;
+            if (isWaterId(ids[(jy * W + jx) * 4])) touch = 1;
           }
           otherEdge += touch;
         }
@@ -15551,6 +16720,44 @@ window.__navRegress = function (){
     }
     put('framing.declared', names.length);
     put('framing.registered', reg);
+    /* Round 25: the fish class, per framing, off the same pass. `fishPx` is a raw count at
+       320x187 and the fraction rounds to nothing on a wide framing, so the count is what
+       goes in the table - a later round that drops the class, the mask or the schools
+       sends every one of these to 0 and the diff says which. */
+    for (const nm of names) put('framing.' + nm + '.fishPx', fr[nm].pixels.fishPx);
+  }
+
+  /* ---- 9b. round 25's three items, pinned ---------------------------------------
+     The birds, the wake and the limb cut. Each one is a thing a later round can break
+     silently: an air mesh that stops moving, a wake that stops being published, a
+     waterline split that goes back to one number per body. */
+  if (window.__navBirds){
+    const B = window.__navBirds([0, 3.5, 7.0]);
+    put('bird.total', B.total); put('bird.triangles', B.triangles);
+    put('bird.drawCalls', B.drawCalls);
+    put('bird.still', B.stillBirds); put('bird.stillOnLedge', B.stillOnLedge);
+    put('bird.insideRock', B.insideRock);
+    put('bird.belowGround', B.belowGroundOrWater);
+    for (const s of B.species){ put('bird.' + s.key + '.n', s.n); put('bird.' + s.key + '.spanM', s.spanM); }
+    for (const k in B.speedMS) if (B.speedMS[k]) flat('bird.speedMS.' + k, B.speedMS[k]);
+    for (const k in B.altitudeM) if (B.altitudeM[k]) flat('bird.altM.' + k, B.altitudeM[k]);
+    const V = window.__navBirdsVisible(['cove-basin', 'mouth', 'back-wall'], [REGRESS.t]);
+    for (const nm in V.framings) put('bird.px.' + nm, V.framings[nm][0].px);
+  }
+  if (window.__navRings){
+    const R = window.__navRings();
+    put('wake.slots', R.wakeSlots); put('wake.halfAngleDeg', R.halfAngleDeg);
+    put('wake.activeAtRegressT', R.wakesActive);
+    put('ring.activeAtRegressT', R.active);
+  }
+  if (window.__navLimbCut && PRESETS['snorkellers']){
+    /* Not 0 s: at t = 0 nobody is in front of this camera, measured, and a handle that
+       returns "no legs tested" cannot catch the regression it exists for. 104-120 s is the
+       window in which the boat party holds over the shelf in frame, and the three clocks
+       are 8 s apart, which is more than the 3 s CONVENTIONS requires. */
+    const L = window.__navLimbCut('snorkellers', [104, 112, 120]);
+    put('limb.legsTested', L.legsTested);
+    put('limb.worstGapSamples', L.worstGapSamples);
   }
 
   /* ---- 10. the conditions the world is actually in. Added in round 18 with the panel:
