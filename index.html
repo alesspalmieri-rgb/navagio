@@ -75,6 +75,30 @@ window.__navReflectLayer = REFLECT_LAYER;
    reads alpha 0 and is bit-identical to the build without it. */
 const SUBMERGED_LAYER = 3;
 window.__navSubmergedLayer = SUBMERGED_LAYER;
+/* ---- the world's one underwater switch, round 27 -----------------------------------
+   How much of the lens is under the water surface, 0 or 1 with a 10 cm crossfade across
+   the crossing, written once per frame by `syncUnder()` and read by every material that
+   has to answer the question. Declared here, at the top, because three separate
+   components need the SAME number and a component that decided it for itself would put
+   the bed under water on a frame where the cliff beside it was not.
+
+   0 is a bit-exact no-op everywhere it is read: every block gated on it is skipped on a
+   uniform branch, so the shipped above-water state is untouched and __navRegress is what
+   proves it rather than this comment.
+
+   `UW_IN` is the water's own asymptotic in-scattered radiance at the lens's depth - the
+   colour an infinitely long sight line through this water returns - and it is what the
+   cliff fades into and what the sky dome is replaced by once the lens is under. One
+   vector, one concept, computed on the CPU in `syncUnder()` from WaterSurface's own
+   uExt, uBack, uSunIrr, uSkyIrr and uBounce. */
+const UWU = { value: 0 };
+const UW_IN = { value: new THREE.Vector3(0, 0, 0) };
+/* The same three numbers on the JS side, declared HERE and not beside `syncUnder`, and
+   the reason is a live trap rather than tidiness: `renderReflection` reads `uwAmount` and
+   the yachts' env map is baked through one reflection pass during module init, hundreds of
+   lines before `syncUnder` is defined. A `let` beside its own function would be in the
+   temporal dead zone at that call and the whole page would fail to build. */
+let uwAmount = 0, uwSubM = 0, uwSurfY = 0, uwDirect = false;
 // World-space clip plane used by the reflection pass to drop the cliff loft's
 // submerged skirt. It stays assigned to the cliff material for the whole run and
 // is moved between passes: `constant = 0` keeps y >= 0 (reflection), `constant =
@@ -1813,14 +1837,18 @@ const skyMat = new THREE.ShaderMaterial({
        term below is arithmetically what it was: `0.52 - 0.42 * 0.0` is 0.52 exactly and
        `0.30 + 0.62 * 0.0` is 0.30 exactly. The sun disc, the sky's own colour and the
        irradiance split are SkyLight's, set from the same slider on the JS side. */
-    uCloud: { value: 0.0 }
+    uCloud: { value: 0.0 },
+    // the world's underwater switch and the water's own void colour, both shared by
+    // reference - see UWU beside SUBMERGED_LAYER
+    uUnder: UWU, uUwIn: UW_IN
   },
   vertexShader: /* glsl */`
     varying vec3 vDir;
     void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: /* glsl */`
     varying vec3 vDir;
-    uniform vec3 uSunDir, uZen, uHor, uHaze, uSunCol;
+    uniform vec3 uSunDir, uZen, uHor, uHaze, uSunCol, uUwIn;
+    uniform float uUnder;
     uniform float uSunDisc, uCloud;
     float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
     float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -1847,6 +1875,25 @@ const skyMat = new THREE.ShaderMaterial({
                 cl * (0.30 + 0.66 * uCloud) * smoothstep(0.03 - 0.028 * uCloud, 0.30 - 0.27 * uCloud, d.y));
       // sun disc (suppressed in the reflection pass so the water gets its own glint)
       col += uSunCol * smoothstep(0.99975, 0.99992, cs) * 90.0 * uSunDisc;
+      /* ---- and the water's void, once the lens is under, round 27 -------------------
+         The dome is not "the sky showing through the surface" for an underwater camera; it
+         is what stands where the SEAFLOOR MESH ENDS. An underwater ray heading a few
+         degrees below the horizon toward the open Ionian passes over the bed's edge at
+         z = -218 and hits nothing, and the dome is what is behind nothing. Round 16 read
+         that as the sky dome being drawn from under the sea and measured it at 22.2 % of
+         the frame at -1 m, 17.0 % at -8 m and 11.8 % at -15 m.
+
+         What belongs there is the asymptote of this water's own in-scatter, which is
+         exactly UW_IN, and it is faded in on the same uUnder every other underwater term
+         uses rather than switched. A second dome, or a swapped material, would put a hard
+         step on a fifth of the frame at the crossing; this is continuous, costs no draw
+         call, and reaches the same colour the surface's own grazing internal reflection
+         converges on from the other side, so the horizon has no seam in it.
+
+         The one directional term is physical: a sight line pointing down scatters from
+         deeper water, so the void dims below the horizontal. At uUnder 0 this line is
+         mix(col, x, 0.0), which is col. */
+      col = mix(col, uUwIn * (0.52 + 0.48 * smoothstep(-0.55, 0.10, normalize(vDir).y)), uUnder);
       gl_FragColor = vec4(col, 1.0);
       // three injects no output transform into a hand-written shader; these pull in
       // the Renderer's ACES curve and sRGB encode, and become a linear no-op when
@@ -2567,6 +2614,12 @@ const RIM_PTS = [];
     // held by reference below, the same way uCliffBounce is: the apron's tone is the one
     // the afternoon sun moved furthest and it has to be tunable without a rebuild
     m.userData.maquisUniform = sh.uniforms.uMaquis;
+    // round 27's underwater trio, all three shared by reference: the switch the whole
+    // world reads, the water's own extinction, and the in-scattered colour a long sight
+    // line through it returns. See the note on UWU beside SUBMERGED_LAYER.
+    sh.uniforms.uUnder = UWU;
+    sh.uniforms.uUwIn  = UW_IN;
+    sh.uniforms.uUwExt = waterMat.uniforms.uExt;
     sh.uniforms.uRock  = { value: RK1 };
     sh.uniforms.uRock2 = { value: RK2 };
     sh.uniforms.uRock3 = { value: RK3 };
@@ -2579,7 +2632,7 @@ const RIM_PTS = [];
         '#include <begin_vertex>\nvSun = aSun;\nvVeg = aVeg;\nvU = aU;\nvRec = aRec;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>',
-        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nuniform float uTalVis;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nvec3 gRkN;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
+        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nuniform float uTalVis;\nuniform float uUnder;\nuniform vec3 uUwIn;\nuniform vec3 uUwExt;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nvec3 gRkN;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
       /* The stipple, applied to the albedo after `<color_fragment>` has put the vertex colour
          into diffuseColor, so what it mixes between is the GRAVEL substrate the vertex colour
          carries and the maquis a tuft is made of. 2.4 m cells, which is the tuft spacing the
@@ -3028,9 +3081,37 @@ const RIM_PTS = [];
         'reflectedLight.indirectDiffuse *= uCliffGain * gRkAO;',
         'reflectedLight.indirectDiffuse += diffuseColor.rgb * uCliffBounce * clamp(0.62 - 0.62 * normal.y, 0.0, 1.30) * gRkAO;',
         '#include <aomap_fragment>'
+      ].join('\n'))
+      /* ---- rock seen through water, round 27 --------------------------------------
+         The cove's north wall and both tips enter deep water directly, so an underwater
+         camera looking at the rock is looking through tens of metres of it, and until
+         this round the rock came back unattenuated at any depth. Applied at the last
+         point in three's chain where gl_FragColor still holds linear radiance, before
+         the tone curve, so the term acts on light and not on a displayed value.
+
+         Deliberately the cheapest of the three underwater terms and it is a declared
+         approximation: the path is exact - the part of the sight line between the lens
+         and this fragment that lies below y = 0, which is the same general form SeaFloor
+         uses and covers rock standing above the water seen from beneath it - and the
+         in-scatter it fades into is uUwIn, ONE vector for the whole frame, computed on
+         the CPU at the lens's own depth. The cliff's injected block already costs 4.79 ms
+         on back-wall by existing, which CONVENTIONS records, so this one carries no field
+         lookup, no march and no second noise: five lines, one exp per channel, behind a
+         uniform branch that is not taken above the water. */
+      .replace('#include <tonemapping_fragment>', [
+        'if (uUnder > 0.0){',
+        '  vec3 dcam = vWPos - cameraPosition;',
+        '  float lenv = max(length(dcam), 1e-4);',
+        '  float ca = cameraPosition.y, cb = vWPos.y;',
+        '  float frac = (ca <= 0.0 && cb <= 0.0) ? 1.0 : ((ca > 0.0 && cb > 0.0) ? 0.0 : (ca > 0.0 ? 1.0 - ca / (ca - cb) : ca / (ca - cb)));',
+        '  float path = lenv * clamp(frac, 0.0, 1.0);',
+        '  vec3 tr = exp(-uUwExt * path);',
+        '  gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * tr + uUwIn * (1.0 - exp(-uUwExt * 1.5 * path)), uUnder);',
+        '}',
+        '#include <tonemapping_fragment>'
       ].join('\n'));
   };
-  m.customProgramCacheKey = () => 'navCliffSurface15';
+  m.customProgramCacheKey = () => 'navCliffSurface16';
   m.userData.bounce = CLIFF_BOUNCE;   // held by reference by the uniform: live-tunable
   cliffMesh = new THREE.Mesh(g, m);
   cliffMesh.layers.enable(REFLECT_LAYER);
@@ -3061,6 +3142,162 @@ const RIM_PTS = [];
    7.  SEAFLOOR  (owns the bed geometry and its material)
        Pebble shelf -> shingle bank -> drop-off -> posidonia meadow.
    --------------------------------------------------------------------- */
+/* GLSL_WAVE stands here rather than beside WaterSurface, and the move is mechanical: it
+   is a template literal with no substitution in it, and SeaFloor's fragment shader now
+   includes it for causticNet, so it has to be initialised before this const is evaluated.
+   WaterSurface still owns every one of these fields; what SeaFloor takes is the caustic
+   net and nothing else, and it takes it through the same function the surface calls. */
+const GLSL_WAVE = /* glsl */`
+uniform vec4 uSwell[4];
+float tanh_(float x){ float e = exp(-2.0 * x); return (1.0 - e) / (1.0 + e); }
+float sinh_(float x){ return 0.5 * (exp(x) - exp(-x)); }
+
+void swellSum(vec2 p, float t, float hd, vec2 bgrad, out float hh, out vec2 dd){
+  hh = 0.0; dd = vec2(0.0);
+  float h = max(hd, 0.55);
+  vec2 shoreDir = normalize(bgrad + vec2(1e-5, 1e-5));
+  for (int i = 0; i < 4; i++){
+    vec4 s = uSwell[i];
+    float k0 = 2.0 * PI / s.z;
+    float om = sqrt(GRAV * k0);
+    float x = min(om * om * h / GRAV, 30.0);
+    float kh = x * inversesqrt(tanh_(x));          // explicit dispersion inversion
+    float k = kh / h;
+    float c = om / k, c0 = om / k0;
+    float n = 0.5 * (1.0 + 2.0 * kh / sinh_(2.0 * kh));
+    float A = s.w * sqrt(max(c0 * 0.5, 1e-4) / max(c * n, 1e-3));   // energy-flux shoaling
+    A = min(A, 0.32 * h);                                            // depth-limited
+    A = min(A, 0.052 * 2.0 * PI / k);                                // steepness-limited
+    float bend = clamp(1.0 - c / c0, 0.0, 0.9);                      // refraction toward the shore
+    vec2 d = normalize(mix(s.xy, shoreDir, bend * 0.85));
+    float ph = k * dot(d, p) - om * t + float(i) * 2.399 + 0.30 * sin(0.11 * t + p.x * 0.004);
+    hh += A * sin(ph);
+    dd += A * k * cos(ph) * d;
+  }
+}
+
+// Surface height and slope. The swell reads the heavily smoothed depth; the shore
+// run-up reads the raw bed, because the smoothing that the swell phase needs would
+// blur the 16 m bank into the berm and stop the waterline moving at all. The bank
+// is built at a constant 0.28 slope, so the cross-shore distance follows from depth.
+void surfaceField(vec2 p, float t, float geoAmp, out float h, out vec2 grad, out float depthRaw){
+  vec4 ws = waveAt(p);
+  vec2 bg = ws.xy;
+  depthRaw = max(0.0, -bathyAt(p).x);
+  float hh; vec2 dd;
+  swellSum(p, t, ws.z, bg, hh, dd);
+  float sSea = depthRaw / 0.28;
+  float shoreW = smoothstep(5.2, 0.20, depthRaw);
+  float th = shorePhase(p.x, t) - 0.34 * sSea;
+  float amp = runupAmp(t) * shoreW;
+  hh += amp * runupShape(th);
+  // d(shorePhase)/dx, and it has to track the constants on that line or the surface slope
+  // at the shore stops matching the height the same phase produces
+  vec2 dth = 0.34 * normalize(bg + vec2(1e-5)) / 0.28 * 0.28 + vec2(0.0080 + 0.008736 * cos(0.0208 * p.x + 0.7), 0.0);
+  dd += amp * runupShapeD(th) * dth;
+  h = hh * geoAmp; grad = dd * geoAmp;
+}
+
+// ---- capillary/chop ripple field: slope for the normal, Laplacian for caustics ----
+void chopTerm(vec2 q, float t, vec2 d, float L, float A, float w, inout vec2 slope, inout float lost){
+  float k = 2.0 * PI / L;
+  float om = sqrt(GRAV * k);
+  slope += (A * w) * k * cos(k * dot(q, d) - om * t) * d;
+  float ak = A * k;
+  lost += (1.0 - w * w) * ak * ak * 0.5;
+}
+// Two-octave domain warp. Without the metre-scale octave the sum of plane waves
+// shows a regular diagonal lattice on the shelf, which reads as a repeating tile.
+vec2 rippleWarp(vec2 p, float t){
+  vec2 w1 = vec2(vnoise(p * 0.026 + vec2(0.0, t * 0.010)), vnoise(p * 0.026 + vec2(7.3, -t * 0.013))) - 0.5;
+  vec2 w2 = vec2(vnoise(p * 0.170 + vec2(2.1, t * 0.041)), vnoise(p * 0.170 + vec2(19.7, -t * 0.035))) - 0.5;
+  return p + w1 * 3.6 + w2 * 0.62;
+}
+void chopField(vec2 p, float t, float fp, float gain, out vec2 slope, out float lost){
+  vec2 q = rippleWarp(p, t);
+  slope = vec2(0.0); lost = 0.0;
+  // Three independent slow rotations, one per band group. Seven fixed directions
+  // interfere into a regular streak lattice and the domain warp only translates it;
+  // it hides inside the diffuse colour, but an anisotropic specular lobe selects
+  // iso-slope contours and prints the lattice straight through the glitter band as
+  // a woven diagonal weave. One shared rotation preserves every relative angle, so
+  // the lattice survives it - the groups have to drift against each other.
+  float ra1 = 1.75 * (gnoise(p * 0.0098 + 73.0) - 0.5);
+  float ra2 = 1.75 * (gnoise(p * 0.0131 + 17.0) - 0.5);
+  float ra3 = 1.75 * (gnoise(p * 0.0169 - 41.0) - 0.5);
+  float rc1 = cos(ra1), rs1 = sin(ra1);
+  float rc2 = cos(ra2), rs2 = sin(ra2);
+  float rc3 = cos(ra3), rs3 = sin(ra3);
+  float w1 = 1.0 / (1.0 + pow(fp / 4.60, 2.0) * 5.5);
+  float w2 = 1.0 / (1.0 + pow(fp / 2.90, 2.0) * 5.5);
+  float w3 = 1.0 / (1.0 + pow(fp / 1.83, 2.0) * 5.5);
+  float w4 = 1.0 / (1.0 + pow(fp / 1.13, 2.0) * 5.5);
+  float w5 = 1.0 / (1.0 + pow(fp / 0.71, 2.0) * 5.5);
+  float w6 = 1.0 / (1.0 + pow(fp / 0.43, 2.0) * 5.5);
+  float w7 = 1.0 / (1.0 + pow(fp / 0.27, 2.0) * 5.5);
+  chopTerm(q, t, rot2(vec2( 0.310, 0.951), rc1, rs1), 4.60, 0.0200 * gain, w1, slope, lost);
+  chopTerm(q, t, rot2(vec2(-0.440, 0.898), rc2, rs2), 2.90, 0.0130 * gain, w2, slope, lost);
+  chopTerm(q, t, rot2(vec2( 0.720, 0.694), rc3, rs3), 1.83, 0.0090 * gain, w3, slope, lost);
+  chopTerm(q, t, rot2(vec2(-0.860, 0.510), rc1, rs1), 1.13, 0.0058 * gain, w4, slope, lost);
+  chopTerm(q, t, rot2(vec2( 0.200,-0.980), rc2, rs2), 0.71, 0.0036 * gain, w5, slope, lost);
+  chopTerm(q, t, rot2(vec2(-0.660,-0.751), rc3, rs3), 0.43, 0.0022 * gain, w6, slope, lost);
+  chopTerm(q, t, rot2(vec2( 0.940, 0.341), rc1, rs1), 0.27, 0.0013 * gain, w7, slope, lost);
+}
+void causTerm(vec2 q, float t, vec2 d, float L, float A, float depth, float fp, inout float lap, inout float wsum){
+  float k = 2.0 * PI / L;
+  float ak2 = A * k * k;
+  float w = exp(-pow(max(0.0, depth * ak2 - 1.30), 2.0) * 1.1);   // each scale focuses at its own depth
+  w /= (1.0 + pow(fp / L, 2.0) * 9.0);                            // and dies once it is sub-pixel
+  lap -= (A * w) * k * k * sin(k * dot(q, d) - sqrt(GRAV * k) * t);
+  wsum += w;
+}
+/* ---- the caustic net, lifted out of WaterSurface so the bed can draw the same one ----
+   Round 27 needs this in two places and it must be ONE net: from above the surface the
+   water shader draws it as part of its own bed term, and from below there is no surface
+   between the eye and the bed, so the bed's own material has to draw it or the caustics
+   are simply absent underwater. Two copies of a ten-band interference field would drift
+   apart on the first tuning pass, so the block is a function and both callers pass their
+   own entry point, depth and footprint.
+
+   Every constant, every band and every fade below is verbatim what WaterSurface carried
+   inline before this round, in the same order, so the extraction is arithmetically the
+   identity and __navRegress is the proof rather than the claim.
+
+     bedXZ   where the bed is being lit
+     bDepth  the water over it
+     fpb     the pixel footprint on the bed
+     sunVis  the marched sun visibility there
+     sr      the refracted sun direction, srY already floored at -0.30 */
+float causticNet(vec2 bedXZ, float bDepth, float t, float fpb, float sunVis, vec2 srXZ, float srY){
+  float cfade = sunVis * exp(-bDepth / 5.8) * smoothstep(11.0, 5.5, bDepth)
+              / (1.0 + pow(fpb / 1.5, 2.0));
+  if (cfade <= 0.004) return 1.0;
+  vec2 entry = bedXZ - srXZ * (bDepth / (-srY));
+  vec2 eq = rippleWarp(entry, t);
+  float lap = 0.0, wsum = 0.0;
+  float cg = 0.42 + 1.05 * fbm3(entry * 0.0125 + vec2(-t * 0.012, t * 0.006));
+  cg *= 0.85 + 0.9 * smoothstep(9.0, 1.2, bDepth);
+  float ra = 0.85 * (gnoise(entry * 0.0115 + 31.0) - 0.5);
+  float rc = cos(ra), rs = sin(ra);
+  causTerm(eq, t, rot2(vec2( 0.139, 0.990), rc, rs), 4.90, 0.01075 * cg, bDepth, fpb, lap, wsum);
+  causTerm(eq, t, rot2(vec2( 0.682,-0.731), rc, rs), 3.60, 0.00825 * cg, bDepth, fpb, lap, wsum);
+  causTerm(eq, t, rot2(vec2(-0.995, 0.096), rc, rs), 2.30, 0.00550 * cg, bDepth, fpb, lap, wsum);
+  causTerm(eq, t, rot2(vec2( 0.793, 0.609), rc, rs), 1.70, 0.00430 * cg, bDepth, fpb, lap, wsum);
+  causTerm(eq, t, rot2(vec2(-0.174,-0.985), rc, rs), 1.25, 0.00320 * cg, bDepth, fpb, lap, wsum);
+  causTerm(eq, t, rot2(vec2(-0.537, 0.844), rc, rs), 0.95, 0.00250 * cg, bDepth, fpb, lap, wsum);
+  causTerm(eq, t, rot2(vec2( 0.966,-0.259), rc, rs), 0.68, 0.00175 * cg, bDepth, fpb, lap, wsum);
+  causTerm(eq, t, rot2(vec2(-0.888,-0.460), rc, rs), 0.50, 0.00130 * cg, bDepth, fpb, lap, wsum);
+  causTerm(eq, t, rot2(vec2( 0.342, 0.940), rc, rs), 0.36, 0.00095 * cg, bDepth, fpb, lap, wsum);
+  causTerm(eq, t, rot2(vec2( 0.276,-0.961), rc, rs), 0.26, 0.00065 * cg, bDepth, fpb, lap, wsum);
+  float focus = 1.0 / (1.0 + bDepth * lap + 0.26);
+  focus = clamp(focus * 0.88, 0.36, 2.7);
+  focus = 1.0 + (focus - 1.0) * 1.00;
+  float diffuse = 1.0 - clamp(wsum / 3.4, 0.0, 1.0);          // past focus the net becomes glow
+  float caustic = mix(focus, 1.0 + 0.35 * (focus - 1.0), diffuse);
+  return mix(1.0, caustic, cfade);
+}
+`;
+
 const seaFloorMat = new THREE.ShaderMaterial({
   fog: false,
   uniforms: {
@@ -3107,7 +3344,18 @@ const seaFloorMat = new THREE.ShaderMaterial({
        number goes out as 1f. ---- */
     uFoot:   { value: new Float32Array(16 * 4) },
     uFootN:  { value: 0 },
-    uFootBB: { value: new THREE.Vector3(0, 0, -1) }
+    uFootBB: { value: new THREE.Vector3(0, 0, -1) },
+    /* ---- round 27, the underwater camera. Three uniforms and all three are held BY
+       REFERENCE off WaterSurface once it exists - see the assignment beside waterMat -
+       so the bed seen from under the surface is carried up the same column, on the same
+       swell clock, as the fish and the keels that hang over it. `uUnder` is 0 in every
+       frame the lens is above the water and 0 is a bit-exact no-op: the whole block it
+       gates is skipped on a uniform branch, so the shipped state is untouched and
+       __navRegress is the proof. */
+    uUnder:  UWU,
+    uBack:   { value: new THREE.Vector3(0.0250, 0.0500, 0.0115) },
+    uSwell:  { value: [new THREE.Vector4(0, 0, 40, 0), new THREE.Vector4(0, 0, 40, 0),
+                       new THREE.Vector4(0, 0, 40, 0), new THREE.Vector4(0, 0, 40, 0)] }
   },
   vertexShader: /* glsl */`
     attribute float aBeach;
@@ -3115,11 +3363,12 @@ const seaFloorMat = new THREE.ShaderMaterial({
     varying float vBeach;
     void main(){ vW = position; vBeach = aBeach;
       gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: GLSL_COMMON + GLSL_TUFT_FP + /* glsl */`
+  fragmentShader: GLSL_COMMON + GLSL_TUFT_FP + GLSL_WAVE + /* glsl */`
     varying vec3 vW;
     varying float vBeach;
     uniform vec3 uSunDir, uSunIrr, uSkyIrr, uHaze, uExt, uBounce, uSandBounce, uSandTint, uMaquis;
-    uniform float uFogD, uPixScale;
+    uniform vec3 uBack;
+    uniform float uFogD, uPixScale, uUnder;
     uniform vec4 uFoot[16];
     uniform float uFootN;
     uniform vec3 uFootBB;
@@ -3296,6 +3545,52 @@ const seaFloorMat = new THREE.ShaderMaterial({
         vec3 T = exp(-uExt * depth * 1.9);
         lit = lit * T + vec3(0.10, 0.42, 0.52) * (1.0 - T) * (uSkyIrr.y * 0.9 + uSunIrr.y * 0.25 * ws.w) * bs.w;
       }
+      /* ---- and the bed as it is seen from UNDER the surface, round 27 -----------------
+         Above the water this material is nearly invisible: the surface is opaque over
+         every fragment deeper than 14 cm and computes its own bed term by marching. Under
+         the water there is no surface between the eye and the bed, so what the frame shows
+         IS this material - and what it was showing was a bed lit through the block above,
+         which attenuates on the VERTICAL depth. That is the right answer looking straight
+         down and the wrong one looking sideways: at -15 m the shelf 100 m away was being
+         given 5 m of water instead of 100, which is the whole of round 16's "attenuation
+         runs backwards", measured at frame luminance 179.0 at -1 m against 98.5 at +1 m.
+
+         Replaced here, under uUnder, by the path the sight line actually takes - the part
+         of the segment between the lens and this fragment that lies below y = 0, which is
+         the general form and covers the lens above the water, the lens below it, and a
+         fragment on dry sand seen from under the water. The arithmetic after that is
+         subColumn's, term for term: bed light, transmission, in-scatter. One water.
+
+         The caustic net is drawn HERE and only here when the camera is under. It is the
+         same causticNet the surface calls, at this fragment's own depth and footprint, so
+         the net on the shelf is one net whichever side of the surface it is seen from.
+
+         uUnder is 0 above the water and the whole block is skipped on a uniform branch. */
+      if (uUnder > 0.0){
+        vec3 dcam = vW - cameraPosition;
+        float lenv = max(length(dcam), 1e-4);
+        float ca = cameraPosition.y, cb = vW.y;
+        float frac = (ca <= 0.0 && cb <= 0.0) ? 1.0
+                   : ((ca > 0.0 && cb > 0.0) ? 0.0
+                   : (ca > 0.0 ? 1.0 - ca / (ca - cb) : ca / (ca - cb)));
+        float path = lenv * clamp(frac, 0.0, 1.0);
+        vec3 srU = refract(-uSunDir, vec3(0.0, 1.0, 0.0), 1.0 / 1.34);
+        float srYU = min(srU.y, -0.30);
+        float sunPath = depth / (-srYU);
+        float ndlU = max(dot(nb, normalize(vec3(srU.x, srYU, srU.z) * -1.0)), 0.12);
+        float caus = causticNet(p, depth, uTime, max(dist0 * uPixScale, 0.006) * 1.15,
+                                ws.w, srU.xz, srYU);
+        vec3 wallFill = vec3(0.620, 0.585, 0.510) * (1.0 - bs.w) * 0.80;
+        vec3 litU = alb * (uSunIrr * ndlU * caus * exp(-uExt * sunPath) * ws.w
+                         + (uSkyIrr * bs.w + uBounce * 0.32 + wallFill * 0.75) * 0.75);
+        litU += alb * uSandBounce * (1.0 - ws.w) * step(0.5, vBeach) * step(0.0, vW.y);
+        vec3 Rcol = uBack / (uExt + uBack) * 0.75;
+        vec3 volLight = uSunIrr * 0.30 * ws.w * exp(-uExt * sunPath * 0.55)
+                      + (uSkyIrr * bs.w + uBounce * 0.5 + wallFill) * 0.62;
+        vec3 outU = litU * exp(-uExt * path)
+                  + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * path));
+        lit = mix(lit, outU, uUnder);
+      }
       lit = mix(lit, uHaze, 1.0 - exp(-pow(uFogD * dist0, 2.0)));
       gl_FragColor = vec4(lit, 1.0);
       // A hand-written ShaderMaterial gets no output transform from three, so the
@@ -3426,111 +3721,6 @@ let floorMesh = null;
        waterline is the intersection of the displaced surface with the
        shingle, so run-up and drain-back are emergent.
    --------------------------------------------------------------------- */
-const GLSL_WAVE = /* glsl */`
-uniform vec4 uSwell[4];
-float tanh_(float x){ float e = exp(-2.0 * x); return (1.0 - e) / (1.0 + e); }
-float sinh_(float x){ return 0.5 * (exp(x) - exp(-x)); }
-
-void swellSum(vec2 p, float t, float hd, vec2 bgrad, out float hh, out vec2 dd){
-  hh = 0.0; dd = vec2(0.0);
-  float h = max(hd, 0.55);
-  vec2 shoreDir = normalize(bgrad + vec2(1e-5, 1e-5));
-  for (int i = 0; i < 4; i++){
-    vec4 s = uSwell[i];
-    float k0 = 2.0 * PI / s.z;
-    float om = sqrt(GRAV * k0);
-    float x = min(om * om * h / GRAV, 30.0);
-    float kh = x * inversesqrt(tanh_(x));          // explicit dispersion inversion
-    float k = kh / h;
-    float c = om / k, c0 = om / k0;
-    float n = 0.5 * (1.0 + 2.0 * kh / sinh_(2.0 * kh));
-    float A = s.w * sqrt(max(c0 * 0.5, 1e-4) / max(c * n, 1e-3));   // energy-flux shoaling
-    A = min(A, 0.32 * h);                                            // depth-limited
-    A = min(A, 0.052 * 2.0 * PI / k);                                // steepness-limited
-    float bend = clamp(1.0 - c / c0, 0.0, 0.9);                      // refraction toward the shore
-    vec2 d = normalize(mix(s.xy, shoreDir, bend * 0.85));
-    float ph = k * dot(d, p) - om * t + float(i) * 2.399 + 0.30 * sin(0.11 * t + p.x * 0.004);
-    hh += A * sin(ph);
-    dd += A * k * cos(ph) * d;
-  }
-}
-
-// Surface height and slope. The swell reads the heavily smoothed depth; the shore
-// run-up reads the raw bed, because the smoothing that the swell phase needs would
-// blur the 16 m bank into the berm and stop the waterline moving at all. The bank
-// is built at a constant 0.28 slope, so the cross-shore distance follows from depth.
-void surfaceField(vec2 p, float t, float geoAmp, out float h, out vec2 grad, out float depthRaw){
-  vec4 ws = waveAt(p);
-  vec2 bg = ws.xy;
-  depthRaw = max(0.0, -bathyAt(p).x);
-  float hh; vec2 dd;
-  swellSum(p, t, ws.z, bg, hh, dd);
-  float sSea = depthRaw / 0.28;
-  float shoreW = smoothstep(5.2, 0.20, depthRaw);
-  float th = shorePhase(p.x, t) - 0.34 * sSea;
-  float amp = runupAmp(t) * shoreW;
-  hh += amp * runupShape(th);
-  // d(shorePhase)/dx, and it has to track the constants on that line or the surface slope
-  // at the shore stops matching the height the same phase produces
-  vec2 dth = 0.34 * normalize(bg + vec2(1e-5)) / 0.28 * 0.28 + vec2(0.0080 + 0.008736 * cos(0.0208 * p.x + 0.7), 0.0);
-  dd += amp * runupShapeD(th) * dth;
-  h = hh * geoAmp; grad = dd * geoAmp;
-}
-
-// ---- capillary/chop ripple field: slope for the normal, Laplacian for caustics ----
-void chopTerm(vec2 q, float t, vec2 d, float L, float A, float w, inout vec2 slope, inout float lost){
-  float k = 2.0 * PI / L;
-  float om = sqrt(GRAV * k);
-  slope += (A * w) * k * cos(k * dot(q, d) - om * t) * d;
-  float ak = A * k;
-  lost += (1.0 - w * w) * ak * ak * 0.5;
-}
-// Two-octave domain warp. Without the metre-scale octave the sum of plane waves
-// shows a regular diagonal lattice on the shelf, which reads as a repeating tile.
-vec2 rippleWarp(vec2 p, float t){
-  vec2 w1 = vec2(vnoise(p * 0.026 + vec2(0.0, t * 0.010)), vnoise(p * 0.026 + vec2(7.3, -t * 0.013))) - 0.5;
-  vec2 w2 = vec2(vnoise(p * 0.170 + vec2(2.1, t * 0.041)), vnoise(p * 0.170 + vec2(19.7, -t * 0.035))) - 0.5;
-  return p + w1 * 3.6 + w2 * 0.62;
-}
-void chopField(vec2 p, float t, float fp, float gain, out vec2 slope, out float lost){
-  vec2 q = rippleWarp(p, t);
-  slope = vec2(0.0); lost = 0.0;
-  // Three independent slow rotations, one per band group. Seven fixed directions
-  // interfere into a regular streak lattice and the domain warp only translates it;
-  // it hides inside the diffuse colour, but an anisotropic specular lobe selects
-  // iso-slope contours and prints the lattice straight through the glitter band as
-  // a woven diagonal weave. One shared rotation preserves every relative angle, so
-  // the lattice survives it - the groups have to drift against each other.
-  float ra1 = 1.75 * (gnoise(p * 0.0098 + 73.0) - 0.5);
-  float ra2 = 1.75 * (gnoise(p * 0.0131 + 17.0) - 0.5);
-  float ra3 = 1.75 * (gnoise(p * 0.0169 - 41.0) - 0.5);
-  float rc1 = cos(ra1), rs1 = sin(ra1);
-  float rc2 = cos(ra2), rs2 = sin(ra2);
-  float rc3 = cos(ra3), rs3 = sin(ra3);
-  float w1 = 1.0 / (1.0 + pow(fp / 4.60, 2.0) * 5.5);
-  float w2 = 1.0 / (1.0 + pow(fp / 2.90, 2.0) * 5.5);
-  float w3 = 1.0 / (1.0 + pow(fp / 1.83, 2.0) * 5.5);
-  float w4 = 1.0 / (1.0 + pow(fp / 1.13, 2.0) * 5.5);
-  float w5 = 1.0 / (1.0 + pow(fp / 0.71, 2.0) * 5.5);
-  float w6 = 1.0 / (1.0 + pow(fp / 0.43, 2.0) * 5.5);
-  float w7 = 1.0 / (1.0 + pow(fp / 0.27, 2.0) * 5.5);
-  chopTerm(q, t, rot2(vec2( 0.310, 0.951), rc1, rs1), 4.60, 0.0200 * gain, w1, slope, lost);
-  chopTerm(q, t, rot2(vec2(-0.440, 0.898), rc2, rs2), 2.90, 0.0130 * gain, w2, slope, lost);
-  chopTerm(q, t, rot2(vec2( 0.720, 0.694), rc3, rs3), 1.83, 0.0090 * gain, w3, slope, lost);
-  chopTerm(q, t, rot2(vec2(-0.860, 0.510), rc1, rs1), 1.13, 0.0058 * gain, w4, slope, lost);
-  chopTerm(q, t, rot2(vec2( 0.200,-0.980), rc2, rs2), 0.71, 0.0036 * gain, w5, slope, lost);
-  chopTerm(q, t, rot2(vec2(-0.660,-0.751), rc3, rs3), 0.43, 0.0022 * gain, w6, slope, lost);
-  chopTerm(q, t, rot2(vec2( 0.940, 0.341), rc1, rs1), 0.27, 0.0013 * gain, w7, slope, lost);
-}
-void causTerm(vec2 q, float t, vec2 d, float L, float A, float depth, float fp, inout float lap, inout float wsum){
-  float k = 2.0 * PI / L;
-  float ak2 = A * k * k;
-  float w = exp(-pow(max(0.0, depth * ak2 - 1.30), 2.0) * 1.1);   // each scale focuses at its own depth
-  w /= (1.0 + pow(fp / L, 2.0) * 9.0);                            // and dies once it is sub-pixel
-  lap -= (A * w) * k * k * sin(k * dot(q, d) - sqrt(GRAV * k) * t);
-  wsum += w;
-}
-`;
 
 const REFL_SIZE = new THREE.Vector2(1024, 576);
 const reflTarget = new THREE.WebGLRenderTarget(REFL_SIZE.x, REFL_SIZE.y, {
@@ -3769,6 +3959,8 @@ const waterMat = new THREE.ShaderMaterial({
        submerged object is worth is the DIFFERENCE between two frames of the same
        framing, which is a number instead of an impression of a frame. */
     uSub: { value: subTarget.texture }, uSubAmt: { value: 1.0 },
+    // the world's underwater switch, shared by reference - see UWU beside SUBMERGED_LAYER
+    uUnder: UWU,
     uHaze: { value: new THREE.Vector3(HAZE.r, HAZE.g, HAZE.b) },
     // SkyLight's gradient, mirrored here so a rough or thin-film fragment can fall
     // back on the sky along its own reflected ray instead of point-sampling the
@@ -3823,7 +4015,7 @@ const waterMat = new THREE.ShaderMaterial({
     varying vec4 vClip;
     uniform vec3 uSunDir, uSunIrr, uSkyIrr, uSunCol, uExt, uScat, uHaze, uBounce, uBack;
     uniform vec3 uSkyZen, uSkyHor;
-    uniform float uFogD, uPixScale, uDebug, uChop, uSubAmt;
+    uniform float uFogD, uPixScale, uDebug, uChop, uSubAmt, uUnder;
     uniform vec2 uReflJit;
     uniform sampler2D uRefl;
     uniform sampler2D uSub;
@@ -3985,14 +4177,134 @@ const waterMat = new THREE.ShaderMaterial({
          pixel in the basin still measured value 23.1 against the photographs' floor of 62. */
       vec3 wallFill = vec3(0.620, 0.585, 0.510) * (1.0 - skyVis) * 0.80;
 
-      // ---------------- underwater side: looking up through the surface ----------
-      if (!gl_FrontFacing){
+      /* ---------------- the surface from beneath, round 27 -----------------------
+         What was here was four lines and a declared defect. It mixed a flat body colour
+         toward a flat sky on smoothstep(0.62, 0.90, dot(V, up)) - and for a camera that
+         is genuinely under the water V points DOWN, so that term is identically zero at
+         every fragment and the sky half never ran at all. The underside rendered as one
+         untextured colour with no window in it, which is why round 16 recorded that the
+         surface "does not become an underside, it vanishes".
+
+         Written as the interface it is. N has already been flipped, so it points DOWN,
+         into the water and toward the eye; the internal ray travels along -V, up at the
+         surface, and its angle of incidence is measured against that same flipped normal,
+         so cos(theta_i) = dot(N, V) with no further sign work.
+
+           inside Snell's window   sin(theta_i) < 1/1.34, i.e. theta_i < 48.27 deg. The
+                                   whole 180 deg hemisphere of sky is compressed into that
+                                   97.2 deg cone, and radiance is scaled by n^2 = 1.7956
+                                   crossing into the denser medium, which is why the window
+                                   is BRIGHTER than the sky it carries.
+           outside it              cos(theta_t) is zero, both Fresnel amplitudes go to one,
+                                   and the surface is a total mirror of the water under it.
+                                   No branch is needed for it: the exact unpolarised Fresnel
+                                   below reaches 1.0 continuously at the critical angle, so
+                                   there is no seam at the rim of the window.
+
+         The mirror is not a constant. It carries the bed where the reflected ray reaches
+         it - the same marchBed and the same bedAlbedo the front-facing branch uses, so the
+         image in the underside is the bed this cove actually has - and the water's own
+         in-scatter where it does not. In 20 m of water the reflected ray descends at less
+         than 41.7 deg by construction, so the path to the bed is 30 m at the rim of the
+         window and unbounded at grazing: exp(-0.0205 * 30) is 0.54 in blue and 1.2e-6 in
+         red, which is exactly why a real underside reads as a blue-green mirror with the
+         bed's pattern in it and no colour.
+
+         Everything is then carried up the segment between the surface point and the eye
+         with this water's own extinction and in-scatter - the same three numbers
+         subColumn carries a fish up - so the far underside fades into the water's colour
+         instead of mirroring the bed to the horizon. That is the "in-scattering along the
+         view ray" half of the item, for the surface's own share of the frame. */
+      /* And the gate on the whole of it, which is a correction the first cut of this round
+         needed and the regression caught. gl_FrontFacing is false for two quite different
+         fragments: a genuine underside, and the FAR SIDE OF A CREST seen from above the
+         water, which the displaced grid produces wherever a run-up face is steeper than the
+         view is grazing. The four lines this replaced were being run on both, and rewriting
+         them moved 32 keys in __navRegress - foam coverage, the shelf's pixel count, two
+         band figures - none of which is underwater and none of which this round is entitled
+         to move. Measured: foam.t0.0.meanFoam 0.0554 against 0.0593 and
+         colour.back-wall.foam.px 4345 against 5518, on a camera 8 m in the air.
+
+         So the underside physics runs on the lens's own state and not on a triangle's
+         winding. At uUnder 0 the four lines below are the ones that shipped, verbatim; at
+         uUnder 1 they are gone; between them the two are mixed, which is continuous. What
+         a back-facing triangle seen from ABOVE the water should really be shaded as is a
+         separate defect and it is left standing rather than folded into this round. */
+      vec4 abovePart = vec4(0.0);
+      if (!gl_FrontFacing && uUnder < 1.0){
         vec3 body = uBack / (uExt + uBack) * 3.2 * (uSkyIrr * 0.8 + uSunIrr * 0.22 * sunVis);
         float snell = smoothstep(0.62, 0.90, dot(V, vec3(0.0, 1.0, 0.0)));
         vec3 sky = uSkyIrr * 0.55 + uSunCol * pow(max(dot(reflect(-V, N), uSunDir), 0.0), 120.0) * 6.0;
         gl_FragColor = vec4(mix(body, sky, snell * 0.85), 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        if (uUnder <= 0.0) return;
+        abovePart = gl_FragColor;
+      }
+      if (!gl_FrontFacing){
+        float cosI = clamp(dot(N, V), 0.0, 1.0);
+        float sinI = sqrt(max(0.0, 1.0 - cosI * cosI));
+        float sinT = sinI * 1.34;
+        float cosT = sqrt(max(0.0, 1.0 - sinT * sinT));
+        float rs = (1.34 * cosI - cosT) / max(1.34 * cosI + cosT, 1e-4);
+        float rp = (1.34 * cosT - cosI) / max(1.34 * cosT + cosI, 1e-4);
+        float Fu = clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
+
+        // the sky, compressed into the window. refract() returns the zero vector outside
+        // it, where Fu is 1 and this term is multiplied out anyway.
+        vec3 wdir = refract(-V, N, 1.34);
+        float wup = clamp(wdir.y, 0.0, 1.0);
+        vec3 skyC = mix(uSkyHor, uSkyZen, pow(wup, 0.42));
+        skyC = mix(skyC, uHaze, exp(-wup * 19.0) * 0.62);
+        // and the sun's own disc inside it, narrow because it is a half-degree source
+        skyC += uSunCol * pow(max(dot(wdir, uSunDir), 0.0), 420.0) * 5.0 * sunVis;
+        skyC *= 1.7956;
+
+        // the sun's path down to this depth, for the in-scatter along both rays
+        vec3 srU = refract(-uSunDir, vec3(0.0, 1.0, 0.0), 1.0 / 1.34);
+        float srYU = min(srU.y, -0.30);
+        vec3 Rcol = uBack / (uExt + uBack) * 0.75;
+        vec3 volLight = uSunIrr * 0.30 * sunVis * exp(-uExt * (wd / (-srYU)) * 0.55)
+                      + (uSkyIrr * skyVis + uBounce * 0.5 + wallFill) * 0.62;
+
+        // total internal reflection: the column, mirrored back down
+        vec3 mdir = reflect(-V, N);
+        float mDown = max(-mdir.y, 0.0);
+        float mGuess = mDown > 0.006 ? wd / mDown : 1.0e4;
+        vec3 mir;
+        if (mGuess < 150.0){
+          float tM = marchBed(sp, mdir, mGuess);
+          vec3 bpM = sp + mdir * tM;
+          vec4 bbM = bathyAt(bpM.xz);
+          vec4 bwM = waveAt(bpM.xz);
+          float dM = max(sh - bpM.y, 0.0);
+          vec3 albM = bedAlbedo(bpM.xz, bbM.y, bbM.z, exp(-dM / 7.5), fp * 1.6);
+          vec3 nbM = normalize(vec3(-bwM.x, 1.0, -bwM.y));
+          float ndlM = max(dot(nbM, normalize(vec3(srU.x, srYU, srU.z) * -1.0)), 0.12);
+          float causM = causticNet(bpM.xz, dM, uTime, fp * 1.6, bwM.w, srU.xz, srYU);
+          vec3 litM = albM * (uSunIrr * ndlM * causM * exp(-uExt * (dM / (-srYU))) * bwM.w
+                            + (uSkyIrr * bbM.w + uBounce * 0.32 + wallFill * 0.75) * 0.75);
+          mir = litM * exp(-uExt * tM) + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * tM));
+        } else {
+          mir = Rcol * volLight;                       // the ray never reaches the bed
+        }
+
+        vec3 colU = skyC * (1.0 - Fu) + mir * Fu;
+
+        /* And the water between this fragment and the lens. The general form, because a
+           back-facing fragment also happens with the lens fractionally ABOVE y = 0 and
+           under a crest: t0 is the fraction of the sight line that lies in air and the
+           clamp holds it at nothing when there is none. */
+        float t0u = cameraPosition.y > 0.0
+                  ? cameraPosition.y / max(cameraPosition.y - sp.y, 1e-4) : 0.0;
+        float pathU = dist * clamp(1.0 - t0u, 0.0, 1.0);
+        colU = colU * exp(-uExt * pathU)
+             + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * pathU));
+
+        gl_FragColor = vec4(colU, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        gl_FragColor = vec4(mix(abovePart.rgb, gl_FragColor.rgb, uUnder), 1.0);
         return;
       }
 
@@ -4021,89 +4333,20 @@ const waterMat = new THREE.ShaderMaterial({
         float sunPath = sunPathV;
 
         /* The whole caustic block behind its own fade, and this is what pays for extending
-           the bed march from 22 m to 36 m. The fade below is identically zero past 11 m of
-           bed depth, so every fragment deeper than that was evaluating ten band terms, two
-           domain warps, an fbm and a gradient noise and then multiplying the result by zero —
-           and after the march reach went out to 36 m that is most of the basin. Measured
-           per framing at 1440x841: mouth 20.5 ms, yacht-large 20.5, overhead 19.2,
-           deep-basin 17.3, cove-basin 17.2, waterline 16.5, against a 16.7 ms budget and
-           round 11's 8.3-12.4. The deep basin is spatially coherent, so this branch is
-           coherent per warp and costs nothing where it is taken. */
+           the bed march from 22 m to 36 m. The fade inside causticNet is identically zero
+           past 11 m of bed depth, so every fragment deeper than that was evaluating ten band
+           terms, two domain warps, an fbm and a gradient noise and then multiplying the
+           result by zero - and after the march reach went out to 36 m that is most of the
+           basin. Measured per framing at 1440x841: mouth 20.5 ms, yacht-large 20.5,
+           overhead 19.2, deep-basin 17.3, cove-basin 17.2, waterline 16.5, against a 16.7 ms
+           budget and round 11's 8.3-12.4. The deep basin is spatially coherent, so this
+           branch is coherent per warp and costs nothing where it is taken.
+
+           Round 27 moved the block itself into causticNet in GLSL_WAVE, unchanged term for
+           term, because the bed's own material needs the same net when the camera is under
+           the surface and there is nothing between the eye and the bed to draw it. */
         float fpb = fp * 1.15;
-        float cfade = sunVis * exp(-bDepth / 5.8) * smoothstep(11.0, 5.5, bDepth)
-                    / (1.0 + pow(fpb / 1.5, 2.0));
-        float caustic = 1.0;
-        if (cfade > 0.004){
-        // caustics: thin-lens focusing of the ripple field at the sunlight entry point
-        vec2 entry = bp.xz - sr.xz * (bDepth / (-srY));
-        vec2 eq = rippleWarp(entry, uTime);
-        float lap = 0.0, wsum = 0.0;
-        float cg = 0.42 + 1.05 * fbm3(entry * 0.0125 + vec2(-uTime * 0.012, uTime * 0.006));
-        cg *= 0.85 + 0.9 * smoothstep(9.0, 1.2, bDepth);
-        // Ten bands on a golden-angle direction spiral. Six fixed directions
-        // interfere into a regular diagonal lattice - a repeating tile, which is
-        // an automatic failure. A shared slow rotation removes what regularity
-        // survives, since warping the domain only translates a lattice.
-        float ra = 0.85 * (gnoise(entry * 0.0115 + 31.0) - 0.5);
-        float rc = cos(ra), rs = sin(ra);
-        /* Every amplitude halved, and it is the cell size that forced it rather than the
-           strength. A band of wavelength L and amplitude A focuses where
-           depth * A * k^2 = 1.30, i.e. at 1.30 * L^2 / (4 pi^2 A), so halving A moves
-           every band's focal depth out by a factor two and the band **in focus over the
-           4-6 m shelf** changes from L = 0.68 m to L = 0.36 m. The critic measured our
-           cells at 13-20 px against the photographs' 7-9: this is that factor, and it is
-           the only place it can come from, because the cell size of a caustic net is the
-           wavelength of the ripple that focuses at that depth and nothing else.
-           Contrast at focus is untouched — at the focal depth the product depth * A * k^2
-           is 1.30 by construction whatever A is. */
-        causTerm(eq, uTime, rot2(vec2( 0.139, 0.990), rc, rs), 4.90, 0.01075 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.682,-0.731), rc, rs), 3.60, 0.00825 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2(-0.995, 0.096), rc, rs), 2.30, 0.00550 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.793, 0.609), rc, rs), 1.70, 0.00430 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2(-0.174,-0.985), rc, rs), 1.25, 0.00320 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2(-0.537, 0.844), rc, rs), 0.95, 0.00250 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.966,-0.259), rc, rs), 0.68, 0.00175 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2(-0.888,-0.460), rc, rs), 0.50, 0.00130 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.342, 0.940), rc, rs), 0.36, 0.00095 * cg, bDepth, fpb, lap, wsum);
-        causTerm(eq, uTime, rot2(vec2( 0.276,-0.961), rc, rs), 0.26, 0.00065 * cg, bDepth, fpb, lap, wsum);
-        float focus = 1.0 / (1.0 + bDepth * lap + 0.26);
-        focus = clamp(focus * 0.88, 0.36, 2.7);
-        /* And the modulation depth itself down by a quarter. Binned on the water's own depth
-           rather than on a screen row, the local contrast measured 13.4 over 1-2 m and 9.3 over
-           3-4.5 m against bar-wreck.jpg's 7.9 and 3.2 in the same geometry — 1.7x and 2.5x too
-           strong, and the excess grows with depth, which is what "an unfading caustic net"
-           means as a number. The fade below takes the depth dependence; this takes the level,
-           and the two are separate knobs on purpose because the shelf still has to carry a
-           net at all. 0.74 was the first figure and it took too much: at 0.74 the shelf's own
-           measured texture fell from 8.94 to 5.32 on shelf-caustics, and the pale band's texture
-           is the third item of the verdict while the caustic level is only part of the fourth.
-           At 0.88 with the 4.8 m fade the shelf measured a 9x9 local contrast of 5.76 against
-           bar-wreck.jpg's own 7.9-8.1 over the same two to four metres — under the photograph
-           rather than over it, which is the same failure from the other side. Level restored and
-           the fade lengthened to 5.8 m instead; the shut-off still takes the net to 3 % of its
-           shelf value by 9 m, so the ratio survives untouched. */
-        focus = 1.0 + (focus - 1.0) * 1.00;
-        float diffuse = 1.0 - clamp(wsum / 3.4, 0.0, 1.0);          // past focus the net becomes glow
-        caustic = mix(focus, 1.0 + 0.35 * (focus - 1.0), diffuse);
-        /* The depth fade, and the reason it is 4.2 m and not 15. A per-band focal weight
-           alone cannot make a caustic net fade with depth: as the water deepens the coarse
-           bands defocus and the *fine* ones come into focus, so the net changes scale and
-           keeps its contrast. Measured on the round-11 frames the local contrast ran 11.2 at
-           the waterline and 11.9 in the foreground — flat — where bar-wreck.jpg falls 7.9 to
-           3.2 over the same span and bar-wreck-earlier.jpg 4.0 to 2.1, a factor 2.0-2.5 in
-           both. What actually extinguishes a real caustic is the two-way path: the beam is
-           spread by scattering on the way down and its image is veiled by scattering on the
-           way up, and both scale on 1/(b * depth), which for this water is a few metres and
-           not fifteen. The smoothstep closes the last of it by 12 m, where the photographs
-           show the bed reading as flat colour. */
-        /* 6.5 m and not 4.2. At 4.2 the fall with depth was right and the level over the
-           shelf went with it: the shelf sits at 4.3-5.5 m, exp(-5/4.2) is 0.30 against the
-           old exp(-5/15) of 0.72, and shelf-caustics lost more than half its measured
-           texture. The requirement is a ratio — the photographs fall by 2.0-2.5 from the
-           waterline strip to the foreground — so the scale length has to be long enough to
-           leave the shelf's own net standing and the shut-off does the rest of the work. */
-        caustic = mix(1.0, caustic, cfade);
-        }
+        float caustic = causticNet(bp.xz, bDepth, uTime, fpb, sunVis, sr.xz, srY);
 
         /* 7.5 m and not 5.0. This is the depth softening of the bed's own grain, and at 5 m it
            was taking 0.41 of it away over a 4.5 m shelf — on top of a footprint filter that
@@ -4480,6 +4723,17 @@ const waterMat = new THREE.ShaderMaterial({
     }`
 });
 
+/* SeaFloor's two borrowed water uniforms, bound here because this is the first line at
+   which WaterSurface exists. Round 27 gave the bed a view-path water column and the
+   caustic net for the underwater camera, and both are the WATER's numbers: the swell
+   drives the caustic entry point's own clock and uBack is the backscatter the in-scatter
+   term is built on. Held by reference and not copied, for the reason every other borrowed
+   uniform in this file is: the Conditions panel moves clarity and the swell, and a second
+   copy would leave the bed in a second, stale medium half a metre from the surface that
+   defines it. WaterSurface remains the single owner; SeaFloor never writes them. */
+seaFloorMat.uniforms.uSwell = waterMat.uniforms.uSwell;
+seaFloorMat.uniforms.uBack  = waterMat.uniforms.uBack;
+
 /* ---- the ring emitters' only entry point, and the single-owner rule kept -----------
    People calls this and nothing else: it never names a uniform, never sizes the array
    and never decides what a ring looks like. What it hands over is a list of
@@ -4654,8 +4908,14 @@ const _rot = new THREE.Matrix4(), _look = new THREE.Vector3(), _tgt = new THREE.
 const REFL_CLEAR = new THREE.Color(HAZE.r, HAZE.g, HAZE.b);
 function renderReflection(){
   const camPos = camera.position;
+  /* Skipped once the lens is FULLY under, and that is a change from "below y = 0". A lens
+     2 cm under the mean surface still has front-facing water in frame - every trough
+     nearer than the crest in front of it - and those fragments sample uRefl. Cutting the
+     pass at y = 0 left them reading a mirror baked wherever the camera last was above the
+     water, which is a visible step at exactly the crossing this round is about. Above the
+     water the two tests agree exactly, because `_view.dot(_nrm) > 0` is `camPos.y < 0`. */
+  if (uwAmount >= 1) return;
   _view.set(0, 0, 0).sub(camPos);
-  if (_view.dot(_nrm) > 0) return;
   _view.reflect(_nrm).negate();
   _rot.extractRotation(camera.matrixWorld);
   _look.set(0, 0, -1).applyMatrix4(_rot).add(camPos);
@@ -4724,7 +4984,12 @@ function renderSubmerged(cam){
   renderer.setClearColor(0x000000, 0.0);
   renderer.setRenderTarget(subTarget);
   renderer.clear(true, true, false);
-  renderer.render(scene, c);
+  /* Cleared and not drawn once the lens is under the surface. The same six meshes are in
+     the main pass then - see `syncUnder` - and drawing them here as well would be the same
+     objects twice for six draw calls. The clear is what makes the skip safe: every texel
+     reads coverage 0, so a front-facing trough that still samples uSub gets the identity
+     mix rather than a stale image of where the fish were when the lens went under. */
+  if (!uwDirect) renderer.render(scene, c);
   renderer.setRenderTarget(null);
   renderer.setClearColor(_prevClear, prevA);
   c.layers.mask = mask;
@@ -8410,9 +8675,13 @@ const GLSL_FISH_F = /* glsl */`
     }
     if (t === lastT && sig === lastSig) return;
     lastT = t; lastSig = sig;
-    const under = camera.position.y < 0.0;
+    /* Round 16 toggled layer 0 here on `camera.position.y < 0`, and the line stood AFTER
+       the cache's early return, so at a fixed clock it never ran: every measurement handle
+       that pins uTime and then moves the camera under saw no fish in the main pass. The
+       question is the camera's and not the clock's, so `syncUnder` owns it now - for the
+       fish and for the other three submerged meshes at the same instant and on the same
+       number. */
     for (const S of fishMeshes){
-      if (under) S.mesh.layers.enable(0); else S.mesh.layers.disable(0);
       const F = S.F, im = S.mesh.instanceMatrix, align = S.sp.align * 2 * H;
       for (const sc of S.schools){
       schoolFrame(sc, t - H, FR[0]); schoolFrame(sc, t, FR[1]); schoolFrame(sc, t + H, FR[2]);
@@ -14141,9 +14410,20 @@ const idMats = (() => {
       }`
   });
   idFish.customProgramCacheKey = () => 'navFishId1';
+  /* The dome's id once the lens is under, and it writes WATER rather than SKY on purpose.
+     Those pixels are the water's own void - a sight line that never leaves the column -
+     so calling them sky would be the very defect this round removes, dressed as a
+     measurement. The class the frame gets and the class the clause pass counts agree by
+     construction: the sky shader fades its own colour into `UW_IN` on `uUnder`, and
+     `idPass` writes this id once that fade is past halfway. */
+  const idUwVoid = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    vertexShader: `void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `void main(){ gl_FragColor = vec4(${idC(ID.WATER)}, 0.0, 0.0, 1.0); }`
+  });
   return { sky: idSky, cliff: idCliff, floor: idFloor, water: idWater, fish: idFish,
            collar: idCollar, cls: idClass, black: idBlack, berm: idBerm, direct: idDirect,
-           wreck: idWreck, yacht: idYacht };
+           wreck: idWreck, yacht: idYacht, uwVoid: idUwVoid };
 })();
 
 /* 320 for the clause pass, which counts ids and wants to be cheap. A tone measurement is a
@@ -14268,12 +14548,18 @@ const _idClear = new THREE.Color();
 function idPass(p, t, fov, mode){
   idResize();
   _idSaveP.copy(camera.position); _idSaveT.copy(controls.target);
-  const saveFov = camera.fov, saveAsp = camera.aspect;
+  const saveFov = camera.fov, saveAsp = camera.aspect, saveNear = camera.near;
   camera.position.set(p[0], p[1], p[2]);
   _idAim.set(t[0], t[1], t[2]);
   camera.fov = fov; camera.aspect = idAspect; camera.updateProjectionMatrix();
   camera.lookAt(_idAim);
   camera.updateMatrixWorld(true);
+  /* The world's underwater state belongs to the camera, and this pass sets the camera.
+     Called here, before the material swaps below, so `skyDome.material` is saved and put
+     back correctly whichever material the crossing has left on the dome. Above the water
+     it writes 0 into UWU, 0.5 into camera.near and nothing else, which is the state every
+     pass before round 27 ran in. */
+  syncUnder();
 
   const mS = skyDome.material, mC = cliffMesh.material, mF = floorMesh.material,
         mW0 = waterMeshes[0].material, mW1 = waterMeshes[1].material;
@@ -14337,6 +14623,18 @@ function idPass(p, t, fov, mode){
      static world and a future round that moves a boat cannot move the colour bar. ---- */
   const vFL = [];
   for (const m of fleetMeshes){ vFL.push(m.visible); if (mode !== 'real') m.visible = false; }
+  /* ---- and the submerged set once `syncUnder` has promoted it to the main pass, on
+     exactly the rule the fleet is on and for exactly the reason round 26 recorded. A
+     fish, a snorkeller's legs, a keel or a loggerhead drawn into a mask pass with its own
+     material would be classed by whatever byte its colour happened to land on, and three
+     framings moved the last time a new mesh reached the mask passes unclassed.
+
+     The LAYER is cleared and the mesh is not hidden, and that distinction is load-bearing:
+     `renderFishMask` runs later in this same pass with the camera restricted to
+     SUBMERGED_LAYER, and it is the only thing that gives a water pixel the FISH class.
+     Hiding the fish here would delete that class from every clause the search runs. ---- */
+  const uwL = [], uwM = uwMeshes();
+  for (const m of uwM){ uwL.push(m.layers.mask); if (mode !== 'real') m.layers.disable(0); }
   const mY = yachtMesh.material, vY = yachtMesh.visible, vYM = yachtMirror.visible;
   if (mode !== 'real'){
     yachtMesh.material = (mode === undefined || mode === 'id') ? idMats.yacht : idMats.black;
@@ -14368,7 +14666,13 @@ function idPass(p, t, fov, mode){
     skyDome.material = idMats.black; cliffMesh.material = idMats.black;
     floorMesh.material = idMats.black;
   } else if (mode !== 'real'){
-    skyDome.material = idMats.sky; cliffMesh.material = idMats.cliff;
+    /* WATER and not SKY once the lens is under. The dome is carrying the water's own void
+       there, so the class the clause pass counts has to be the class the frame shows. The
+       COLOUR crosses over as a ramp through the last 12 cm of air and the CLASS crosses as
+       a step at the waterline, because a pixel gets one id and not a blend; stated rather
+       than hidden. */
+    skyDome.material = (uwAmount >= 1) ? idMats.uwVoid : idMats.sky;
+    cliffMesh.material = idMats.cliff;
     floorMesh.material = idMats.floor;
     waterMeshes[0].material = idMats.water; waterMeshes[1].material = idMats.water;
   }
@@ -14415,10 +14719,13 @@ function idPass(p, t, fov, mode){
   if (birdMesh) birdMesh.visible = vBD;
   if (scMesh) scMesh.visible = vSC;
   for (let i = 0; i < fleetMeshes.length; i++) fleetMeshes[i].visible = vFL[i];
+  for (let i = 0; i < uwM.length; i++) uwM[i].layers.mask = uwL[i];
   yachtMesh.material = mY; yachtMesh.visible = vY; yachtMirror.visible = vYM;
   camera.position.copy(_idSaveP); controls.target.copy(_idSaveT);
-  camera.fov = saveFov; camera.aspect = saveAsp;
+  camera.fov = saveFov; camera.aspect = saveAsp; camera.near = saveNear;
   camera.updateProjectionMatrix(); camera.lookAt(controls.target);
+  // the caller's own camera decides the world's underwater state again
+  syncUnder();
 }
 
 /* Counts and the derived silhouette metrics. readRenderTargetPixels returns rows
@@ -15382,8 +15689,67 @@ const FRAMINGS = {
     need: { water: [0.50, 1], rock: [0, 0.32], sky: [0, 0.20] },
     prefer: s => s.water,
     cands: peopleCands
+  },
+
+  /* ---- round 27's own framing, and it is the first one below the water ---------------
+     BRIEF asks for an "underwater-through-surface pebble shelf and posidonia edge" view
+     and round 16 built the camera that can reach it and left what it saw undone. This is
+     the framing that asserts the round landed.
+
+     Every clause is a statement about being UNDER the surface rather than near it, and
+     each one fails on the build this round started from:
+
+       sky <= 0.005   from beneath there is no sky dome. The dome is still drawn - it
+                      carries the void below the horizon where the bed mesh ends - but it
+                      is the WATER's own void and it is classed as water, so a frame that
+                      still shows sky from under the sea cannot register this framing. On
+                      the shipped build the same camera measures 0.17 to 0.22 of sky.
+       water >= 0.35  the underside has to be most of the upper frame, which is what the
+                      old four-line branch could not deliver.
+       bed >= 0.12    the shelf and the meadow in frame, which is what the brief asks for.
+       rock <= 0.45   not a camera pressed into a wall.
+
+     The clearance stays at 2 m rather than the 3 the other close-ups take, because this
+     camera stands in 8 to 16 m of water and 3 m of bed clearance at a 12 m probe cap
+     would reject every column over the shelf edge that has the meadow in it. */
+  'below-surface': {
+    clear: 2,
+    note: 'close-up: under the surface off the shelf edge, 1.8 to 3.4 m down, with the ' +
+          'pebble shelf and the meadow edge below and the underside of the surface above.',
+    need: { water: [0.35, 1], bed: [0.12, 1], sky: [0, 0.005], rock: [0, 0.45] },
+    prefer: s => s.bed,
+    cands: underCands
   }
 };
+
+/* Candidate cameras under the water, over the shelf edge. Deterministic and derived: the
+   columns are not typed in, they are scanned off `bedSmooth` and `wallDist` - the same two
+   fields the fleet's berths and the framing clearances are solved against - and the six
+   shallowest legal ones are taken, which is by construction the shelf edge rather than the
+   basin. 7.5 m of bed is the floor because a lens at -3.4 m needs its 2 m of clearance and
+   the swell moves the surface over it; 16 m is the ceiling because past it the meadow is
+   out of sight of a level camera and the frame is a blue void. */
+function underCands(){
+  const cols = [];
+  for (let z = 10; z <= 62; z += 4) for (let x = -66; x <= 66; x += 11){
+    const d = -bedSmooth(x, z);
+    if (d >= 7.5 && d <= 16.0 && wallDist(x, z) > 30) cols.push([x, z, d]);
+  }
+  cols.sort((a, b) => (a[2] - b[2]) || (a[0] - b[0]) || (a[1] - b[1]));
+  const use = cols.slice(0, 6);
+  if (!use.length) return [{ p: [0, -2.4, 30], t: [0, -2.4, 70], fov: 52 }];
+  const o = [];
+  for (const c of use) for (const y of [-1.8, -2.6, -3.4])
+    for (const el of [-14, -4, 8]) for (const az of [0, 55, -55, 130])
+      for (const fov of [48, 60]){
+        const a = THREE.MathUtils.degToRad(az), e = THREE.MathUtils.degToRad(el);
+        const dx = Math.sin(a) * Math.cos(e), dz = Math.cos(a) * Math.cos(e), dy = Math.sin(e);
+        o.push({ p: [c[0], y, c[1]],
+                 t: [+(c[0] + dx * 30).toFixed(2), +(y + dy * 30).toFixed(2), +(c[1] + dz * 30).toFixed(2)],
+                 fov });
+      }
+  return o;
+}
 
 /* Candidate cameras on a ring about round 26's four subjects. Deterministic in the same
    way `peopleCands` is: every aim point is solved at build time from the fields, so the
@@ -15619,6 +15985,54 @@ function placeFramings(){
   }
   renderer.info.reset();
 }
+/* ---- the search runs at density 0, and it is the smallest item of round 27 -----------
+   `placeFramings()` runs after `fleetUpdate(0)` and after the People, Small Craft, Bird
+   and Turtle ticks, so every registered camera is a function of the living layer's
+   schedule. Round 26 found that the hard way - `back-wall` relocated from (-6, 3, 44) to
+   (-6, 8, 58), `waterline` moved 10 m along the beach and `fish-damsel` went from fov 44
+   to 34 because one new mesh reached the mask passes unclassed - and repaired it by
+   hiding the fleet and the small craft inside `idPass`. That is a half-fix. It closes the
+   route the defect happened to arrive by and leaves the premise standing: the search is
+   still scored against whatever pose and whatever population the clock and the density
+   slider happen to leave behind, and the next component to reach a mask pass, a candidate
+   generator or a clearance test will move a camera again.
+
+   So the search is run at a DECLARED state instead. Density 0 - the empty cove, which is
+   the state `__navActivity` still names as the one every framing and every colour ratio
+   was solved on - and the clock at t = 0, with the whole living layer posed there for the
+   duration and put back afterwards. The fleet, the small craft and the people all read
+   `FLEET.density` inside their own ticks, so one assignment and one `updateYachts` call
+   pose all three; the birds and the loggerhead do not read it and are posed at t = 0 with
+   them.
+
+   It is a GUARD and not a change: at the shipped default the search already lands the
+   same 22 cameras, which is what `__navFramingSearch` proves by running it at density 0,
+   2 and 6 and returning the camera map for a caller to compare. What it buys is that the
+   proof can be re-run. */
+function placeFramingsAtRest(){
+  const d0 = FLEET.density;
+  const t0 = waterMat.uniforms.uTime.value;
+  FLEET.density = 0;
+  waterMat.uniforms.uTime.value = 0; seaFloorMat.uniforms.uTime.value = 0;
+  updateYachts(0); updateFish(0);
+  try { placeFramings(); }
+  finally {
+    FLEET.density = d0;
+    waterMat.uniforms.uTime.value = t0; seaFloorMat.uniforms.uTime.value = t0;
+    updateYachts(t0); updateFish(t0);
+  }
+}
+/* The proof handle. Re-runs the whole search under the same discipline and hands back the
+   cameras, so "identical at density 0, 2 and 6" is three calls and a string compare
+   rather than a builder's word. */
+window.__navFramingSearch = function (){
+  const t0 = performance.now();
+  placeFramingsAtRest();
+  return { ms: Math.round(performance.now() - t0), densityAtCall: FLEET.density,
+           searchedAt: 0, registered: Object.keys(PRESETS).length,
+           of: Object.keys(FRAMINGS).length,
+           cameras: JSON.parse(JSON.stringify(PRESETS)) };
+};
 let tween = null;
 /* ---- the framing latch, and why the round-7 repair was not enough ------------
    Round 7 cleared OrbitControls' residual deltas inside the tween's `done`, with
@@ -15770,6 +16184,7 @@ window.__navPresetNow = function (name){
   controls.update();
   controls.enableDamping = dampWas;
   camera.lookAt(controls.target);
+  syncUnder();                          // the framing's own camera decides the medium
   const c0 = heldLog.corrections;
   held = { name, p: pr.p.slice(), t: pr.t.slice(), fov: pr.fov };
   heldLog.lastName = name;
@@ -19447,6 +19862,7 @@ window.__navRegress = function (){
 
    It changes nothing: the camera, the clock, the pose and the sky's position are all put
    back, exactly as `__navRegress` puts them back. */
+const _framePx = new Uint8Array(4);
 window.__navFrames = function (n, name, dt){
   const N = Math.max(1, n || 30);
   const step = dt === undefined ? 1 / 60 : dt;
@@ -19460,6 +19876,7 @@ window.__navFrames = function (n, name, dt){
   camera.updateProjectionMatrix(); updatePixScale();
   camera.lookAt(controls.target); camera.updateMatrixWorld(true);
   skyDome.position.copy(camera.position);
+  const sNear = camera.near;
   const ms = [];
   let calls = 0, tris = 0;
   for (let i = 0; i < N; i++){
@@ -19468,6 +19885,7 @@ window.__navFrames = function (n, name, dt){
     waterMat.uniforms.uTime.value = t;
     seaFloorMat.uniforms.uTime.value = t;
     updateYachts(t); updateFish(t);
+    syncUnder();
     renderer.info.reset();
     waterMeshes[0].visible = waterMeshes[1].visible = false;
     renderReflection();
@@ -19475,6 +19893,17 @@ window.__navFrames = function (n, name, dt){
     renderSubmerged();
     renderer.render(scene, camera);
     gl.finish();
+    /* ---- and a one-pixel readback, round 27, because `gl.finish()` does not finish -----
+       Measured on this host with the browser pane HIDDEN, which is the only state a builder
+       ever measures in: 120 frames of `cove-basin` returned a reported median of 0.7 ms and
+       took 97 ms of wall clock, and the same 60 frames followed by a single `gl.readPixels`
+       took 2858 ms. The work is real and it is queued; `finish` returns before it is done,
+       so every number this handle produced in a hidden pane was the cost of ENQUEUEING a
+       frame. A 1x1 read of the default framebuffer is a synchronisation point the driver
+       cannot defer, it costs one pixel, and with a visible pane it is free because `finish`
+       has already drained the queue. Any frame cost this project quoted from a hidden pane
+       before this line is void. */
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, _framePx);
     ms.push(performance.now() - t0);
     calls = renderer.info.render.calls; tris = renderer.info.render.triangles;
   }
@@ -19484,6 +19913,8 @@ window.__navFrames = function (n, name, dt){
   waterMat.uniforms.uTime.value = sT; seaFloorMat.uniforms.uTime.value = sT;
   updateYachts(sT); updateFish(sT);
   skyDome.position.copy(sSky);
+  camera.near = sNear; camera.updateProjectionMatrix();
+  syncUnder();
   renderer.info.reset();
   const q = ms.slice().sort((a, b) => a - b);
   const at = f => +q[Math.min(N - 1, Math.floor(N * f))].toFixed(3);
@@ -19491,6 +19922,139 @@ window.__navFrames = function (n, name, dt){
            meanMs: +(ms.reduce((a, b) => a + b, 0) / N).toFixed(3),
            medianMs: at(0.5), p10Ms: at(0.1), p90Ms: at(0.9),
            firstMs: +ms[0].toFixed(3) };
+};
+
+/* ---- __navStations: the crossing of y = 0, measured -------------------------------
+   Round 16 descended the fly camera through the surface, reported what the frame did and
+   left it. This is that measurement as a handle, so a before and an after are read by one
+   instrument instead of by two scripts, and so a later round can re-read it in one call.
+
+   ONE column, ONE aim, ten heights, and the choices are measured rather than picked. The
+   column stands at (0, 14) in 20 m of water just off the shelf edge, which is the only
+   part of the cove that can carry a camera at -15 m and still have the pebble shelf and
+   the meadow in frame. The aim is level, out through the mouth, because that is the
+   bearing on which the frame carries all four classes at once: sky over the horizon,
+   both headlands as rock, the water, and - once the camera is under - the bed. Aimed the
+   other way, up the shelf toward the beach, the back wall fills the top of the frame and
+   the sky fraction is identically zero at every station, which cannot show the defect
+   round 16 named.
+
+   Each station is measured three times from the same camera: a 'real' pass at the
+   capture's own 1440 px width for the frame's mean and luminance, the clause pass for the
+   class fractions, and one driven frame in the order `frame()` drives them for the draw
+   calls and the triangles. The reflection is driven at each station before the real pass:
+   a camera that moves 18 m between rows cannot read a mirror baked at the last one. */
+const STATIONS = { x: 0, z: 14, dir: [0, 0, -1], fov: 50, t: 0,
+                   ys: [3, 1, 0.3, 0.1, 0.02, -0.02, -0.3, -1, -8, -15] };
+window.__navStations = function (o){
+  o = o || {};
+  const X = o.x === undefined ? STATIONS.x : o.x;
+  const Z = o.z === undefined ? STATIONS.z : o.z;
+  const D = o.dir || STATIONS.dir;
+  const FOV = o.fov || STATIONS.fov;
+  const YS = o.ys || STATIONS.ys;
+  const T  = o.t === undefined ? STATIONS.t : o.t;
+  const sp = camera.position.clone(), st = controls.target.clone();
+  const sf = camera.fov, sa = camera.aspect, sN = camera.near;
+  const sT = waterMat.uniforms.uTime.value, sSky = skyDome.position.clone();
+  const sHeld = held;
+  waterMat.uniforms.uTime.value = T; seaFloorMat.uniforms.uTime.value = T;
+  updateYachts(T); updateFish(T);
+  const rows = [];
+  try {
+    for (const y of YS){
+      const p = [X, y, Z], tg = [X + D[0] * 40, y + D[1] * 40, Z + D[2] * 40];
+      camera.position.set(p[0], p[1], p[2]);
+      camera.fov = FOV; camera.aspect = ID_ASPECT; camera.updateProjectionMatrix();
+      camera.lookAt(tg[0], tg[1], tg[2]); camera.updateMatrixWorld(true);
+      skyDome.position.copy(camera.position);
+      if (typeof syncUnder === 'function') syncUnder();
+      waterMeshes[0].visible = waterMeshes[1].visible = false;
+      renderReflection();
+      waterMeshes[0].visible = waterMeshes[1].visible = true;
+      const tone = withIdWidth(1440, () => {
+        idPass(p, tg, FOV, 'real');
+        const n = IDW * idH;
+        let r = 0, g = 0, b = 0;
+        for (let i = 0; i < n; i++){ r += toneBuf[i * 4]; g += toneBuf[i * 4 + 1]; b += toneBuf[i * 4 + 2]; }
+        return { n, r: r / n, g: g / n, b: b / n };
+      });
+      idPass(p, tg, FOV);
+      const s = idStats();
+      camera.position.set(p[0], p[1], p[2]);
+      camera.fov = FOV; camera.aspect = ID_ASPECT; camera.updateProjectionMatrix();
+      camera.lookAt(tg[0], tg[1], tg[2]); camera.updateMatrixWorld(true);
+      if (typeof syncUnder === 'function') syncUnder();
+      renderer.info.reset();
+      waterMeshes[0].visible = waterMeshes[1].visible = false;
+      renderReflection();
+      waterMeshes[0].visible = waterMeshes[1].visible = true;
+      renderSubmerged();
+      renderer.render(scene, camera);
+      rows.push({ y,
+                  srgb: [+tone.r.toFixed(1), +tone.g.toFixed(1), +tone.b.toFixed(1)],
+                  lum: +(0.2126 * tone.r + 0.7152 * tone.g + 0.0722 * tone.b).toFixed(1),
+                  water: s.water, bed: s.bed, rock: s.rock, sky: s.sky,
+                  beach: s.beach, none: s.none,
+                  drawCalls: renderer.info.render.calls,
+                  triangles: renderer.info.render.triangles,
+                  nearM: +camera.near.toFixed(4),
+                  underAmount: +uwAmount.toFixed(3),
+                  submergenceM: +uwSubM.toFixed(3) });
+    }
+  } finally {
+    camera.position.copy(sp); controls.target.copy(st);
+    camera.fov = sf; camera.aspect = sa; camera.near = sN;
+    camera.updateProjectionMatrix(); updatePixScale();
+    camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+    if (typeof syncUnder === 'function') syncUnder();
+    waterMat.uniforms.uTime.value = sT; seaFloorMat.uniforms.uTime.value = sT;
+    updateYachts(sT); updateFish(sT);
+    skyDome.position.copy(sSky); held = sHeld;
+    renderer.info.reset();
+  }
+  return { column: [X, Z], dir: D, fovDeg: FOV, t: T,
+           bufferPx: renderer.domElement.width + 'x' + renderer.domElement.height,
+           note: 'srgb and lum are means over every pixel of a 1440-wide real pass; the ' +
+                 'four fractions are of the whole frame, from the clause pass at the same camera',
+           rows };
+};
+
+/* ---- __navCrossing: what the switch at the surface actually costs -------------------
+   "The transition through y = 0 must not pop" is an assertion about two frames a
+   millimetre apart, so it is measured as two frames a millimetre apart. The ladder is
+   struck from the LOCAL surface at the column rather than from y = 0, because that is
+   what `syncUnder` compares against and what the submerged set's pass switch keys on, and
+   the two are half a swell amplitude apart.
+
+   `stepAtSwitch` is the whole verdict: the change in the frame mean between the row 1 mm
+   above the surface and the row 1 mm below it, in displayed levels. Everything continuous
+   through the crossing - the crossfade on the bed, the cliff and the near plane - is
+   already in both frames, so what this isolates is the one discontinuity in the round:
+   the submerged set moving from the composite to the main pass. */
+window.__navCrossing = function (o){
+  o = o || {};
+  const X = o.x === undefined ? STATIONS.x : o.x;
+  const Z = o.z === undefined ? STATIONS.z : o.z;
+  const T = o.t === undefined ? STATIONS.t : o.t;
+  const sy = ySwellAt(X, Z, T).h;
+  const offs = o.offsets || [0.20, 0.06, 0.02, 0.001, -0.001, -0.02, -0.06, -0.20];
+  const S = window.__navStations(Object.assign({}, o, { ys: offs.map(v => sy + v) }));
+  S.localSurfaceY = +sy.toFixed(4);
+  S.rows.forEach((r, i) => { r.aboveSurfaceM = offs[i]; });
+  let hi = null, lo = null;
+  for (let i = 0; i < S.rows.length; i++){
+    if (offs[i] > 0) hi = S.rows[i];
+    else if (lo === null) lo = S.rows[i];
+  }
+  if (hi && lo) S.stepAtSwitch = {
+    aboveM: hi.aboveSurfaceM, belowM: lo.aboveSurfaceM,
+    lum: +(lo.lum - hi.lum).toFixed(2),
+    srgb: [+(lo.srgb[0] - hi.srgb[0]).toFixed(2), +(lo.srgb[1] - hi.srgb[1]).toFixed(2),
+           +(lo.srgb[2] - hi.srgb[2]).toFixed(2)],
+    drawCalls: [hi.drawCalls, lo.drawCalls]
+  };
+  return S;
 };
 
 /* The diff itself, so a builder reports a comparison rather than two dumps. Values are
@@ -20318,6 +20882,149 @@ window.__navFleetColour = function (opts){
 };
 
 
+/* =====================================================================
+   syncUnder — the one place that decides the lens is under the water
+   =====================================================================
+   Round 16 left the fly camera able to go under and the world unable to notice. What
+   noticing consisted of, before this round, was one line inside `__navFishUpdate`:
+   `camera.position.y < 0` toggling layer 0 on the fish. That line sat AFTER the pose
+   cache's early return, so at a fixed clock it never ran at all - which is why a
+   measurement handle that pins uTime and then moves the camera under saw no fish in the
+   main pass, and why round 16's "+3 draw calls" could only ever be observed in the live
+   loop. It is removed and this owns the question.
+
+   Five things follow from one number and they have to follow from the SAME number, or
+   the bed goes under water on a frame where the cliff beside it does not:
+
+   - UWU, the switch every material reads. 0 above, 1 below, crossfaded over +-5 cm of
+     the local surface so a wave passing the lens does not step the frame.
+   - UW_IN, the water's asymptotic in-scattered radiance at the lens's own depth, which
+     the cliff fades into and the void dome is painted with.
+   - camera.near. This is the repair for the defect round 16 named first and it is pure
+     geometry, not shading: at 2 cm above the water every surface fragment steeper than
+     atan(0.02 / 0.5) = 2.3 degrees of depression lies BEHIND the 0.5 m near plane, so
+     the surface is clipped away and the bare bed is drawn where the water should be.
+     Measured on the station column at +0.02 m: water 2.15 % of the frame, bed 27.0 %,
+     sky 60.4 %. Predicted by that arithmetic at 2.2 %. The near plane is therefore tied
+     to the height above the surface with a fixed ratio of 1.5, which holds the surface
+     out to 56.3 degrees of depression - past the 54.2 degree corner of a 70 degree frame
+     at this aspect - and returns to exactly 0.5 at and above 0.75 m. The lowest
+     registered framing stands at 1.2 m, so no registered camera can reach the ramp.
+   - the sky dome's material, swapped for the water's void once fully under.
+   - layer 0 on everything that lives on SUBMERGED_LAYER. Above the water those objects
+     are drawn into `subTarget` and composited by the surface fragment in front of them;
+     under it there is no surface in front of them and the composite never happens, so
+     they have to be in the main pass. Both paths run through the crossing on purpose:
+     they carry the same radiance - `subColumn` is the only shading either of them has -
+     so an object that is drawn directly AND composited by a trough's front face in the
+     same frame is drawn the same colour twice, which is the only reason the crossing has
+     no pop in it.
+
+   The submerged set is collected by exactly the predicate `renderFishMask` uses, once,
+   before anything is promoted. */
+/* `band` is the half-width of the crossfade, in metres of submergence, and it is the one
+   number in this section that is a judgement rather than a derivation - so here is what
+   sets it at both ends.
+
+   It cannot be small. The two shadings it fades between are far apart: at 6 cm above the
+   local surface the station frame means 136.9 displayed levels and at 6 cm below it means
+   97.7, and most of that gap is NOT the underside branch this round wrote. It is that a
+   grazing above-water view of this sea is largely drawn by back-facing triangles - the far
+   faces of the swell, whose 1.1 degree slopes exceed the 0.2 degree depression of a lens a
+   few centimetres up - and those are shaded by the four lines that shipped, which this
+   round is forbidden to move. The whole 39 levels therefore have to be crossed by the
+   fade, and at 0.05 m the fade was 10 cm wide, which is 7 ms at cruise: one frame, i.e. a
+   pop by any reading.
+
+   It cannot be large either. At 0.12 the ramp reaches 12 cm above the local surface and no
+   further, so every station 0.3 m or more above the water is still bit-identical to the
+   build this round started from, and the lowest registered framing - 1.2 m - is ten times
+   outside it. Past about 0.5 m the fade would start moving `fish-smelt`.
+
+   0.12 m: a 12 cm crossing, 9 ms at the 14 m/s cruise and 60 ms at a hand-flown 2 m/s.
+
+   And the fade sits ENTIRELY IN THE AIR - 0 at 12 cm above the local surface, exactly 1 at
+   it, 1 everywhere below - rather than straddling the crossing. Straddling it was measured
+   and rejected: with the fade running to 12 cm under, the frame mean ran 137.1, 139.8,
+   153.6, 135.1, 98.5 down the ladder, a hump of 18 levels above the value on either side
+   of it, because the shipped above-water branch is a very bright colour for a lens that is
+   under the water and it was being mixed in at 42 % two centimetres down. Below the
+   surface the physics is now the physics, with nothing of the old branch left in it, and
+   the only thing the fade does is bring it in over the last hand's width of air. */
+const UW = { band: 0.12, nearFull: 0.75, nearRatio: 1.5, nearMin: 0.02 };
+let _uwMeshes = null;
+function uwMeshes(){
+  if (!_uwMeshes){
+    _uwMeshes = [];
+    scene.traverse(o => { if (o.isMesh && (o.layers.mask & (1 << SUBMERGED_LAYER))) _uwMeshes.push(o); });
+  }
+  return _uwMeshes;
+}
+const _uwSrY = Math.sqrt(Math.max(0, 1 - Math.pow(Math.cos(Math.PI / 4) / 1.34, 2)));
+function syncUnder(){
+  const t = waterMat.uniforms.uTime.value;
+  /* The LOCAL surface and not y = 0. A lens at -0.2 m standing in a trough whose surface
+     is at -0.5 m is in air, and a lens at +0.1 m under a crest at +0.3 m is not. This is
+     the swell alone - the same `ySwellAt` the hulls heave on, so the world agrees with
+     itself - and it omits the centimetre-scale chop and the shore run-up, which is
+     declared rather than hidden. */
+  const sy = ySwellAt(camera.position.x, camera.position.z, t).h;
+  const sub = sy - camera.position.y;
+  uwSurfY = sy; uwSubM = sub;
+  const a = Math.max(0, Math.min(1, 1 + sub / UW.band));
+  uwAmount = a;
+  UWU.value = a;
+
+  const ext = waterMat.uniforms.uExt.value, back = waterMat.uniforms.uBack.value;
+  const sunI = waterMat.uniforms.uSunIrr.value, skyI = waterMat.uniforms.uSkyIrr.value;
+  const bnc = waterMat.uniforms.uBounce.value;
+  const depth = Math.max(0, -Math.min(camera.position.y, 0));
+  const sunPath = depth / Math.max(_uwSrY, 0.30);
+  const K = ['x', 'y', 'z'];
+  for (let i = 0; i < 3; i++){
+    const k = K[i];
+    const R = back[k] / (ext[k] + back[k]) * 0.75;
+    const vol = sunI[k] * 0.30 * Math.exp(-ext[k] * sunPath * 0.55)
+              + (skyI[k] + bnc[k] * 0.5) * 0.62;
+    UW_IN.value[k] = R * vol;
+  }
+
+  const n = Math.abs(sub);
+  const want = n >= UW.nearFull ? 0.5
+             : Math.max(UW.nearMin, Math.min(0.5, n / UW.nearRatio));
+  if (camera.near !== want){ camera.near = want; camera.updateProjectionMatrix(); }
+
+  /* The submerged set MOVES between the two passes, it is not added to one of them, and
+     that is what keeps the draw-call budget. Above the crossing they are drawn once into
+     `subTarget` and composited by the surface fragment in front of them; below it they are
+     drawn once into the main pass and `renderSubmerged` clears its target instead of
+     rendering, so `uSub` returns coverage 0 and the composite is the identity. Six meshes
+     either way, six draws either way: round 16 measured the fish joining the main pass as
+     +3 calls because they joined it while still being drawn into the pass they had left.
+
+     The switch is at the end of the crossfade - the instant the lens goes under the local
+     surface - and it is a switch rather than a fade because a fade needs both paths live
+     and both paths live is +6 calls. What it costs is measured rather than argued: see
+     `__navCrossing`, which reads the frame mean either side of it. */
+  const direct = a >= 1;
+  uwDirect = direct;
+  const L = uwMeshes();
+  for (let i = 0; i < L.length; i++){
+    if (direct) L[i].layers.enable(0); else L[i].layers.disable(0);
+  }
+}
+window.__navUnder = () => ({
+  amount: +uwAmount.toFixed(4), submergenceM: +uwSubM.toFixed(4),
+  localSurfaceY: +uwSurfY.toFixed(4), cameraY: +camera.position.y.toFixed(4),
+  nearM: +camera.near.toFixed(4),
+  inScatterLinear: UW_IN.value.toArray().map(v => +v.toFixed(5)),
+  domeVoidFraction: +uwAmount.toFixed(4),
+  submergedPass: uwDirect ? 'skipped, the set is in the main pass' : 'drawn, the surface composites it',
+  submergedInMainPass: uwMeshes().filter(m => m.layers.test(camera.layers)).length,
+  submergedMeshes: uwMeshes().map(m => m.name || m.type),
+  settings: { ...UW }
+});
+
 function updatePixScale(){
   // device pixels, not CSS pixels: aliasing happens per sample, so at DPR 2 the
   // footprint halves and the ripple and caustic detail stays sharp
@@ -20349,7 +21056,7 @@ onResize();
 /* Place the framings before the first frame is drawn. Every registered preset has
    passed its clauses on a rendered frame of this scene at this aspect, and the camera
    starts at whichever wide framing carries the rim clause. */
-placeFramings();
+placeFramingsAtRest();
 if (PRESETS['cove-basin']){
   camera.position.fromArray(PRESETS['cove-basin'].p);
   controls.target.fromArray(PRESETS['cove-basin'].t);
@@ -20371,6 +21078,8 @@ function frame(){
   seaFloorMat.uniforms.uTime.value = t;
   updateYachts(t); updateFish(t);
   skyDome.position.copy(camera.position);
+  // after the camera has been moved and before anything is drawn from it
+  syncUnder();
 
   renderer.info.reset();
   waterMeshes[0].visible = waterMeshes[1].visible = false;
