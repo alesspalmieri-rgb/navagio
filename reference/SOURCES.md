@@ -1,20 +1,43 @@
-# Barra fotografica — provenienza e licenze
+# Reference photographs — provenance and licences
 
-Scaricate da Wikimedia Commons il 2026-08-12, anteprime a 1600px. Restano locali: non entrano mai nella pagina, che deve essere autocontenuta e senza asset esterni. `_candidates/` è il bacino completo, 14 file, da cui pescare per i componenti ancora senza barra.
+Every photograph in this directory comes from Wikimedia Commons and is redistributed here under its own licence. Nothing in `reference/` enters the rendered page: the world is entirely procedural and the published build loads no external asset. These images exist only as the measurement bar the build is judged against.
 
-## In uso
+## The photographs
 
-| File | Componente | Autore | Licenza | Pagina |
+| file | subject | author | licence | source |
 |---|---|---|---|---|
-| `bar-composition-overlook.jpg` | composizione, scala, colore d'insieme | dronepicr | CC BY 2.0 | [Commons](https://commons.wikimedia.org/wiki/File:Panagiotis_Schiffswrack_am_Navagio_Strand_(44652900570).jpg) |
-| `bar-wreck.jpg` | relitto Panagiotis, battigia, base della falesia | Badgernet | CC BY-SA 3.0 | [Commons](https://commons.wikimedia.org/wiki/File:Navagio_Beach_Shipwreck.JPG) |
-| `bar-water-shore.jpg` | acqua da terra: scala di colore, caustiche, lace | ignoto | CC BY 3.0 | [Commons](https://commons.wikimedia.org/wiki/File:Navagiowaters.JPG) |
-| `bar-cliff-face.jpg` | geologia della falesia, grotte, base, acqua profonda | Mickey Løgitmark | CC BY 3.0 | [Commons](https://commons.wikimedia.org/wiki/File:Cliffs_to_the_north_of_Shipwreck_bay_-_panoramio.jpg) |
+| `bar-composition-overlook.jpg` | the whole cove from the cliff top | dronepicr | CC BY 2.0 | [Commons](https://commons.wikimedia.org/wiki/File:Panagiotis_Schiffswrack_am_Navagio_Strand_(44652900570).jpg) |
+| `bar-wreck.jpg` | the wreck, recent state, from the water | Badgernet | CC BY-SA 3.0 | [Commons](https://commons.wikimedia.org/wiki/File:Navagio_Beach_Shipwreck.JPG) |
+| `bar-wreck-earlier.jpg` | the wreck in **2008**, the state the model is built to | Eri.papa | CC BY-SA 4.0 | [Commons](https://commons.wikimedia.org/wiki/File:Nauagio2008.jpg) |
+| `bar-water-shore.jpg` | the water from the beach | not stated on the file page | CC BY 3.0 | [Commons](https://commons.wikimedia.org/wiki/File:Navagiowaters.JPG) |
+| `bar-cliff-face.jpg` | the cliff north of the cove, base and caves | Mickey Løgitmark | CC BY 3.0 | [Commons](https://commons.wikimedia.org/wiki/File:Cliffs_to_the_north_of_Shipwreck_bay_-_panoramio.jpg) |
+| `bar-cove-2007.jpg` | the cove from the sea, 2007 | Adam Wernström | CC BY-SA 3.0 | [Commons](https://commons.wikimedia.org/wiki/File:Shipwreck_Beach_Zakynthos_2007_by_BigAdam.jpg) |
+| `bar-wally-esense.jpg` | *Esense*, a Wally sloop — the yachts' design-language bar | Jordiferrer | CC BY-SA 3.0 | [Commons](https://commons.wikimedia.org/wiki/File:Port_of_Barcelona_-_Esence_(ship,_2006)_03.JPG) |
+| `bar-wally-esense-2.jpg` | *Esense*, rig and spars | Jordiferrer | CC BY-SA 3.0 | [Commons](https://commons.wikimedia.org/wiki/File:Port_of_Barcelona_-_Esence_(ship,_2006)_01.JPG) |
 
-## Bacino residuo
+## The crops in `crops/`
 
-`_candidates/` contiene anche: `navagio-dall-alto` (CC BY-SA 4.0, Saggittarius A), `aerial-of-navagio-shipwreck-beach-46470701841` e `the-panagiotis-shipwreck-...-4` e `panagiotis-shipwreck-zakynthos-greece-45747262044` (CC BY 2.0, dronepicr), `shipwreck-beach-greece-unsplash` (CC0, Lloyd Dirks), `smugglers-cove-beach-zakynthos-island` (CC BY 2.0, Nana B Agyei), `north-of-the-shipwreck-panoramio` (CC BY 3.0, Mickey Løgitmark), `strandwrack-zakynthos` (CC BY-SA 3.0 de, Frank Liebig), `navagio-sitting-in-the-sun` (CC BY-SA 3.0, Dmcneil), `navagio-beach-and-shipwreck-of-the-panagiotis-at-smugglers-c`.
+Each is a magnified rectangle of one photograph above, made because a characteristic asserted from a full frame is a guess — the lead's own readings were wrong three times when taken that way. They are **derivative works** and carry their parent's licence, share-alike included.
 
-## Componenti ancora senza barra
+| crop | parent | author, licence |
+|---|---|---|
+| `bar-backbeach-vegetation.png` | `bar-composition-overlook.jpg` | dronepicr, CC BY 2.0 |
+| `bar-wallface-bare.png` | `bar-composition-overlook.jpg` | dronepicr, CC BY 2.0 |
+| `bar-cliff-base-caves.png` | `bar-cliff-face.jpg` | Mickey Løgitmark, CC BY 3.0 |
+| `bar-cliff-wall-2008.png` | `bar-wreck-earlier.jpg` | Eri.papa, CC BY-SA 4.0 |
+| `bar-cliff-wall-recent.png` | `bar-wreck.jpg` | Badgernet, CC BY-SA 3.0 |
+| `bar-shore-edge.png` | `bar-wreck.jpg` | Badgernet, CC BY-SA 3.0 |
 
-Subacquea e imbarcazioni. Commons non copre bene il fondale di Navagio, e le imbarcazioni reali sono barche da escursione bianche in vetroresina, visibili in `bar-composition-overlook.jpg`, non caicchi in legno.
+## Which photographs may be used for what
+
+Settled by measurement, and binding on every component:
+
+- **Colour comes only from `bar-wreck.jpg` and `bar-wreck-earlier.jpg`.** Both are ungraded and they corroborate each other closely — sunlit rock `B/R` 0.758 against 0.754, water 2.179 against 2.290, dry sand (221,213,196) against (221,219,210).
+- **`bar-composition-overlook.jpg` and `bar-cliff-face.jpg` are void for colour.** The first returns a crushed red channel on water; the second returns purple-blue shadows on rock. Both remain valid for form, layout, proportion, scale and the placement of vegetation.
+- **`bar-cove-2007.jpg` is void for colour** — sunlit rock returns `B/R` 1.044, cool, because the cove is seen at distance through aerial perspective. Valid for the cove's form and the cliff's bedding.
+
+The measured values themselves live in `BAR-PALETTE.md`.
+
+## The working pool
+
+The download also produced a larger pool of candidates that were inspected and not used. It is not tracked in this repository — only the eight photographs above and their crops ship, because those are the ones the build actually measures against.
