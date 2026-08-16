@@ -1602,6 +1602,32 @@ window.__navSubmergedLayer = SUBMERGED_LAYER;
    uExt, uBack, uSunIrr, uSkyIrr and uBounce. */
 const UWU = { value: 0 };
 const UW_IN = { value: new THREE.Vector3(0, 0, 0) };
+/* ---- the world's one rain switch, round 29 -----------------------------------------
+   BRIEF.md sets the scene "an hour after a brief summer squall crossed the channel" and
+   asks the panel for a weather mood, so rain is a STATE of the Conditions panel and not
+   a fourth system. It reaches four owners and each one keeps its own scope:
+
+     WaterSurface   impact rings, one more slope term beside `ringSlope` and `wakeSlope`
+     Cliffs         wetted rock: albedo down, roughness down
+     SeaFloor       wetted sand, through the same measured wet-sand vector the swash uses
+     SkyLight       reduced visibility, through the fog and haze the cloud path already moves
+
+   Declared here, at the top, for the reason UWU is: four components need the SAME number
+   and a component that decided it for itself would rain on the water and not on the rock.
+   Two of them and not one, because the surface term and the reflectance term are faded on
+   different clocks - the rings stop the moment the rain does, the rock stays wet for a
+   while after - and a single scalar could not say that.
+
+   0 is a bit-exact no-op everywhere it is read. `uRain` gates its whole block on a uniform
+   branch; `uWet` enters only through `mix(a, b, 0.0)`, which is `a + (b - a) * 0` and
+   therefore `a` in IEEE, and through `max(x, 0.0)` on quantities that are already >= 0.
+   `__navRegress()` either side of this round is the proof rather than this comment. */
+const RAIN_U   = { value: 0 };      // surface: impact-ring gain, 0..1
+const RAIN_WET = { value: 0 };      // rock and sand: how wet the ground is, 0..1
+/* The falling drops themselves, built with the Conditions panel far below but declared
+   here because `idPass` has to hide them in every mask mode - the same rule the flora is
+   on - and `idPass` is compiled long before the mesh exists. */
+let rainMesh = null, rainStats = null;
 /* The same three numbers on the JS side, declared HERE and not beside `syncUnder`, and
    the reason is a live trap rather than tidiness: `renderReflection` reads `uwAmount` and
    the yachts' env map is baked through one reflection pass during module init, hundreds of
@@ -2724,6 +2750,148 @@ float tuftFiltered(vec2 p, float cov, float cell){
   return mix(cov, tuftField(p, cov, cell), fade);
 }
 `;
+
+/* ---------------------------------------------------------------------
+   3a-ii. THE SAME FIELD ON THE CPU — round 29, and it is the whole of item 3
+   ---------------------------------------------------------------------
+   Round 28 stood 1,148 individual plants on the apron and the back beach at the same
+   density and the same crown size the painted stipple above already had, and scattered
+   them independently: at a close framing the two populations do not coincide, so the
+   ground carries twice as many tufts as either field states and none of the shrubs is
+   standing on one.
+
+   The fix is to make the placement read the SAME cells the fragment shader paints, and
+   round 28 named the obstacle correctly: `tuftHash` is float32 arithmetic and JavaScript
+   is float64, so a plain transcription is not a small error, it is a different function.
+   Worked out rather than assumed: at a world coordinate near 50 m the product
+   `p * 123.34` is about 6167, where the float32 ulp is 4.9e-4, so the two languages
+   disagree by up to 2.4e-4 BEFORE `fract`; the following `p += dot(p, p + 45.32)`
+   multiplies that by about 45, and `fract(p.x * p.y)` multiplies it again. Two hundred
+   parts per million at the input is a completely decorrelated hash at the output. So
+   every step below is rounded with `Math.fround`, which is exactly the float32 rounding
+   the GLSL compiler emits.
+
+   THE LITERALS ARE PART OF THE PORT, and this is the trap that a first pass fell into and
+   `__navTuft()` caught. `c + 11.3` in GLSL is `float(c) + fround(11.3)`; the same
+   expression in JavaScript is `c + 11.3` in double, and 11.3 differs between the two
+   formats in the 24th bit. At a cell index near -30 that is one float32 ulp of the SUM,
+   about 1.9e-6 - and the first line of the hash multiplies it by 123.34 into a product
+   near 2300, where 2.4e-4 survives `fract`, the dot then multiplies it by 45, and the
+   final `fract(p.x * p.y)` decorrelates it completely. Measured before the fix:
+   `occupancyDecisionsAgree` 0.930 and a hash disagreeing by up to 0.97. So every literal
+   is rounded to float32 BEFORE it is used, and the offsets are added in float32.
+
+   ONE risk survives the port and it is measured rather than argued: `dot()` is permitted
+   to contract to a fused multiply-add, which rounds once where this rounds twice, and no
+   source-level trick can force the issue either way. That is a ONE-ULP disagreement, not
+   a decorrelation. `__navTuft()` renders the GLSL field into a float target and compares
+   it against this port cell by cell, and the round reports the measured agreement rather
+   than this reasoning. */
+const _f32 = Math.fround;
+/* Every literal the two tuft functions contain, in the format the GPU sees them in. */
+const TF = {
+  h1: _f32(123.34), h2: _f32(456.21), h3: _f32(45.32),
+  oOcc: _f32(11.3), oJx: _f32(3.7), oJz: _f32(19.1), oSz: _f32(27.5),
+  jS: _f32(0.74), jB: _f32(0.13), sB: _f32(0.62), sS: _f32(0.76),
+  aniso: _f32(0.86), occB: _f32(0.24), occS: _f32(0.80),
+  tB: _f32(0.08), tS: _f32(0.40), tW: _f32(0.44)
+};
+/* px and py must already be float32-exact; the callers below build them that way. */
+function tuftHashJS(px, py){
+  // fract(p * vec2(123.34, 456.21))
+  let x = _f32(px * TF.h1);
+  let y = _f32(py * TF.h2);
+  x = _f32(x - Math.floor(x));
+  y = _f32(y - Math.floor(y));
+  // p += dot(p, p + 45.32)
+  const d = _f32(_f32(x * _f32(x + TF.h3)) + _f32(y * _f32(y + TF.h3)));
+  x = _f32(x + d); y = _f32(y + d);
+  const r = _f32(x * y);
+  return _f32(r - Math.floor(r));
+}
+// tuftHash(c + off) with the offset added the way the GLSL adds it
+const tuftHashOff = (cx, cz, off) => tuftHashJS(_f32(cx + off), _f32(cz + off));
+const _sstep = (e0, e1, x) => {
+  const t = Math.min(1, Math.max(0, _f32(_f32(x - e0) / _f32(e1 - e0))));
+  return _f32(t * t * _f32(3 - 2 * t));
+};
+/* The cell lattice, exposed as three functions rather than one, because the placement
+   needs the cells themselves and the metric needs the field. Cell coordinates are the
+   integers the shader's `floor(p / cell)` produces and the centre is `(c + jit) * cell`,
+   which is what `gf - o - jit` measures from. */
+const tuftOcc = cov => Math.min(1, Math.max(0, _f32(TF.occB + _f32(TF.occS * _f32(cov)))));
+function tuftCellOccupied(cx, cz, cov){
+  return tuftHashOff(cx, cz, TF.oOcc) <= tuftOcc(cov);
+}
+function tuftCellCentre(cx, cz, cell, out){
+  const jx = _f32(_f32(tuftHashOff(cx, cz, TF.oJx) * TF.jS) + TF.jB);
+  const jz = _f32(_f32(tuftHashOff(cx, cz, TF.oJz) * TF.jS) + TF.jB);
+  out.x = _f32(_f32(cx + jx) * _f32(cell));
+  out.z = _f32(_f32(cz + jz) * _f32(cell));
+  out.s = _f32(TF.sB + _f32(TF.sS * tuftHashOff(cx, cz, TF.oSz)));
+  return out;
+}
+const _tc = { x: 0, z: 0, s: 0 };
+/* `tuftField` itself, term for term and in the same order, so a value returned here is
+   the value the shader writes at that world point. Used only to MEASURE - the placement
+   uses the two functions above - but it is the measurement the round reports. */
+function tuftFieldJS(px, pz, cov, cell){
+  if (cov <= 0.002) return 0;
+  const gx = _f32(_f32(px) / _f32(cell)), gz = _f32(_f32(pz) / _f32(cell));
+  const gix = Math.floor(gx), giz = Math.floor(gz);
+  const gfx = _f32(gx - gix), gfz = _f32(gz - giz);
+  let best = 6.0;
+  const occ = tuftOcc(cov);
+  for (let j = -1; j <= 1; j++){
+    for (let i = -1; i <= 1; i++){
+      const cx = gix + i, cz = giz + j;
+      if (tuftHashOff(cx, cz, TF.oOcc) > occ) continue;
+      const jx = _f32(_f32(tuftHashOff(cx, cz, TF.oJx) * TF.jS) + TF.jB);
+      const jz = _f32(_f32(tuftHashOff(cx, cz, TF.oJz) * TF.jS) + TF.jB);
+      const s = _f32(TF.sB + _f32(TF.sS * tuftHashOff(cx, cz, TF.oSz)));
+      const dx = _f32(_f32(gfx - i) - jx);
+      const dz = _f32(_f32(_f32(gfz - j) - jz) * TF.aniso);
+      const L = _f32(_f32(Math.sqrt(_f32(_f32(dx * dx) + _f32(dz * dz)))) / s);
+      if (L < best) best = L;
+    }
+  }
+  const t = _f32(TF.tB + _f32(TF.tS * _f32(cov)));
+  return _f32(1 - _sstep(t, _f32(t + TF.tW), best));
+}
+/* The placement's own primitive: the nearest OCCUPIED cell to a point that no other
+   individual has already taken. Two rings, i.e. a 5 x 5 neighbourhood, which at a 2.4 m
+   cell is a 12 m reach - far more than the 1.7 m a snap ever needs and enough that a
+   thicket, where the individuals are denser than the cells, can spill into a free
+   neighbour instead of stacking two shrubs on one painted tuft. Returns null when the
+   whole neighbourhood is taken or empty, and the caller then keeps its own point, which
+   is what makes the population count exactly what it was. */
+function tuftSnap(px, pz, cov, cell, used, maxM){
+  if (cov <= 0.002) return null;
+  const gix = Math.floor(_f32(_f32(px) / _f32(cell)));
+  const giz = Math.floor(_f32(_f32(pz) / _f32(cell)));
+  const lim = (maxM === undefined ? 1e9 : maxM) ** 2;
+  let bx = 0, bz = 0, bk = null, bd = 1e9;
+  for (let j = -2; j <= 2; j++){
+    for (let i = -2; i <= 2; i++){
+      const cx = gix + i, cz = giz + j;
+      const key = cx + ',' + cz;
+      if (used && used.has(key)) continue;
+      if (!tuftCellOccupied(cx, cz, cov)) continue;
+      tuftCellCentre(cx, cz, cell, _tc);
+      const d = (_tc.x - px) * (_tc.x - px) + (_tc.z - pz) * (_tc.z - pz);
+      if (d < bd && d <= lim){ bd = d; bx = _tc.x; bz = _tc.z; bk = key; }
+    }
+  }
+  return bk === null ? null : { x: bx, z: bz, key: bk, distM: Math.sqrt(bd) };
+}
+const TUFT_CELL = 2.40;      // the cell both callers of tuftFiltered use for the tufts
+/* The furthest an individual is allowed to be moved onto a cell, and it is a geometric
+   bound rather than a taste: the apron's loft quads run 7-9 m, the height after a snap is
+   taken from the triangle's own PLANE, and a move much past half a quad extrapolates that
+   plane across a fold. 3.0 m is one and a quarter cells, which reaches every neighbour
+   and the nearer half of the ring beyond it. A candidate with nothing free inside it keeps
+   its own point and is counted as a miss. */
+const TUFT_SNAP_MAX = 3.0;
 
 /* ---------------------------------------------------------------------
    3a. THE ROCK'S SURFACE — CliffSurface's own field, in the fragment shader
@@ -4129,6 +4297,9 @@ const RIM_PTS = [];
     sh.uniforms.uUnder = UWU;
     sh.uniforms.uUwIn  = UW_IN;
     sh.uniforms.uUwExt = waterMat.uniforms.uExt;
+    // round 29's rain, shared by reference exactly as the underwater trio is: one number
+    // for the whole world, so the rock cannot be wet on a frame where the sand is dry
+    sh.uniforms.uWet   = RAIN_WET;
     sh.uniforms.uRock  = { value: RK1 };
     sh.uniforms.uRock2 = { value: RK2 };
     sh.uniforms.uRock3 = { value: RK3 };
@@ -4141,7 +4312,7 @@ const RIM_PTS = [];
         '#include <begin_vertex>\nvSun = aSun;\nvVeg = aVeg;\nvU = aU;\nvRec = aRec;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>',
-        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nuniform float uTalVis;\nuniform float uUnder;\nuniform vec3 uUwIn;\nuniform vec3 uUwExt;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nvec3 gRkN;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
+        '#include <common>\nuniform vec3 uCliffBounce;\nuniform float uCliffGain;\nuniform vec3 uMaquis;\nuniform vec4 uRock;\nuniform vec4 uRock2;\nuniform vec4 uRock3;\nuniform vec4 uRock4;\nuniform vec4 uRock5;\nuniform float uRockLod;\nuniform float uTalVis;\nuniform float uUnder;\nuniform vec3 uUwIn;\nuniform vec3 uUwExt;\nuniform float uWet;\nvarying float vSun;\nvarying float vVeg;\nvarying vec3 vWPos;\nvarying float vU;\nvarying vec2 vRec;\nvec3 gRkPert;\nvec3 gRkN;\nfloat gRkAO;\nfloat gRkDir;\n' + GLSL_TUFT + GLSL_TUFT_FP + GLSL_ROCK)
       /* The stipple, applied to the albedo after `<color_fragment>` has put the vertex colour
          into diffuseColor, so what it mixes between is the GRAVEL substrate the vertex colour
          carries and the maquis a tuft is made of. 2.4 m cells, which is the tuft spacing the
@@ -4568,7 +4739,33 @@ const RIM_PTS = [];
         '  float tf = tuftFiltered(vWPos.xz, cov, 2.40);',
         '  float clump = 0.82 + 0.18 * tuftFiltered(vWPos.xz + 41.0, 0.75, 0.85);',
         '  diffuseColor.rgb = mix(diffuseColor.rgb, uMaquis * clump, tf);',
-        '}'
+        '}',
+        /* ---- wetted rock, round 29 ------------------------------------------------
+           BRIEF: "wet limestone gleaming, scrub saturated and dark". Wetting a porous
+           stone is not a tint, it is a loss of the diffuse escape: a water film index-
+           matches the surface, so light that would have scattered straight back out
+           makes more internal bounces first, and each bounce costs it more in the bands
+           the mineral already absorbs. So the multiplier is darkest in blue and least in
+           red, which takes the rock's B/R DOWN by the factor 0.600/0.720 = 0.833 and can
+           only strengthen CONVENTIONS' "B/R <= 0.80 lit or shaded". Luminance factor
+           0.672, i.e. wet limestone at two thirds of dry, which is the low end of the
+           0.5-0.7 range a water film costs a carbonate.
+
+           Applied AFTER the stipple so the maquis wets with the ground it stands on -
+           the brief's "scrub saturated and dark" is the same physics on a leaf cuticle -
+           and it is one line rather than two because one term is one concept.
+
+           `mix(a, b, 0.0)` is `a + (b - a) * 0` and therefore exactly `a`, and `x * 1.0`
+           is exactly `x`, so at the shipped default this line is arithmetically absent. */
+        'diffuseColor.rgb *= mix(vec3(1.0), vec3(0.720, 0.665, 0.600), uWet);'
+      ].join('\n'))
+      /* And the gleam. A dry limestone face is 0.93 rough and scatters its highlight over
+         the whole hemisphere; a water film is a smooth dielectric over it and returns a
+         real lobe, which is what "gleaming" is. Same identity argument: at uWet 0 the mix
+         returns roughnessFactor untouched. */
+      .replace('#include <roughnessmap_fragment>', [
+        '#include <roughnessmap_fragment>',
+        'roughnessFactor = mix(roughnessFactor, 0.22, uWet * 0.80);'
       ].join('\n'))
       /* The perturbation, applied where three has just established the shading normal. With
          `flatShading` that normal is `cross(dFdx, dFdy)` of the VIEW position, so the world-space
@@ -4620,7 +4817,7 @@ const RIM_PTS = [];
         '#include <tonemapping_fragment>'
       ].join('\n'));
   };
-  m.customProgramCacheKey = () => 'navCliffSurface16';
+  m.customProgramCacheKey = () => 'navCliffSurface17';
   m.userData.bounce = CLIFF_BOUNCE;   // held by reference by the uniform: live-tunable
   cliffMesh = new THREE.Mesh(g, m);
   cliffMesh.layers.enable(REFLECT_LAYER);
@@ -4950,6 +5147,56 @@ let floraMesh = null, floraStats = null;
     put.push({ x, y, z, sp, h, w, yaw: rr() * Math.PI * 2, ecc: rrange(0.78, 1.22) });
   };
 
+  /* ---- ONE POPULATION, round 29 -------------------------------------------------------
+     Round 28's individuals matched the painted stipple's density and crown size and
+     scattered independently, so a close-up showed two populations on one piece of ground.
+     Every individual on the apron and on the back beach is now moved onto the centre of an
+     occupied cell of the SAME field the fragment shaders paint - `tuftSnap` above, which
+     reads the float32 port of `tuftHash` - and `usedTuftCells` keeps two of them off one
+     cell. One Set across all three zones and not one per zone, because the apron's stipple
+     and the beach's are one field: they meet at the apron's toe and the GLSL says so.
+
+     WHAT THIS DELIBERATELY DOES NOT TOUCH: the random stream. `tuftSnap` draws nothing, and
+     it is called between the two coordinates being chosen and `pick`/`add` being called, so
+     every species draw, every height, every width, every yaw and every eccentricity in the
+     population is bit-identical to round 28's and the instance count is exactly 1,148. Only
+     the positions move, which is the whole of the defect.
+
+     The splash zone and the caper band are NOT snapped and are not a defect: the cliff
+     shader takes tuft coverage to zero over face inclinations steeper than 0.72 of
+     vertical - `smoothstep(0.42, 0.72, abs(gN.y))` - so there is no painted field on a
+     face for those two species to coincide with. They are counted apart below. */
+  const usedTuftCells = new Set();
+  let snapN = 0, snapMiss = 0, snapSumM = 0, snapMaxM = 0;
+  let snapEligible = 0, nearBeforeSum = 0, nearAfterSum = 0;
+  let fldBefore = 0, fldAfter = 0, coreBefore = 0, coreAfter = 0;
+  /* Four measurements per individual and not one, because "is it on a tuft" is a weak
+     question: `tuftField > 0` includes the whole soft edge and 72 % of the ground passes
+     it at cov 0.42, so a scatter that ignores the field entirely still scores 0.95 on it.
+     What separates the two populations is WHERE IN the blob the plant stands, so the
+     round reports the field's own VALUE at the root - which is 1 at a cell centre and
+     falls to 0 at the blob's edge - the fraction above the half-height contour, and the
+     metres to the nearest painted tuft centre. */
+  const snapTo = (x, z, cov) => {
+    snapEligible++;
+    const f0 = tuftFieldJS(x, z, cov, TUFT_CELL);
+    fldBefore += f0; if (f0 > 0.5) coreBefore++;
+    const b0 = tuftSnap(x, z, cov, TUFT_CELL, null);
+    nearBeforeSum += b0 ? b0.distM : TUFT_SNAP_MAX;
+    const s = tuftSnap(x, z, cov, TUFT_CELL, usedTuftCells, TUFT_SNAP_MAX);
+    if (!s){
+      snapMiss++;
+      fldAfter += f0; if (f0 > 0.5) coreAfter++;
+      nearAfterSum += b0 ? b0.distM : TUFT_SNAP_MAX;
+      return null;
+    }
+    usedTuftCells.add(s.key);
+    snapN++; snapSumM += s.distM; if (s.distM > snapMaxM) snapMaxM = s.distM;
+    const f1 = tuftFieldJS(s.x, s.z, cov, TUFT_CELL);
+    fldAfter += f1; if (f1 > 0.5) coreAfter++;
+    return s;
+  };
+
   /* ---- ZONES A and B: the apron, sampled off the cliff's OWN built triangles.
      Not off `talusAt` and `shoreY`: `cliffTop` leaves out the loft's `bay` modulation and
      its smoothed height scale, which on a 25-degree apron is metres of vertical error and
@@ -5010,9 +5257,20 @@ let floraMesh = null, floraStats = null;
         for (let q = 0; q < cnt; q++){
           let u = rr(), v = rr();
           if (u + v > 1){ u = 1 - u; v = 1 - v; }
-          const x = va.x + e1.x * u + e2.x * v;
-          const y = va.y + e1.y * u + e2.y * v;
-          const z = va.z + e1.z * u + e2.z * v;
+          let x = va.x + e1.x * u + e2.x * v;
+          let y = va.y + e1.y * u + e2.y * v;
+          let z = va.z + e1.z * u + e2.z * v;
+          /* Onto the painted cell, and the height follows the triangle's own PLANE rather
+             than the barycentric point, because a snap moves the individual by up to 1.7 m
+             and on a 25-degree apron that is 0.8 m of float or bury. `fn` is the normalised
+             face normal and the placement gate above already guarantees |fn.y| >= 0.55, so
+             the division is safe. The loft's apron quads run 7-9 m, so a snap almost always
+             lands inside the triangle it came from and the plane is the surface there. */
+          const s = snapTo(x, z, cov);
+          if (s){
+            x = s.x; z = s.z;
+            y = va.y - (fn.x * (x - va.x) + fn.z * (z - va.z)) / fn.y;
+          }
           add(x, y, z, pick(thicket ? MIX_THICKET : MIX_OPEN));
         }
       }
@@ -5049,8 +5307,21 @@ let floraMesh = null, floraStats = null;
       let n = CELL * CELL * DENS_BEACH * back;
       let cnt = Math.floor(n); if (rr() < n - cnt) cnt++;
       for (let q = 0; q < cnt; q++){
-        const px = x + rr() * CELL, pz = z + rr() * CELL;
+        let px = x + rr() * CELL, pz = z + rr() * CELL;
         if (!inCrescent(px, pz) || pz > footAt(px) - 3.0) continue;
+        /* Onto the painted cell, and the two gates are re-tested on the SNAPPED point and
+           the snap dropped if it fails one. Tested in this order and not the other way on
+           purpose: the `continue` above skips `pick` and `add`, so it consumes no random
+           draws, and moving it after the snap would let a snapped point change which
+           candidates survive and therefore change every species draw downstream. The
+           coverage the shader paints here is its own, `0.42 * back`, evaluated at the
+           candidate rather than at the 3 m sampling cell's corner. */
+        {
+          const covB = 0.42 * THREE.MathUtils.smoothstep(pz - waterlineZ(px), 30, 56)
+                     * (1 - THREE.MathUtils.smoothstep(Math.abs(px + 13), 96, 120));
+          const s = snapTo(px, pz, covB);
+          if (s && inCrescent(s.x, s.z) && s.z <= footAt(s.x) - 3.0){ px = s.x; pz = s.z; }
+        }
         /* Smaller than the same species on the apron, and it is the substrate that says
            so: this zone is scoured shingle and coarse carbonate sand a few metres above
            the swell, not collapsed soil. 0.62 of the apron's draw.
@@ -5313,6 +5584,30 @@ let floraMesh = null, floraStats = null;
     perSpecies: FSPP.reduce((o, s, i) => (o[s.key] = perSp[i], o), {}),
     zoneAreaM2: { apronThicket: +apronAreaA.toFixed(0), apronOpen: +apronAreaB.toFixed(0),
                   backBeach: +beachArea.toFixed(0), splashFace: +faceArea.toFixed(0) },
+    /* ---- round 29: the two populations, before and after, on the same build ----------
+       `onPaintedTuftBefore` is round 28's own scatter measured against the painted field
+       it ignored, and `onPaintedTuftAfter` is the same measurement after the snap. Both
+       are computed with the float32 port `tuftFieldJS`, whose agreement with the GLSL the
+       shader actually runs is measured separately by `__navTuft()` - the port is the
+       claim, the readback is the proof, and the two are reported apart on purpose.
+       `snappedMissM` is the honest residue: candidates whose whole 5 x 5 neighbourhood of
+       painted cells was already taken by another individual, which keep their own point
+       so the population count does not move. */
+    tuftUnification: {
+      cellM: TUFT_CELL, snapMaxM: TUFT_SNAP_MAX,
+      eligible: snapEligible,
+      onFaceNoPaintedField: N - snapEligible,
+      snapped: snapN, snapMissed: snapMiss,
+      meanFieldAtRootBefore: snapEligible ? +(fldBefore / snapEligible).toFixed(4) : null,
+      meanFieldAtRootAfter: snapEligible ? +(fldAfter / snapEligible).toFixed(4) : null,
+      fractionInBlobCoreBefore: snapEligible ? +(coreBefore / snapEligible).toFixed(4) : null,
+      fractionInBlobCoreAfter: snapEligible ? +(coreAfter / snapEligible).toFixed(4) : null,
+      meanNearestTuftBeforeM: snapEligible ? +(nearBeforeSum / snapEligible).toFixed(3) : null,
+      meanNearestTuftAfterM: snapEligible ? +(nearAfterSum / snapEligible).toFixed(3) : null,
+      meanMoveM: snapN ? +(snapSumM / snapN).toFixed(3) : null,
+      maxMoveM: +snapMaxM.toFixed(3),
+      distinctCellsUsed: usedTuftCells.size
+    },
     meanHeightM: N ? +(hSum / N).toFixed(2) : 0,
     rootYM: N ? [+yLo.toFixed(2), +yHi.toFixed(2)] : null,
     crownTopYM: N ? [+topLo.toFixed(2), +topHi.toFixed(2)] : null,
@@ -5534,8 +5829,11 @@ void causTerm(vec2 q, float t, vec2 d, float L, float A, float depth, float fp, 
      bDepth  the water over it
      fpb     the pixel footprint on the bed
      sunVis  the marched sun visibility there
-     sr      the refracted sun direction, srY already floored at -0.30 */
-float causticNet(vec2 bedXZ, float bDepth, float t, float fpb, float sunVis, vec2 srXZ, float srY){
+     sr      the refracted sun direction, srY already floored at -0.30
+     wLap    round 29: any EXTRA surface curvature at this fragment's own entry point,
+             in 1/m, added to the ten bands' own. See wakeLapAt below for why the
+             caller computes it and this function only sums it. */
+float causticNet(vec2 bedXZ, float bDepth, float t, float fpb, float sunVis, vec2 srXZ, float srY, float wLap){
   float cfade = sunVis * exp(-bDepth / 5.8) * smoothstep(11.0, 5.5, bDepth)
               / (1.0 + pow(fpb / 1.5, 2.0));
   if (cfade <= 0.004) return 1.0;
@@ -5556,12 +5854,111 @@ float causticNet(vec2 bedXZ, float bDepth, float t, float fpb, float sunVis, vec
   causTerm(eq, t, rot2(vec2(-0.888,-0.460), rc, rs), 0.50, 0.00130 * cg, bDepth, fpb, lap, wsum);
   causTerm(eq, t, rot2(vec2( 0.342, 0.940), rc, rs), 0.36, 0.00095 * cg, bDepth, fpb, lap, wsum);
   causTerm(eq, t, rot2(vec2( 0.276,-0.961), rc, rs), 0.26, 0.00065 * cg, bDepth, fpb, lap, wsum);
+  /* ---- round 29: the wake's own curvature, into the same focus term -------------------
+     The physics is one line and it was already three quarters written. A caustic is the
+     Jacobian of the refracted sun ray at the bed, and to first order in surface slope that
+     Jacobian is 1 / (1 + d * lap) with lap the Laplacian of the surface height at the
+     point the ray ENTERS - which is exactly what the ten bands above accumulate and
+     exactly what focus divides by. A wake crest is surface height like any other, so the
+     only thing missing was its second derivative in the same sum. Nothing else changes:
+     the depth fade, the footprint fade, the diffuse mixing and cfade all act on the
+     total, so a wake caustic dies past 11 m of bed depth and under a coarse pixel for the
+     same reasons the bands do.
+     Added to lap and not to focus, so it goes through the SAME clamp and the same
+     diffuse mixing: a term that skipped them could drive the bed past 2.7x. */
+  lap += wLap;
   float focus = 1.0 / (1.0 + bDepth * lap + 0.26);
   focus = clamp(focus * 0.88, 0.36, 2.7);
   focus = 1.0 + (focus - 1.0) * 1.00;
   float diffuse = 1.0 - clamp(wsum / 3.4, 0.0, 1.0);          // past focus the net becomes glow
   float caustic = mix(focus, 1.0 + 0.35 * (focus - 1.0), diffuse);
   return mix(1.0, caustic, cfade);
+}
+`;
+
+/* ---- the wake's slots and its curvature, hoisted so BOTH callers of causticNet see them
+   ------------------------------------------------------------------------------------
+   Round 25 built the wake and round 27 lifted the caustic net so the bed could draw the
+   same one. Round 29 couples them, and the coupling has to reach both callers: the water
+   surface draws the net on the bed it marches to, and SeaFloor's own material draws it
+   when the lens is under the surface and there is nothing between the eye and the bed.
+
+   So the constants and the uniform DECLARATIONS live here, above `seaFloorMat`, and the
+   block is concatenated into exactly the two fragment shaders that call `causticNet`.
+   Not into GLSL_WAVE: four other materials include GLSL_WAVE for `surfaceField` alone and
+   would then carry three uniform arrays they never read, which either costs them an upload
+   or depends on a driver dead-stripping them. One string, two consumers, no duplication of
+   the wake's own arithmetic - which is the rule round 27 set for the caustic net itself.
+
+   WaterSurface still OWNS all of it: it is the only writer, through `waterSetWakes`, and
+   the values below are the objects that function packs. SeaFloor reads them and names
+   nothing of its own, exactly as it already does for `causticNet`. */
+const WATER_WAKE_MAX = 3;
+const WATER_WAKE_TAN = 1 / (2 * Math.SQRT2);        // tan(19.47 deg), the Kelvin half-angle
+const WATER_WAKE_LEN = 26.0;                        // metres astern the pattern is drawn to
+const WATER_WAKE_A = [], WATER_WAKE_B = [];
+for (let i = 0; i < WATER_WAKE_MAX; i++){
+  WATER_WAKE_A.push(new THREE.Vector4(0, 0, 1, 0));
+  WATER_WAKE_B.push(new THREE.Vector4(0, 0, 0, 0));
+}
+const WAKE_BOUND = { value: new THREE.Vector4(0, 0, 0, 0) };
+/* The coupling's own switch, and it exists because CONVENTIONS says a builder reports what
+   a machine verifies: the only way to price and to prove this item is one framing rendered
+   at 1 and at 0 with a boat under way. At 1 the term is live; at 0 `wakeLapAt` returns
+   0.0 and `lap += 0.0` restores the pre-round net exactly. */
+const CAUS_WAKE = { value: 1 };
+const GLSL_WAKE = /* glsl */`
+uniform vec4 uWakeA[${WATER_WAKE_MAX}];
+uniform vec4 uWakeB[${WATER_WAKE_MAX}];
+uniform vec4 uWakeBound;
+uniform float uCausWake;
+/* The Laplacian of the wake's own surface, at the point the sun ray enters.
+
+   It is not a second model of the wake: wakeSlope already computes the gradient of
+     h = fade * (g * cos(phD) + inV * 0.55 * cos(phT))
+   as fade * (g * -sin(phD) * grad(phD) + inV * 0.55 * -sin(phT) * grad(phT)), and both
+   phase gradients have magnitude exactly B.w - grad(phD) is -d*ct + n*sg*st with
+   ct^2 + st^2 = 1, and grad(phT) is -d, a unit vector. For a locally plane wave the
+   Laplacian of cos(phi) is -|grad phi|^2 cos(phi), so
+
+     lap(h) = -B.w^2 * h
+
+   which is one multiply on the height the slope term already implies. The envelope's own
+   second derivative is dropped for the same reason wakeSlope drops its first: it stands
+   at 1/(B.y*0.40) against B.w, i.e. under a tenth, and dropping it is declared rather
+   than hidden.
+
+   Same two early-outs as wakeSlope, in the same order, so a cove with nothing under way
+   pays one uniform branch - and returns a literal 0.0, which is what makes lap += wLap
+   arithmetically absent at the shipped default of an empty wake list. */
+float wakeLapAt(vec2 p, float fp){
+  if (uWakeBound.w < 0.5 || uCausWake < 0.5) return 0.0;
+  if (distance(p, uWakeBound.xy) > uWakeBound.z) return 0.0;
+  float lp = 0.0;
+  for (int i = 0; i < ${WATER_WAKE_MAX}; i++){
+    vec4 A = uWakeA[i], B = uWakeB[i];
+    if (B.x <= 0.0) continue;
+    vec2 d = A.zw, n = vec2(-d.y, d.x);
+    vec2 q = p - A.xy;
+    float xi = -dot(q, d);
+    if (xi <= 0.0 || xi >= B.y) continue;
+    float eta = dot(q, n);
+    float ae = abs(eta);
+    float arm = xi * B.z;
+    float fade = B.x * exp(-xi / (B.y * 0.40))
+               * smoothstep(0.0, 2.0, xi)
+               * (1.0 - smoothstep(B.y * 0.72, B.y, xi))
+               / (1.0 + pow(fp * B.w / 2.6, 2.0) * 3.0);
+    float ct = inversesqrt(1.0 + B.z * B.z), st = B.z * ct;
+    float w = 0.85 + 0.14 * xi;
+    float g = exp(-pow((ae - arm) / w, 2.0));
+    float phD = B.w * (xi * ct + ae * st);
+    float inV = 1.0 - smoothstep(arm * 0.75, arm * 1.15 + 0.6, ae);
+    float phT = B.w * xi;
+    float h = fade * (g * cos(phD) + (inV * 0.55) * cos(phT));
+    lp += -(B.w * B.w) * h;
+  }
+  return lp;
 }
 `;
 
@@ -5620,7 +6017,20 @@ const seaFloorMat = new THREE.ShaderMaterial({
        gates is skipped on a uniform branch, so the shipped state is untouched and
        __navRegress is the proof. */
     uUnder:  UWU,
+    /* Round 29's rain, shared by reference with the cliff and the panel: the beach's
+       wetness. It enters through `max()` on the swash's own wet term and therefore through
+       the palette's own measured wet-sand vector, so rain invents no tone. */
+    uWet:    RAIN_WET,
     uBack:   { value: new THREE.Vector3(0.0250, 0.0500, 0.0115) },
+    /* Round 29's wake-coupled caustic net. The three wake uniforms are the SAME objects
+       WaterSurface packs - see `WATER_WAKE_A` - so the bed seen from under the surface
+       draws the same distortion the surface draws over it, on the same frame's emitters.
+       The switch is one shared object too, so `__navCausticWake(0)` takes both paths back
+       to the pre-round net at once. */
+    uWakeA:  { value: WATER_WAKE_A },
+    uWakeB:  { value: WATER_WAKE_B },
+    uWakeBound: WAKE_BOUND,
+    uCausWake:  CAUS_WAKE,
     uSwell:  { value: [new THREE.Vector4(0, 0, 40, 0), new THREE.Vector4(0, 0, 40, 0),
                        new THREE.Vector4(0, 0, 40, 0), new THREE.Vector4(0, 0, 40, 0)] }
   },
@@ -5630,12 +6040,12 @@ const seaFloorMat = new THREE.ShaderMaterial({
     varying float vBeach;
     void main(){ vW = position; vBeach = aBeach;
       gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: GLSL_COMMON + GLSL_TUFT_FP + GLSL_WAVE + /* glsl */`
+  fragmentShader: GLSL_COMMON + GLSL_TUFT_FP + GLSL_WAVE + GLSL_WAKE + /* glsl */`
     varying vec3 vW;
     varying float vBeach;
     uniform vec3 uSunDir, uSunIrr, uSkyIrr, uHaze, uExt, uBounce, uSandBounce, uSandTint, uMaquis;
     uniform vec3 uBack;
-    uniform float uFogD, uPixScale, uUnder;
+    uniform float uFogD, uPixScale, uUnder, uWet;
     uniform vec4 uFoot[16];
     uniform float uFootN;
     uniform vec3 uFootBB;
@@ -5740,7 +6150,12 @@ const seaFloorMat = new THREE.ShaderMaterial({
            a median of 0.944 against the palette's 0.924, and the local exponent this shader
            was calibrated with, display = radiance^0.207, puts the correction at
            (0.924/0.944)^4.83 = 0.90 on radiance. 0.93 is what measured on the frame. */
-        alb *= mix(vec3(1.0), vec3(0.493830, 0.504060, 0.575670), clamp(max(wet, damp), 0.0, 1.0));
+        /* Round 29's rain enters HERE and nowhere else on the beach, through the same
+           measured multiplier the swash uses: rain-wet shingle IS swash-wet shingle, one
+           term for one concept, and rain therefore invents no tone of its own. wet and
+           damp are both >= 0, so max(x, 0.0) is exactly x at the shipped default. */
+        alb *= mix(vec3(1.0), vec3(0.493830, 0.504060, 0.575670),
+                   clamp(max(max(wet, damp), uWet), 0.0, 1.0));
         alb = mix(alb, alb * vec3(0.94, 0.955, 0.975), fresh * 0.5);
         /* The swash sheet over the sand is the same material as the foam and takes the
            palette's foam tone, not near-white: (149, 204, 228) normalised is (0.65, 0.89,
@@ -5845,8 +6260,15 @@ const seaFloorMat = new THREE.ShaderMaterial({
         float srYU = min(srU.y, -0.30);
         float sunPath = depth / (-srYU);
         float ndlU = max(dot(nb, normalize(vec3(srU.x, srYU, srU.z) * -1.0)), 0.12);
-        float caus = causticNet(p, depth, uTime, max(dist0 * uPixScale, 0.006) * 1.15,
-                                ws.w, srU.xz, srYU);
+        float fpbU = max(dist0 * uPixScale, 0.006) * 1.15;
+        /* Round 29: the entry point, and the wake's curvature there. The entry point is
+           computed by the caller rather than inside causticNet because the wake's three
+           uniform arrays belong to WaterSurface and are read, never named, here - and
+           because two of causticNet's three callers want a different answer. It is two
+           multiplies and it repeats the one line causticNet computes for itself. */
+        vec2 entU = p - srU.xz * (depth / (-srYU));
+        float caus = causticNet(p, depth, uTime, fpbU,
+                                ws.w, srU.xz, srYU, wakeLapAt(entU, fpbU));
         vec3 wallFill = vec3(0.620, 0.585, 0.510) * (1.0 - bs.w) * 0.80;
         vec3 litU = alb * (uSunIrr * ndlU * caus * exp(-uExt * sunPath) * ws.w
                          + (uSkyIrr * bs.w + uBounce * 0.32 + wallFill * 0.75) * 0.75);
@@ -6073,15 +6495,14 @@ for (let i = 0; i < WATER_RING_MAX; i++) WATER_RING_SLOTS.push(new THREE.Vector4
    simplifications: one wavenumber serves both families rather than the full
    stationary-phase spectrum, and the slope is the phase gradient alone - the envelope's
    own derivative is dropped, exactly as the ring term drops it and for the same reason.
-   17 m is the longest wake this cove can hold without running a train into the beach. */
-const WATER_WAKE_MAX = 3;
-const WATER_WAKE_TAN = 1 / (2 * Math.SQRT2);        // tan(19.47 deg), the Kelvin half-angle
-const WATER_WAKE_LEN = 26.0;                        // metres astern the pattern is drawn to
-const WATER_WAKE_A = [], WATER_WAKE_B = [];
-for (let i = 0; i < WATER_WAKE_MAX; i++){
-  WATER_WAKE_A.push(new THREE.Vector4(0, 0, 1, 0));
-  WATER_WAKE_B.push(new THREE.Vector4(0, 0, 0, 0));
-}
+   17 m is the longest wake this cove can hold without running a train into the beach.
+
+   Round 29 moved the four constants, the two slot arrays, the bound and the shader's own
+   uniform block up to `GLSL_WAKE`, beside `causticNet` and above SeaFloor, and moved
+   nothing else: the values are the same objects, this section is still their only writer,
+   and `waterSetWakes` below is still the only function that touches them. The move is
+   mechanical and its reason is stated there - the bed's material has to see the same
+   emitters to draw the same distorted net when the lens is under the surface. */
 
 const waterMat = new THREE.ShaderMaterial({
   fog: false, transparent: true, depthWrite: true, side: THREE.DoubleSide,
@@ -6252,10 +6673,18 @@ const waterMat = new THREE.ShaderMaterial({
        position of the transom the pattern trails from and zw the unit heading; B is
        (amplitude m, length m, tan of the half-angle, along-track wavenumber).
        `uWakeBound` is xy the centre of the active set, z its reach and w the switch —
-       0 whenever no hull is under way, and 0 is a bit-exact no-op. */
+       0 whenever no hull is under way, and 0 is a bit-exact no-op. Declared in GLSL_WAKE
+       from round 29 and held by the same objects SeaFloor reads, so the caustic net the
+       bed draws from underneath is distorted by this frame's emitters and not by a copy. */
     uWakeA: { value: WATER_WAKE_A },
     uWakeB: { value: WATER_WAKE_B },
-    uWakeBound: { value: new THREE.Vector4(0, 0, 0, 0) }
+    uWakeBound: WAKE_BOUND,
+    uCausWake: CAUS_WAKE,
+    /* Rain, round 29. `uRain` is the impact-ring gain and 0 is a bit-exact no-op: the
+       whole term returns on a uniform branch before it reads anything. Held by reference
+       off the world's one rain switch, so a frame cannot rain on the rock and not on the
+       water. */
+    uRain: RAIN_U
   },
   vertexShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
     varying vec3 vW;
@@ -6276,21 +6705,18 @@ const waterMat = new THREE.ShaderMaterial({
       // by the measurement handles and NDC is the only lookup that is the same in all of them
       vClip = gl_Position;
     }`,
-  fragmentShader: GLSL_COMMON + GLSL_WAVE + /* glsl */`
+  fragmentShader: GLSL_COMMON + GLSL_WAVE + GLSL_WAKE + /* glsl */`
     varying vec3 vW;
     varying vec4 vRefl;
     varying vec4 vClip;
     uniform vec3 uSunDir, uSunIrr, uSkyIrr, uSunCol, uExt, uScat, uHaze, uBounce, uBack;
     uniform vec3 uSkyZen, uSkyHor;
-    uniform float uFogD, uPixScale, uDebug, uChop, uSubAmt, uUnder;
+    uniform float uFogD, uPixScale, uDebug, uChop, uSubAmt, uUnder, uRain;
     uniform vec2 uReflJit;
     uniform sampler2D uRefl;
     uniform sampler2D uSub;
     uniform vec4 uRing[${WATER_RING_MAX}];
     uniform vec4 uRingBound;
-    uniform vec4 uWakeA[${WATER_WAKE_MAX}];
-    uniform vec4 uWakeB[${WATER_WAKE_MAX}];
-    uniform vec4 uWakeBound;
 
     /* The ring term. Two early-outs before the array is touched: a uniform branch that
        is taken whole-frame whenever nobody is in the water, and a bound test so the
@@ -6362,6 +6788,67 @@ const waterMat = new THREE.ShaderMaterial({
       return s;
     }
 
+    /* ---- rain impact rings, round 29 ------------------------------------------------
+       BRIEF: "impact rings on the water". A drop ring is the same physics as the swimmer
+       ring already in this shader - a short gravity-capillary train radiating from a point
+       on the surface - and it is deliberately NOT routed through waterSetRings. That
+       entry point holds EIGHT slots, chosen by amplitude, and rain at any intensity a
+       viewer would call rain puts of order a thousand live impacts in the 60 m of water a
+       close framing resolves. Eight of them is not rain, it is eight swimmers. So the
+       emitters are a lattice rather than a list, which is the only mechanism that scales:
+       one impact per cell per period, the cell's own hash choosing where in the cell it
+       lands, how long its period is and where in that period it currently stands.
+
+       Everything else follows the ring term's own contract, term for term:
+         - only the SLOPE is added, and only to the normal; the mesh is never displaced,
+           for the reason stated on ringSlope - a 0.5 m ring on a 1.22 m vertex spacing
+           would alias in the geometry and resolves perfectly in the normal;
+         - the envelope's own derivative is dropped, declared rather than hidden;
+         - the train is faded out on the pixel footprint, because a ring smaller than a
+           pixel is aliasing and not rain.
+
+       The numbers are a drop's, not a swimmer's. A crest speed of 0.62 m/s and a life of
+       0.9 s give a ring that reaches 0.56 m before it is gone, which is what a raindrop
+       leaves; the wavelength is 0.11 m, i.e. right at the 1.7 cm capillary minimum's
+       gravity branch, so k = 57 /m and the slope per metre of amplitude is large - which
+       is why the amplitude is 1.6 mm and the surface still visibly stipples.
+
+       uRain <= 0.0 is the shipped default and the function returns before it reads a
+       hash, so this whole block is arithmetically absent there. */
+    vec2 rainSlope(vec2 p, float t, float fp){
+      if (uRain <= 0.0) return vec2(0.0);
+      float filt = 1.0 / (1.0 + pow(fp / 0.075, 2.0) * 5.5);
+      if (filt < 0.004) return vec2(0.0);
+      const float CELL = 1.05;                 // metres between impact sites
+      const float LIFE = 0.90;                 // seconds a ring is visible
+      const float CSPD = 0.62;                 // crest speed, m/s
+      const float RK   = 57.1;                 // 2*PI / 0.11 m
+      vec2 g = p / CELL;
+      vec2 gi = floor(g);
+      vec2 s = vec2(0.0);
+      for (int j = -1; j <= 1; j++){
+        for (int i = -1; i <= 1; i++){
+          vec2 c = gi + vec2(float(i), float(j));
+          float h1 = tuftHash(c + 5.1), h2 = tuftHash(c + 17.7), h3 = tuftHash(c + 29.3);
+          /* Intensity is a DUTY CYCLE and not an amplitude: light rain is the same drop
+             arriving less often, so the period runs from 3.4 s at a trace to 0.85 s at the
+             top of the slider and the ring itself never changes size. */
+          float per = LIFE * (1.0 + (3.8 - 3.8 * uRain) + 1.7 * h3);
+          float age = fract(t / per + h1 * 3.7 + h2 * 11.3) * per;
+          if (age > LIFE) continue;
+          vec2 ctr = (c + vec2(h1, h2)) * CELL;
+          vec2 d = p - ctr;
+          float r = max(length(d), 1e-3);
+          float front = CSPD * age;
+          float env = 0.0016 * exp(-age / 0.42)
+                    * exp(-pow((r - front) / 0.085, 2.0))
+                    * (1.0 - smoothstep(0.0, LIFE, age));
+          s += (env * RK) * -sin(RK * (r - front)) * (d / r);
+        }
+      }
+      return s * filt * uRain;
+    }
+
     float ggx(float ndh, float a){ float a2 = a * a; float d = ndh * ndh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-9); }
     float smithG(float ndv, float ndl, float a){
       float a2 = a * a;
@@ -6414,7 +6901,8 @@ const waterMat = new THREE.ShaderMaterial({
       float gain = catsPaw * (0.85 + 0.9 * smoothstep(9.0, 1.2, depthS)) * uChop;
       vec2 cs; float lost;
       chopField(p, uTime, fp, gain, cs, lost);
-      vec2 slope = sg + cs + ringSlope(p, uTime, fp) + wakeSlope(p, fp);
+      vec2 slope = sg + cs + ringSlope(p, uTime, fp) + wakeSlope(p, fp)
+                 + rainSlope(p, uTime, fp);
       vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
       if (!gl_FrontFacing) N = -N;
 
@@ -6548,7 +7036,11 @@ const waterMat = new THREE.ShaderMaterial({
           vec3 albM = bedAlbedo(bpM.xz, bbM.y, bbM.z, exp(-dM / 7.5), fp * 1.6);
           vec3 nbM = normalize(vec3(-bwM.x, 1.0, -bwM.y));
           float ndlM = max(dot(nbM, normalize(vec3(srU.x, srYU, srU.z) * -1.0)), 0.12);
-          float causM = causticNet(bpM.xz, dM, uTime, fp * 1.6, bwM.w, srU.xz, srYU);
+          /* 0.0 and not the wake's curvature, declared: this is the TOTAL-internal-
+             reflection path, the column mirrored back DOWN off the underside of the
+             surface, so the ray that lights bpM never crossed the surface at all and
+             has no entry point for a wake crest to bend. */
+          float causM = causticNet(bpM.xz, dM, uTime, fp * 1.6, bwM.w, srU.xz, srYU, 0.0);
           vec3 litM = albM * (uSunIrr * ndlM * causM * exp(-uExt * (dM / (-srYU))) * bwM.w
                             + (uSkyIrr * bbM.w + uBounce * 0.32 + wallFill * 0.75) * 0.75);
           mir = litM * exp(-uExt * tM) + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * tM));
@@ -6613,7 +7105,14 @@ const waterMat = new THREE.ShaderMaterial({
            term, because the bed's own material needs the same net when the camera is under
            the surface and there is nothing between the eye and the bed to draw it. */
         float fpb = fp * 1.15;
-        float caustic = causticNet(bp.xz, bDepth, uTime, fpb, sunVis, sr.xz, srY);
+        /* Round 29: where this bed fragment's sunlight ENTERED the surface, and how much
+           the wake curves the surface there. One line of coupling and it is the item the
+           round exists for - the boat's crest and the bright net under it are now the same
+           surface. At the shipped default with nothing under way wakeLapAt returns a
+           literal 0.0 on a uniform branch and lap += 0.0 is arithmetically absent. */
+        vec2 cEnt = bp.xz - sr.xz * (bDepth / (-srY));
+        float caustic = causticNet(bp.xz, bDepth, uTime, fpb, sunVis, sr.xz, srY,
+                                   wakeLapAt(cEnt, fpb));
 
         /* 7.5 m and not 5.0. This is the depth softening of the bed's own grain, and at 5 m it
            was taking 0.41 of it away over a 4.5 m shelf — on top of a footprint filter that
@@ -7044,8 +7543,7 @@ function waterSetRings(list){
    under it. `lenM` is the hull's own LOA and the run astern is scaled on it, capped at
    the longest train this cove can hold. */
 function waterSetWakes(list){
-  const A = waterMat.uniforms.uWakeA.value, B = waterMat.uniforms.uWakeB.value,
-        BD = waterMat.uniforms.uWakeBound.value;
+  const A = WATER_WAKE_A, B = WATER_WAKE_B, BD = WAKE_BOUND.value;
   const L = (waterRingsOn && list) ? list.slice() : [];
   L.sort((a, b) => (b.amp - a.amp) || (a.i - b.i));
   const n = Math.min(L.length, WATER_WAKE_MAX);
@@ -12138,11 +12636,14 @@ window.__navBirdsVisible = function (names, times){
    wreck and the two Wallys and nothing else, exactly as it did in round 18.
    `__navRegress()` is the proof and it is run either side of this round.
 
-   **The fleet is not the Wallys.** `reference/bar-composition-overlook.jpg` at
-   magnification shows what actually anchors in this cove: white fibreglass
-   excursion boats with a wheelhouse and a long awning, small open dayboats, and
-   tenders. Not varnished caiques - that was the original brief's error and the plan
-   already corrected it. That photograph is void for colour, so every tone below is
+   **The fleet is not the Wallys.** `reference/bar-composition-overlook.jpg`, cropped to
+   each vessel and magnified 6-14x, shows two white GRP excursion passenger boats, one
+   converted wooden kaiki, one navy-hulled hard-top motor cruiser, three small open
+   outboard runabouts and one cruising sloop that the Wallys already stand for. The
+   earlier reading of this photograph - taken from the full frame - denied the kaiki, and
+   it was half right: the boat is a kaiki in FORM and painted white rather than varnished.
+   The roster below is that count, less one runabout, over the six steps the slider has.
+   See the block at `FLEET_TYPES`. That photograph is void for colour, so every tone is
    derived from one solved white, and that white is solved against `bar-wreck.jpg`'s
    own sand-and-foam range, each box drawn back onto the photograph and confirmed:
 
@@ -12234,35 +12735,159 @@ const FLEET_GATE = (() => {
                          out: [+nx.toFixed(4), +nz.toFixed(4)] }, best);
 })();
 
-/* ---- the three hull types. The sizes are the photograph's, measured against the
-   wreck's own 34 m at comparable range - the wreck spans 261 px on that frame, i.e.
-   7.68 px/m, the single-deck excursion boats along the sand read 118-175 px and the
-   open boats at the south end read 53-57 px at a shorter range. The plan's band is
-   6-14 m and it wins where the estimate runs past it, because the hulls above 14 m
-   in that photograph are the commercial double-deckers the staging rule excludes.
+/* ---- the four hull types, and the roster is the PHOTOGRAPH'S count by type. -----------
+   `reference/bar-composition-overlook.jpg` was cropped to each vessel and magnified 6-14x
+   before anything here was written, because the previous reading of it was taken from the
+   full frame and got the types wrong. What the magnification actually shows, swept over
+   the whole sea region in six tiles so nothing was missed:
+
+     2  white GRP excursion passenger boats, beached bow-to on the sand at the north end.
+        Navy sheer band, a saloon window band in the deckhouse, an open upper deck full of
+        people, orange and red liferaft canisters on the house top, a gangway over the stem.
+        The larger reads "GOLDEN DOLPHIN IV" on her topsides.
+     1  converted wooden KAIKI, and the previous reading of this photograph denied it.
+        Curved rising stem carried well above the sheer, full-bodied round-bilge hull, a low
+        deckhouse aft, two red liferaft canisters in cradles, a boarding plank laid along
+        the side deck, a ring lifebuoy on a pedestal, a derrick projecting over the stern.
+        **Painted white, not varnished teak** - so the earlier claim was half right: it was
+        right about the finish and wrong about the hull form.
+     1  hard-top motor cruiser, at anchor off the north wall with her rode running forward.
+        NAVY hull under white topsides, a sharply raked flared stem, a raked windscreen, a
+        bimini over the helm, an awning aft carrying red canisters, a swim platform.
+     3  small open outboard runabouts: two beached side by side at the south end, one under
+        way with two aboard and a visible wake.
+     1  cruising sloop with a grey inflatable tender alongside. **Out of scope**: the two
+        Wallys already occupy the sailing-yacht slot and this component is the boats that
+        are not Wallys.
+
+   So the roster is 2 + 1 + 1 + 2 = six journeys over four types - the photograph's count
+   less one runabout, which is the sixth slot the density slider has.
+
+   ---- sizes, and why they are not the photograph's own metres ----
+   Calibrated the way the previous block did it, against the wreck at comparable range
+   (7.68 px/m), the photographed hulls measure ~20 m and ~26 m for the two excursion
+   boats, ~17 m for the kaiki, ~17 m for the cruiser and ~5.5-6 m for the runabouts. The
+   staging rule caps this cove at 14 m - `BRIEF.md` forbids the peak-season queue and the
+   two commercial double-deckers are exactly what it excludes - so the three big types are
+   carried at the top of the legal band and the runabout at its own measured length.
+
+   **Type 0 keeps 13.60 / 4.05 / 1.05 to the centimetre, and that is load-bearing rather
+   than conservative.** `crewCands()` builds the `crew` framing out of `FJOURNEY[0]`'s
+   berth and LOA, and `fleetBerthOk` reads only `loa` and `draft`, so an unchanged type 0
+   guarantees an unchanged first berth and therefore an unchanged registered camera.
    `cap` is how many of that type the slider can ever put in the cove. ---- */
 /* Surface classes, so a colour measurement can bin the glossy topside apart from the
    deck, the navy strake, the awning and the RIB's tubes instead of averaging them -
    the same split YK gives the Wallys, and for the same reason: without it "the hull
    is in the sand-and-foam band" cannot be tested. Eight is a ceiling here too, since
-   `__navFleetColour`'s key pass packs the class into one byte as cls * 32 + 16. */
+   `__navFleetColour`'s key pass packs the class into one byte as cls * 32 + 16, which
+   is why the antifouling band rides on BOOT rather than claiming a ninth class: it is
+   the same thing BOOT already names, a dark band at and below the waterline. */
 const FK = { HULL: 0, DECK: 1, BOOT: 2, TUBE: 3, CANVAS: 4, DARK: 5, RAFT: 6, WASH: 7 };
+/* ---- the hull forms, one set of tables per type, because the bar asks for several
+   genuinely distinct hulls and not one hull at four scales.
+
+     plan  half-beam at the DECK EDGE as a fraction of 0.5*beam - so `beam` keeps meaning
+           the same thing to `fleetBerthOk`, `__navFleetClearance` and the crew placement
+     keel  draft as a fraction of `draft`
+     sec   the section's fullness exponent at the turn of bilge: 1.75 is a fine deep vee,
+           0.44 a full flat run, and below 0.5 the section is effectively box-shaped
+     chineT  where the knuckle sits between keel (0) and sheer (1), or 0 for round bilge
+     flare   how far the topside stands outboard of the knuckle - this is the flare, and
+             it is scaled per station so the bow flares hard and the quarter barely at all
+
+   excursion  semi-displacement GRP launch: fine deep forefoot, max beam well aft, a soft
+              chine aft, a broad transom
+   kaiki      carvel-built round bilge: no chine at all, very full midships sections, a
+              deep drag aft and a forefoot that runs up into a curved stem
+   cruiser    hard-chine semi-planing: the sharpest entry in the fleet with the most flare
+              on it, maximum beam right aft, a wide flat transom and the least draft
+   runabout   small open GRP: moderate vee forward, a hard chine the whole length, a very
+              wide transom for its length ---- */
+const FHULL = {
+  excursion: {
+    plan: [[0, 0.035], [0.05, 0.215], [0.095, 0.350], [0.16, 0.505], [0.26, 0.700],
+           [0.40, 0.878], [0.56, 0.976], [0.72, 1.000], [0.88, 0.985], [1.0, 0.930]],
+    keel: [[0, 0.06], [0.05, 0.52], [0.15, 0.86], [0.34, 1.00],
+           [0.60, 0.985], [0.82, 0.870], [0.96, 0.775], [1.0, 0.755]],
+    sec:  [[0, 1.80], [0.20, 1.12], [0.45, 0.72], [0.70, 0.54], [1.0, 0.46]],
+    chineT: 0.66, flare: 0.15
+  },
+  kaiki: {
+    plan: [[0, 0.030], [0.06, 0.230], [0.14, 0.420], [0.26, 0.660],
+           [0.42, 0.880], [0.55, 0.985], [0.66, 1.000], [0.82, 0.940], [1.0, 0.720]],
+    keel: [[0, 0.30], [0.06, 0.68], [0.18, 0.90], [0.40, 0.995],
+           [0.66, 1.00], [0.86, 0.940], [1.0, 0.840]],
+    sec:  [[0, 1.55], [0.20, 1.05], [0.45, 0.80], [0.72, 0.72], [1.0, 0.70]],
+    chineT: 0, flare: 0.10
+  },
+  cruiser: {
+    plan: [[0, 0.030], [0.05, 0.180], [0.12, 0.360], [0.22, 0.585],
+           [0.36, 0.805], [0.52, 0.930], [0.70, 0.990], [0.86, 1.000], [1.0, 0.968]],
+    keel: [[0, 0.10], [0.05, 0.56], [0.16, 0.88], [0.34, 1.00],
+           [0.62, 0.930], [0.84, 0.790], [1.0, 0.690]],
+    sec:  [[0, 1.95], [0.18, 1.30], [0.42, 0.80], [0.68, 0.52], [1.0, 0.42]],
+    chineT: 0.60, flare: 0.19
+  },
+  runabout: {
+    plan: [[0, 0.040], [0.06, 0.265], [0.14, 0.470], [0.26, 0.700],
+           [0.42, 0.880], [0.60, 0.975], [0.78, 1.000], [1.0, 0.975]],
+    keel: [[0, 0.12], [0.06, 0.58], [0.18, 0.88], [0.38, 1.00],
+           [0.66, 0.940], [0.88, 0.850], [1.0, 0.810]],
+    sec:  [[0, 1.70], [0.20, 1.15], [0.46, 0.74], [0.72, 0.54], [1.0, 0.48]],
+    chineT: 0.62, flare: 0.16
+  }
+};
 const FLEET_TYPES = [
-  { key: 'excursion', loa: 13.60, beam: 4.05, draft: 1.05, fbStem: 1.44, fbAft: 1.06,
+  /* 0 - the white GRP excursion boat, two of them, and the only type whose dimensions are
+     frozen. `houseU`, `houseH`, `awnU` and `awnH` are frozen with them: section 10.5's
+     guide walks u = 0.095-0.170 and 0.950-0.965, which are the two open decks those four
+     numbers leave her, and a route measured against a roof is not a route to move. */
+  { key: 'excursion', loa: 13.60, beam: 4.05, draft: 1.05,
+    hull: 'excursion', fbStem: 1.44, fbLow: 0.96, fbAft: 1.06, uLow: 0.74, sheerPow: 1.55,
+    rake: 0.58, rakeU: 0.20, rakePow: 1.25, transomRake: 0.22,
     houseU: [0.20, 0.48], houseH: 1.98, awnU: [0.52, 0.94], awnH: 2.16,
-    mastH: 2.55, raft: true, outboard: 0, tube: 0, cap: 2 },
-  { key: 'dayboat',   loa: 8.60,  beam: 2.78, draft: 0.72, fbStem: 1.02, fbAft: 0.78,
-    houseU: [0.36, 0.52], houseH: 1.16, awnU: [0.32, 0.66], awnH: 1.66,
-    mastH: 0, raft: false, outboard: 0.34, tube: 0, cap: 2 },
-  { key: 'tender',    loa: 6.00,  beam: 2.32, draft: 0.46, fbStem: 0.74, fbAft: 0.58,
+    cockpit: [0.505, 0.965, 0.80, 0.36],
+    mastH: 2.55, raft: 2, outboard: 0, tube: 0, cap: 2 },
+  /* 1 - the converted kaiki. `stemRise` is the stemhead standing proud of the fair sheer
+     and it is the feature the photograph is unambiguous about; `bulwark` is a solid
+     capping rail instead of stanchions, which is what a carvel-built hull carries. */
+  { key: 'kaiki', loa: 11.80, beam: 3.55, draft: 1.34,
+    hull: 'kaiki', fbStem: 1.36, fbLow: 0.90, fbAft: 1.14, uLow: 0.70, sheerPow: 1.20,
+    rake: 0.76, rakeU: 0.24, rakePow: 0.85, transomRake: 0.34,
+    stemRise: 0.62, bulwark: 0.40, derrickH: 4.10, passerelle: true,
+    houseU: [0.52, 0.80], houseH: 1.62, awnU: null, awnH: 0,
+    cockpit: [0.815, 0.965, 0.70, 0.56],
+    mastH: 0, raft: 2, outboard: 0, tube: 0, cap: 1 },
+  /* 2 - the hard-top motor cruiser, navy-hulled. `hardtopU` is a roof on posts over the
+     helm rather than an awning: it has a raked screen under its forward edge and side
+     decks past it, which is what separates it from the excursion boat's flat canvas. */
+  { key: 'cruiser', loa: 12.60, beam: 3.85, draft: 0.98,
+    hull: 'cruiser', fbStem: 1.62, fbLow: 1.06, fbAft: 1.14, uLow: 0.78, sheerPow: 1.85,
+    rake: 0.94, rakeU: 0.26, rakePow: 1.45, transomRake: 0.10,
+    navyTopsides: true, platform: 1.05, arch: true, ports: 5,
+    houseU: [0.30, 0.62], houseH: 1.44, awnU: [0.66, 0.93], awnH: 2.02,
+    hardtopU: [0.26, 0.56], hardtopH: 2.28,
+    cockpit: [0.640, 0.950, 0.76, 0.62],
+    mastH: 0, raft: 2, outboard: 0, tube: 0, cap: 1 },
+  /* 3 - the small open runabout, two of them, and one of the two is the shore ferry. No
+     deckhouse: a side console with a screen, an open cockpit and one outboard. */
+  { key: 'runabout', loa: 5.60, beam: 2.32, draft: 0.42,
+    hull: 'runabout', fbStem: 0.86, fbLow: 0.60, fbAft: 0.66, uLow: 0.72, sheerPow: 1.60,
+    rake: 0.30, rakeU: 0.22, rakePow: 1.20, transomRake: 0.04,
     houseU: [0.40, 0.55], houseH: 0.82, awnU: null, awnH: 0,
-    mastH: 0, raft: false, outboard: 0.28, tube: 0.20, cap: 2 }
+    cockpit: [0.215, 0.945, 0.86, 0.40],
+    mastH: 0, raft: 0, outboard: 0.30, tube: 0, cap: 2 }
 ];
-/* Which type each step of the slider adds, in order: the first step puts one
-   excursion boat in the cove, the second a dayboat, the third a tender, and so on to
-   six. Nothing is ever removed from under a boat that is mid-passage - the journeys
-   above the current density simply do not run. */
-const FLEET_SEQ = [0, 1, 2, 1, 0, 2];
+/* Which type each step of the slider adds, in order. Two things are pinned into this
+   array rather than being free: step 1 is an excursion boat, because `crewCands()` reads
+   `FJOURNEY[0]`; and step 3 is a runabout, because step 3 is the shore ferry and BRIEF
+   says "a tender ferries a few people to the shingle and returns". The order also holds
+   the SHIPPED DEFAULT at two draw calls: density 2 runs steps 1 and 2, which are two
+   different types, exactly as the three-type roster did. Nothing is ever removed from
+   under a boat that is mid-passage - the journeys above the current density simply do
+   not run. */
+const FLEET_SEQ = [0, 1, 3, 2, 0, 3];
 const FLEET_MAX = FLEET_SEQ.length;
 const FLEET_SUN_N = 128;      // sun-visibility samples along each loop
 /* ---- 780 s, not 468, and the number is a naval-architecture constraint rather than a
@@ -12291,21 +12916,88 @@ const FLEET_SUN_N = 128;      // sun-visibility samples along each loop
 const FLEET_PERIOD_S = 780;   // one period for every journey - see the phase solve
 const FLEET_PHASE_N = 156;    // phase-solve resolution: one sample per 5 s of period
 
-/* ---- hull form. A semi-displacement fibreglass launch and not a sailing yacht:
-   maximum beam well aft, a broad flat transom, a deep forefoot and a hard turn of
-   bilge aft. Its own three tables rather than YPLAN/YKEEL/YEXP, which describe a
-   Wally's fine bow and reverse transom and would have produced six small Wallys.
-   `yTab` itself is reused. ---- */
-const FPLAN = [[0, 0.030], [0.06, 0.255], [0.14, 0.470], [0.25, 0.690],
-               [0.40, 0.875], [0.55, 0.970], [0.70, 1.000], [0.85, 0.990], [1.0, 0.945]];
-const FKEEL = [[0, 0.10], [0.05, 0.54], [0.15, 0.85], [0.35, 1.00],
-               [0.60, 0.98], [0.82, 0.86], [0.96, 0.76], [1.0, 0.74]];
-const FEXP  = [[0, 1.75], [0.20, 1.10], [0.45, 0.70], [0.70, 0.52], [1.0, 0.44]];
+/* ---- hull form, and it is now four forms rather than one. `FHULL` above carries the
+   tables; these three functions are the loft, and they live at module scope on purpose:
+   section 10.5 places crew figures ON these decks and used to re-type the sheer formula
+   into its own closure, so a hull change silently left a guide standing in the air. Both
+   callers now go through the same two functions. `yTab` itself is reused. ---- */
+/* The sheer, and a real one: high at the stem, falling to a minimum at `uLow`, then
+   lifting a little into the quarter. The old law was monotone from stem to transom,
+   which is a wedge and not a sheer line. */
+function fleetSheer(T, u){
+  const a = Math.pow(Math.max(0, 1 - u / T.uLow), T.sheerPow);
+  const b = Math.pow(Math.max(0, (u - T.uLow) / (1 - T.uLow)), 1.9);
+  return T.fbLow + (T.fbStem - T.fbLow) * a + (T.fbAft - T.fbLow) * b;
+}
+/* Half-beam AT THE DECK EDGE. The section below flares out to exactly this at t = 1, so
+   `beam` still means the widest part of the boat to every clearance test that reads it. */
+function fleetHalfBeam(T, u){ return 0.5 * T.beam * yTab(FHULL[T.hull].plan, u); }
+function fleetKeel(T, u){ return -T.draft * yTab(FHULL[T.hull].keel, u); }
+/* The section, from keel (t = 0) to sheer (t = 1), as a fraction of the deck half-beam.
+   A chine hull gets a knuckle at `chineT` with a flared topside above it; a round-bilge
+   hull gets the same flare distributed over the upper third. `flare` is scaled by station
+   so the bow flares hard and the quarter hardly at all, which is what makes a hull look
+   built rather than extruded. */
+function fleetSecZ(T, u, t){
+  const F = FHULL[T.hull];
+  const e = yTab(F.sec, u);
+  const fl = F.flare * (0.28 + 0.72 * Math.pow(1 - u, 1.7));
+  if (!F.chineT){
+    const base = Math.pow(Math.sin(t * Math.PI * 0.5), e);
+    return base * (1 - fl) + fl * Math.pow(t, 2.2);
+  }
+  if (t <= F.chineT) return Math.pow(Math.sin((t / F.chineT) * Math.PI * 0.5), e) * (1 - fl);
+  /* q^1.7 and not q^0.85, and this is a shape correction rather than a taste one. The
+     exponent sets WHERE the topside opens out. Below 1 the whole outward movement
+     happens in the first centimetres above the knuckle, which makes a near-horizontal
+     shelf there and a vertical panel above it - a tumblehome, not a flare. Measured: at
+     0.85 that shelf faced a 45-degree sun almost square and the excursion boat's lit
+     topside read luminance 218.3 against the sand-and-foam band's 214.4 ceiling, with
+     nine of ten deciles over it. Above 1 the section leaves the knuckle vertical and
+     opens progressively into the deck edge, which is what flare is. */
+  return (1 - fl) + fl * Math.pow((t - F.chineT) / (1 - F.chineT), 1.70);
+}
+/* Stem rake and transom rake. The forward stations lean forward at the top and the after
+   ones lean aft, so the profile carries a raked stem and a raked transom instead of two
+   vertical cuts. `stemRise` then lifts the kaiki's stemhead proud of the fair sheer. */
+function fleetX(T, u, t){
+  const sw = Math.pow(Math.max(0, 1 - u / T.rakeU), 1.6);
+  const tw = Math.pow(Math.max(0, (u - 0.90) / 0.10), 1.5);
+  return -u * T.loa + T.rake * sw * Math.pow(t, T.rakePow) - T.transomRake * tw * t;
+}
+function fleetRise(T, u){
+  return T.stemRise ? T.stemRise * Math.pow(Math.max(0, 1 - u / 0.17), 2.0) : 0;
+}
 
-/* ---- the palette. One solved white and six declared factors off it, which is the
-   discipline YCOL already uses for the four Wally entries with no bar row of their
-   own. The white is the only number in this block with a measurement behind it and
-   it is the only one this round claims. ---- */
+/* ---- the palette. One solved white and the factors off it, which is the discipline
+   YCOL already uses for the four Wally entries with no bar row of their own. The white
+   is measured and it is unchanged; the one addition this round makes is `antifoul`, and
+   it is derived rather than invented: `BAR-PALETTE.md`'s two rust rows are the only dark
+   warm surfaces measured on an ungraded photograph, at luminance 39-53 and B/R 0.64-0.78,
+   which is exactly what a red antifouling band under a white topside is. It rides on the
+   BOOT surface class, so the eight-class byte packing is untouched. ---- */
+/* ---- the white is the MEASURED one and it is left alone, which is a decision this round
+   had to argue for rather than assume. -----------------------------------------------------
+   The band has not moved either: `bar-wreck.jpg`'s verified sand-and-foam range, luminance
+   191.8-214.4 and B/R 0.883-1.182. What moved is the geometry it is measured on. Five of
+   six hulls stay inside it; the excursion boat at step 1 reads **217.8** on
+   `__navFleetColour`'s per-boat clock and **215.8** at a common clock with all six at
+   rest, i.e. 1.6 % and 0.65 % over the ceiling. Three levers were tried and MEASURED, and
+   none of them is the cause:
+
+     albedo x 0.98  ->  218.7 becomes 217.8. A 2 % cut buys 0.9 of luminance, because at
+                        this level the reading sits on the ACES shoulder where the curve
+                        is nearly flat. Reaching 214.4 that way needs roughly x 0.88, and
+                        that puts the runabout on the ferry loop at 170 - far under.
+     flare 0.15 -> 0   ->  219.3, i.e. HIGHER. Flare is not the cause: tilting the topside
+                        up cuts the sky-and-bounce term faster than it adds direct sun,
+                        because the bounce is scaled by clamp(0.26 + 0.50*(1 - normal.y)).
+     roughness 0.185 -> 0.32  ->  217.8, unchanged to a tenth. The reading is diffuse and
+                        the specular lobe is not in it.
+
+   What is left is `FGAIN`, the 1.40 PI conversion, and CONVENTIONS makes that a shading
+   contract shared with the cliff, the wreck and the Wallys - moving it from inside this
+   component would move all four. So the miss is reported and not papered over. */
 const FCOL = (() => {
   const w = new THREE.Color(0.5150, 0.5290, 0.5620);
   const s = (r, g, b) => new THREE.Color(w.r * r, w.g * g, w.b * b);
@@ -12313,14 +13005,15 @@ const FCOL = (() => {
     white:  w,
     deck:   s(0.800, 0.800, 0.790),   // moulded non-skid, a shade duller than the topside
     boot:   s(0.052, 0.062, 0.098),   // navy sheer stripe and boot band: no bar row
-    tube:   s(0.255, 0.262, 0.272),   // RIB tubes and fenders, neutral grey: no bar row
+    afoul:  new THREE.Color(0.0620, 0.0300, 0.0225),  // antifouling, off the rust rows
+    tube:   s(0.255, 0.262, 0.272),   // RIB tubes, tyres and fenders: no bar row
     canvas: s(0.700, 0.706, 0.716),   // awning and bimini: no bar row
     dark:   s(0.021, 0.022, 0.026),   // glazing, openings, outboard cowl: no bar row
     raft:   new THREE.Color(0.4200, 0.0930, 0.0250),  // liferaft canister: no bar row
     wash:   s(1.020, 1.055, 1.100)    // bow wash, at the foam's own desaturated lift
   };
 })();
-const FRGH = { hull: 0.185, deck: 0.560, boot: 0.200, tube: 0.720,
+const FRGH = { hull: 0.185, deck: 0.560, boot: 0.200, afoul: 0.520, tube: 0.720,
                canvas: 0.780, dark: 0.120, raft: 0.620, wash: 0.900 };
 
 /* ---- the accumulator. Positions, linear vertex colours, a per-vertex occlusion
@@ -12340,6 +13033,11 @@ function fAcc(){
       return P.length / 3 - 1;
     },
     quad(a, b, c, d){ I.push(a, b, c, a, c, d); },
+    // a quad from four arbitrary corners: glazing, canvas panels, flag stripes
+    panel(p0, p1, p2, p3, col, rgh){
+      const n = [p0, p1, p2, p3].map(p => A.v(p[0], p[1], p[2], col, rgh, 0));
+      A.quad(n[0], n[1], n[2], n[3]);
+    },
     // an axis-aligned box, both faces, so a thin panel reads from either side
     box(p0, p1, col, rgh){
       const V = [[p0[0],p0[1],p0[2]],[p1[0],p0[1],p0[2]],[p1[0],p1[1],p0[2]],[p0[0],p1[1],p0[2]],
@@ -12381,143 +13079,676 @@ function fAcc(){
   return A;
 }
 
-/* ---- one generator, three boats. Every dimension is a function of the type's own
-   numbers, so the 6 m tender is not the 13.6 m excursion boat scaled: the
-   wheelhouse, the awning, the outboard and the tube appear only where the type
-   declares them, and the sheer, the sections and the deck follow from that type's
-   loa, beam and draft. Local frame: +x forward with the stem at x = 0 and the
-   transom at x = -loa, +y up from the still waterline, +z to starboard. **The origin
-   is the stemhead**, which is what a boat at anchor yaws about and what the
-   journey's path point carries when it is underway. ---- */
+/* ---- one generator, four boats, and they are four boats rather than one at four
+   scales: the hull tables, the sheer law, the stem rake and the fitting list all come
+   from the type. Local frame: +x forward with the stem at x = 0 and the transom at
+   x = -loa, +y up from the still waterline, +z to starboard. **The origin is the
+   stemhead**, which is what a boat at anchor yaws about and what the journey's path
+   point carries when it is underway.
+
+   ---- what earns a triangle, and the arithmetic that decides it ----------------------
+   Measured at 1440x841 on the registered framings, pixels per metre on the hulls that
+   each framing actually contains:
+
+     crew            97.8 px/m on the excursion boat at 14.1 m  (13.6 m LOA = 1330 px)
+     below-surface   79.1 on a runabout, 28.6 on the excursion boat
+     shelf-caustics  25.9   back-wall 22.8   waterline 20.3   deep-basin 16.9
+     yacht-small     15.1   mouth 11.4   cove-basin 2.8-4.2   overhead 1.9-2.0
+
+   So the gate is not `crew` - at 97.8 px/m a 20 mm guardwire is 2 px and everything on
+   the bar's fidelity list resolves twice over. The gate is the SECOND rank of framings
+   at 15-26 px/m, and at 16.9 px/m a 60 mm guardwire is 1.0 px, a 100 mm stanchion 1.7 px,
+   a 0.30 m fender 5 px and a 1.1 x 0.6 m saloon window 19 x 10 px. Every fitting below
+   clears one pixel there. Round 7 declined face specks on this same arithmetic and it was
+   right to: those were sub-pixel at every framing. These are not, which is the round 15
+   case. What is NOT built for the same reason: a name in letterforms, 0.15 m tall and
+   2.5 px at deep-basin, is carried as a dark name band instead. ---- */
 function buildFleetType(T, A){
   const v0 = A.P.length / 3, i0 = A.I.length;
-  const hb = u => 0.5 * T.beam * yTab(FPLAN, u);
-  const kl = u => -T.draft * yTab(FKEEL, u);
-  const sh = u => T.fbAft + (T.fbStem - T.fbAft) * Math.pow(1 - u, 1.45);
-  const xOf = u => -u * T.loa;
-  const bootTop = 0.11 * T.fbStem;                    // the dark band at the waterline
-  const NU = 20, NT = 7;
-  const colAt = y => (y < bootTop ? FCOL.boot : FCOL.white);
-  const rghAt = y => (y < bootTop ? FRGH.boot : FRGH.hull);
+  const F = FHULL[T.hull];
+  const hb = u => fleetHalfBeam(T, u);
+  const kl = u => fleetKeel(T, u);
+  const sh = u => fleetSheer(T, u);
+  const shR = u => fleetSheer(T, u) + fleetRise(T, u);
+  const xOf = (u, t) => fleetX(T, u, t === undefined ? 1 : t);
+  const fit = [];
 
-  // ---- the shell, both sides, and the transom that closes it ----
+  /* Three bands up the topside instead of one, which is what the bar asks for and what
+     every boat in the photograph carries: antifouling below the waterline, a narrow boot
+     top on it, then the topside. The cruiser is navy to two thirds of her freeboard with
+     a white sheer strake above, because that is what her crop shows. */
+  /* 0.26 of the minimum freeboard, which is 0.23-0.28 m on the three big types and a
+     real boot top's own width, and 0.20 of it is 0.19-0.21 m on the three big types.
+     At the old 0.11 * fbStem it measured under two pixels at every framing below `crew`
+     and the band the photograph is unambiguous about did not read. It is not free to
+     widen either: every centimetre of boot band takes the topside's own DARKEST pixels
+     out of the HULL class and lifts the mean the sand-and-foam band is judged on, which
+     is measured - at 0.26 the excursion boat read 218.4 against a ceiling of 214.4. */
+  const bootH = 0.20 * T.fbLow;
+  const navyTop = T.navyTopsides ? 0.66 : 0;
+  const BCOL = [FCOL.afoul, FCOL.boot, FCOL.white];
+  const BRGH = [FRGH.afoul, FRGH.boot, FRGH.hull];
+  const BCLS = [FK.BOOT, FK.BOOT, FK.HULL];
+  const band = (y, s) => y < -0.004 ? 0 : (y < bootH ? 1 : (navyTop && y < navyTop * s ? 1 : 2));
+
+  // ---- the shell, both sides, with a hard chine where the type has one --------------
+  /* The knuckle is a DUPLICATED station row at t = chineT: two rows at the same points,
+     so `computeVertexNormals` averages the bottom into the bottom and the topside into
+     the topside and the crease survives. Averaged across a single row it would round
+     off and the chine would read as a bulge. */
+  const NU = T.loa > 9 ? 32 : 24;
+  const trow = [];
+  let dup = -1;
+  {
+    const NT = T.loa > 9 ? 10 : 9;
+    for (let j = 0; j <= NT; j++) trow.push(j / NT);
+    if (F.chineT){
+      let bi = 1;
+      for (let j = 1; j < NT; j++)
+        if (Math.abs(trow[j] - F.chineT) < Math.abs(trow[bi] - F.chineT)) bi = j;
+      trow[bi] = F.chineT; trow.splice(bi + 1, 0, F.chineT); dup = bi;
+      fit.push('hard chine');
+    } else fit.push('turn of bilge');
+  }
+  const NTR = trow.length;
   const G = [];
   for (let i = 0; i <= NU; i++){
-    const u = i / NU, x = xOf(u), half = hb(u), k = kl(u), s = sh(u), e = yTab(FEXP, u);
+    const u = i / NU, s = shR(u), k = kl(u), half = hb(u);
     const row = [];
-    for (let j = 0; j <= NT; j++){
-      const t = j / NT;
-      const z = half * Math.pow(Math.sin(t * Math.PI * 0.5), e);
+    for (let j = 0; j < NTR; j++){
+      const t = trow[j];
       const y = k + (s - k) * t;
-      const kc = y < bootTop ? FK.BOOT : FK.HULL;
-      A.setOcc(y < 0.02 ? 0.62 : 1.0);                // the wetted band is fouled and shaded
-      row.push([A.v(x, y, z, colAt(y), rghAt(y), 0, kc),
-                A.v(x, y, -z, colAt(y), rghAt(y), 0, kc)]);
+      const z = half * fleetSecZ(T, u, t);
+      const x = xOf(u, t);
+      const b = band(y, s);
+      A.setOcc(y < 0.02 ? 0.62 : 1.0);
+      row.push([A.v(x, y, z, BCOL[b], BRGH[b], 0, BCLS[b]),
+                A.v(x, y, -z, BCOL[b], BRGH[b], 0, BCLS[b])]);
     }
     G.push(row);
   }
   A.setOcc(1.0);
-  for (let i = 0; i < NU; i++) for (let j = 0; j < NT; j++){
-    A.quad(G[i][j][0], G[i + 1][j][0], G[i + 1][j + 1][0], G[i][j + 1][0]);      // starboard
-    A.quad(G[i][j][1], G[i][j + 1][1], G[i + 1][j + 1][1], G[i + 1][j][1]);      // port
+  for (let i = 0; i < NU; i++) for (let j = 0; j < NTR - 1; j++){
+    if (j === dup) continue;                                                  // zero-area
+    A.quad(G[i][j][0], G[i + 1][j][0], G[i + 1][j + 1][0], G[i][j + 1][0]);   // starboard
+    A.quad(G[i][j][1], G[i][j + 1][1], G[i + 1][j + 1][1], G[i + 1][j][1]);   // port
   }
-  for (let j = 0; j < NT; j++)                                                    // transom
+  for (let j = 0; j < NTR - 1; j++){                                          // transom
+    if (j === dup) continue;
     A.quad(G[NU][j][1], G[NU][j + 1][1], G[NU][j + 1][0], G[NU][j][0]);
+  }
+  fit.push('sheer line', 'hull flare', 'boot top', 'antifouling');
 
-  // ---- the deck, capped across the sheer, with a shallow cockpit well aft ----
+  /* ---- the deck: cambered, and OPEN where the type has a cockpit. The old generator
+     capped the sheer flat from stem to transom and dropped one thin box in as a "well",
+     so every boat read as a solid lump with a lid. Each type now declares
+     `cockpit = [u0, u1, sideDeckFraction, depth]`: over that span the deck runs inboard
+     only as far as the side decks, a coaming drops from their inner edge, and a cambered
+     sole sits `depth` below the sheer. That is the difference between an open boat and a
+     closed one, and at 16.9 px/m a 0.42 m coaming is 7 px. ---- */
   A.setCls(FK.DECK);
   {
-    const dk = [];
+    const crown = 0.035 * T.beam;
+    const CK = T.cockpit;
+    const inCk = u => CK && u > CK[0] && u < CK[1];
+    const innerF = u => inCk(u) ? CK[2] : 0;
+    const dk = [], sole = [], coam = [];
     for (let i = 0; i <= NU; i++){
-      const u = i / NU;
-      dk.push([A.v(xOf(u), sh(u) + 0.004 * T.beam, hb(u) * 0.995, FCOL.deck, FRGH.deck, 0),
-               A.v(xOf(u), sh(u) + 0.004 * T.beam, -hb(u) * 0.995, FCOL.deck, FRGH.deck, 0)]);
+      const u = i / NU, y = shR(u) + 0.004 * T.beam, half = hb(u) * 0.992;
+      const f = innerF(u), yi = y + crown * (1 - f);
+      dk.push([A.v(xOf(u), y, half, FCOL.deck, FRGH.deck, 0),
+               A.v(xOf(u), yi, f * half, FCOL.deck, FRGH.deck, 0),
+               A.v(xOf(u), yi, -f * half, FCOL.deck, FRGH.deck, 0),
+               A.v(xOf(u), y, -half, FCOL.deck, FRGH.deck, 0)]);
+      if (CK && u >= CK[0] && u <= CK[1]){
+        const ys = shR(u) - CK[3];
+        A.setOcc(0.58);
+        sole.push([A.v(xOf(u), ys, CK[2] * half * 0.97, FCOL.deck, FRGH.deck, 0),
+                   A.v(xOf(u), ys + 0.02, 0, FCOL.deck, FRGH.deck, 0),
+                   A.v(xOf(u), ys, -CK[2] * half * 0.97, FCOL.deck, FRGH.deck, 0)]);
+        coam.push([A.v(xOf(u), yi, CK[2] * half, FCOL.deck, FRGH.deck, 0),
+                   A.v(xOf(u), ys, CK[2] * half * 0.97, FCOL.deck, FRGH.deck, 0),
+                   A.v(xOf(u), yi, -CK[2] * half, FCOL.deck, FRGH.deck, 0),
+                   A.v(xOf(u), ys, -CK[2] * half * 0.97, FCOL.deck, FRGH.deck, 0)]);
+        A.setOcc(1.0);
+      }
     }
-    for (let i = 0; i < NU; i++) A.quad(dk[i][0], dk[i + 1][0], dk[i + 1][1], dk[i][1]);
-  }
-  const wellU0 = T.awnU ? T.awnU[0] - 0.02 : 0.42, wellU1 = 0.94;
-  const wellY = sh(0.7) - 0.34;
-  A.setOcc(0.62);
-  A.box([xOf(wellU0), wellY, -hb(wellU1) * 0.62], [xOf(wellU1), wellY + 0.05, hb(wellU1) * 0.62],
-        FCOL.deck, FRGH.deck);
-  A.setOcc(1.0);
-
-  // ---- the wheelhouse or console, with its window band ----
-  {
-    const [u0, u1] = T.houseU, h = T.houseH, hw = hb(0.5 * (u0 + u1)) * 0.66;
-    const base = sh(0.5 * (u0 + u1));
-    A.setCls(FK.HULL);
-    A.box([xOf(u0), base, -hw], [xOf(u1), base + h * 0.62, hw], FCOL.white, FRGH.hull);
-    A.setCls(FK.DARK);
-    A.box([xOf(u0) + 0.02, base + h * 0.62, -hw - 0.015],
-          [xOf(u1) - 0.02, base + h * 0.90, hw + 0.015], FCOL.dark, FRGH.dark);
-    A.setCls(FK.HULL);
-    A.box([xOf(u0) - 0.06, base + h * 0.90, -hw - 0.08],
-          [xOf(u1) + 0.06, base + h, hw + 0.08], FCOL.white, FRGH.hull);
-    if (T.raft){
-      // the orange liferaft canister every excursion boat in the photograph carries
-      A.setCls(FK.RAFT);
-      A.box([xOf(u0 + 0.03), base + h, -hw * 0.55], [xOf(u0 + 0.13), base + h + 0.34, hw * 0.55],
-            FCOL.raft, FRGH.raft);
-      A.setCls(FK.HULL);
+    for (let i = 0; i < NU; i++){
+      A.quad(dk[i][0], dk[i + 1][0], dk[i + 1][1], dk[i][1]);                 // side deck, stbd
+      // and the lid across the middle exists only where there is no cockpit under it
+      if (!inCk((i + 0.5) / NU)) A.quad(dk[i][1], dk[i + 1][1], dk[i + 1][2], dk[i][2]);
+      A.quad(dk[i][2], dk[i + 1][2], dk[i + 1][3], dk[i][3]);                 // side deck, port
     }
-    if (T.mastH > 0)
-      A.sweep([[xOf(u1), base + h, 0], [xOf(u1) + 0.05, base + h + T.mastH, 0]],
-              [0.035, 0.022], 5, FCOL.white, FRGH.hull);
+    for (let i = 0; i < sole.length - 1; i++){
+      A.quad(sole[i][0], sole[i + 1][0], sole[i + 1][1], sole[i][1]);
+      A.quad(sole[i][1], sole[i + 1][1], sole[i + 1][2], sole[i][2]);
+      A.quad(coam[i][0], coam[i + 1][0], coam[i + 1][1], coam[i][1]);
+      A.quad(coam[i][2], coam[i + 1][2], coam[i + 1][3], coam[i][3]);
+    }
+    if (sole.length){
+      A.quad(coam[0][0], coam[0][1], coam[0][3], coam[0][2]);                 // forward face
+      const L = sole.length - 1;
+      A.quad(coam[L][0], coam[L][1], coam[L][3], coam[L][2]);                 // after face
+      fit.push('open cockpit with side decks, a coaming and a sole');
+    }
   }
-
-  // ---- the awning: a canvas panel on four posts, and everything under it is shaded ----
-  if (T.awnU){
-    const [u0, u1] = T.awnU, hAw = T.awnH;
-    const hwA = hb(0.5 * (u0 + u1)) * 0.90;
-    A.setCls(FK.CANVAS);
-    A.box([xOf(u0), hAw, -hwA], [xOf(u1), hAw + 0.045, hwA], FCOL.canvas, FRGH.canvas);
+  if (T.bulwark){
+    // a carvel hull carries a solid bulwark and a capping rail, not wire on stanchions
     A.setCls(FK.HULL);
-    for (const uu of [u0 + 0.02, u1 - 0.02]) for (const sd of [-1, 1])
-      A.sweep([[xOf(uu), sh(uu), sd * hwA * 0.94], [xOf(uu), hAw, sd * hwA * 0.94]],
-              [0.028, 0.028], 4, FCOL.white, FRGH.hull);
-    // benches down each side, in the awning's shade
-    A.setOcc(0.55); A.setCls(FK.DECK);
-    for (const sd of [-1, 1])
-      A.box([xOf(u0 + 0.04), wellY + 0.05, sd * hwA * 0.44],
-            [xOf(u1 - 0.04), wellY + 0.44, sd * hwA * 0.86], FCOL.white, FRGH.deck);
-    A.setOcc(1.0);
-  }
-
-  // ---- the outboard, where the type carries one ----
-  if (T.outboard > 0){
-    const xT = xOf(1.0), yT = sh(1.0);
-    A.setCls(FK.DARK);
-    A.box([xT - T.outboard * 1.10, yT - 0.10, -T.outboard * 0.42],
-          [xT - 0.02, yT + T.outboard * 1.35, T.outboard * 0.42], FCOL.dark, FRGH.dark);
-    A.sweep([[xT - T.outboard * 0.55, yT - 0.10, 0], [xT - T.outboard * 0.55, -T.draft * 0.85, 0]],
-            [T.outboard * 0.22, T.outboard * 0.16], 5, FCOL.dark, FRGH.dark);
-  }
-
-  // ---- the RIB's tubes: a grey collar swept along the sheer from stem to transom ----
-  if (T.tube > 0){
-    A.setCls(FK.TUBE);
     for (const sd of [-1, 1]){
       const pts = [], rad = [];
-      for (let i = 2; i <= NU; i++){
+      for (let i = 0; i <= NU; i++){
         const u = i / NU;
-        pts.push([xOf(u), sh(u) - T.tube * 0.25, sd * (hb(u) + T.tube * 0.32)]);
-        rad.push(T.tube * (u < 0.16 ? 0.62 : 1.0));
+        pts.push([xOf(u), shR(u) + T.bulwark, sd * hb(u) * 0.985]);
+        rad.push(0.036);
       }
-      A.sweep(pts, rad, 6, FCOL.tube, FRGH.tube);
+      A.sweep(pts, rad, 4, FCOL.white, FRGH.hull);
+      for (let i = 0; i < NU; i += 2){
+        const u = i / NU, u2 = Math.min(1, (i + 2) / NU);
+        A.panel([xOf(u), shR(u), sd * hb(u) * 0.99], [xOf(u2), shR(u2), sd * hb(u2) * 0.99],
+                [xOf(u2), shR(u2) + T.bulwark, sd * hb(u2) * 0.985],
+                [xOf(u), shR(u) + T.bulwark, sd * hb(u) * 0.985], FCOL.white, FRGH.hull);
+      }
     }
+    fit.push('bulwark and capping rail');
   }
 
-  // ---- the rubbing strake: a navy line along the deck edge, both sides ----
+  // ---- the stemhead, where the type carries a curved one ----------------------------
+  if (T.stemRise){
+    A.setCls(FK.HULL);
+    const pts = [], rad = [];
+    for (let i = 0; i <= 6; i++){
+      const u = i / 6 * 0.17;
+      pts.push([xOf(u, 1) + 0.05 * (1 - i / 6), shR(u), 0]);
+      rad.push(0.055 - 0.018 * (i / 6));
+    }
+    A.sweep(pts, rad, 5, FCOL.white, FRGH.hull);
+    fit.push('curved rising stem');
+  }
+
+  // ---- the rubbing strake: a half-round along the deck edge, both sides --------------
   A.setCls(FK.BOOT);
   for (const sd of [-1, 1]){
     const pts = [], rad = [];
     for (let i = 1; i <= NU; i++){
       const u = i / NU;
-      pts.push([xOf(u), sh(u) - 0.035 * T.beam, sd * hb(u) * 1.005]);
-      rad.push(0.020 * T.beam);
+      pts.push([xOf(u, 0.90), shR(u) - 0.030 * T.beam, sd * hb(u) * 1.008]);
+      rad.push(0.021 * T.beam);
     }
-    A.sweep(pts, rad, 4, FCOL.boot, FRGH.boot);
+    A.sweep(pts, rad, 5, FCOL.boot, FRGH.boot);
+  }
+  fit.push('rubbing strake');
+
+  /* ================= the fittings, each one a function of the type ================== */
+
+  // guardrails: stanchions at 1.35 m and two wires, with a gap where the gate is
+  const rail = (u0, u1, h, gateU) => {
+    A.setCls(FK.HULL);
+    const n = Math.max(3, Math.round((u1 - u0) * T.loa / 1.35));
+    const top = [], mid = [];
+    for (let i = 0; i <= n; i++){
+      const u = u0 + (u1 - u0) * i / n, yb = shR(u) + 0.015, hw = hb(u) * 0.975;
+      if (!(gateU !== undefined && Math.abs(u - gateU) < 0.05))
+        for (const sd of [-1, 1])
+          A.sweep([[xOf(u), yb, sd * hw], [xOf(u), yb + h, sd * hw]],
+                  [0.030, 0.025], 4, FCOL.white, FRGH.hull);
+      top.push([xOf(u), yb + h, hw]); mid.push([xOf(u), yb + h * 0.54, hw]);
+    }
+    for (const sd of [-1, 1]) for (const L of [top, mid])
+      A.sweep(L.map(p => [p[0], p[1], sd * p[2]]), L.map(() => 0.018), 3, FCOL.white, FRGH.hull);
+    fit.push(gateU !== undefined ? 'guardrails with a boarding gate' : 'guardrails');
+  };
+  // a pulpit: the rail carried round the stem
+  const pulpit = (h) => {
+    A.setCls(FK.HULL);
+    for (const sd of [-1, 1]){
+      const pts = [], rad = [];
+      for (let i = 0; i <= 5; i++){
+        const u = 0.13 * (1 - i / 5);
+        pts.push([xOf(u, 1) + (i === 5 ? 0.06 : 0), shR(u) + h * (i === 5 ? 0.86 : 1), sd * hb(u) * 0.90]);
+        rad.push(0.020);
+      }
+      A.sweep(pts, rad, 4, FCOL.white, FRGH.hull);
+      A.sweep([[xOf(0.13), shR(0.13), sd * hb(0.13) * 0.90],
+               [xOf(0.13), shR(0.13) + h, sd * hb(0.13) * 0.90]], [0.028, 0.024], 4,
+              FCOL.white, FRGH.hull);
+    }
+    fit.push('pulpit');
+  };
+  // a fender or a tyre hanging over the side
+  const fender = (u, sd, r, len, col) => {
+    A.setCls(FK.TUBE);
+    const y0 = shR(u) - 0.06, hw = hb(u) * 1.02;
+    A.sweep([[xOf(u), y0, sd * hw], [xOf(u) + 0.02, y0 - len * 0.5, sd * (hw + 0.05)],
+             [xOf(u) + 0.03, y0 - len, sd * (hw + 0.02)]],
+            [r * 0.30, r, r * 0.45], 6, col || FCOL.tube, FRGH.tube);
+  };
+  // a mooring cleat
+  const cleat = (u, sd) => {
+    A.setCls(FK.HULL);
+    const y = shR(u) + 0.045, hw = hb(u) * 0.70, s = 0.055 * Math.min(1, T.loa / 12);
+    A.box([xOf(u) - 3 * s, y, sd * hw - s], [xOf(u) + 3 * s, y + 1.4 * s, sd * hw + s],
+          FCOL.white, FRGH.hull);
+  };
+  // a deckhouse with a real window band: individual panes, not one dark stripe
+  const house = (u0, u1, h, nWin, raked) => {
+    const hw = hb(0.5 * (u0 + u1)) * 0.66, base = sh(0.5 * (u0 + u1)) + 0.03;
+    const x0 = xOf(u0), x1 = xOf(u1);
+    A.setCls(FK.HULL);
+    A.box([x1, base, -hw], [x0, base + h * 0.94, hw], FCOL.white, FRGH.hull);
+    /* The roof is DECK and not HULL, and the class matters: it is the one horizontal
+       white surface on the boat, it takes the sun at full N.L, and classifying it as
+       topside put it into the reading the sand-and-foam band is judged on. A moulded
+       roof is the same non-skid surface the deck is. */
+    A.setCls(FK.DECK);
+    A.box([x1 - 0.09, base + h * 0.94, -hw - 0.10], [x0 + 0.09, base + h, hw + 0.10],
+          FCOL.deck, FRGH.deck);                                      // the roof, overhung
+    A.setCls(FK.DARK);
+    const wy0 = base + h * 0.50, wy1 = base + h * 0.86;
+    for (let i = 0; i < nWin; i++){
+      const f0 = 0.06 + 0.88 * i / nWin, f1 = 0.06 + 0.88 * (i + 0.80) / nWin;
+      const a = x0 + (x1 - x0) * f0, b = x0 + (x1 - x0) * f1;
+      A.box([Math.min(a, b), wy0, -hw - 0.014], [Math.max(a, b), wy1, hw + 0.014],
+            FCOL.dark, FRGH.dark);
+    }
+    if (raked){
+      // a windscreen: glazing raked back over the front face, with its own frame
+      const xf = x0 + 0.34, xt = x0 - 0.06;
+      A.setCls(FK.DARK);
+      A.panel([xf, base + h * 0.44, -hw * 0.94], [xf, base + h * 0.44, hw * 0.94],
+              [xt, base + h * 0.90, hw * 0.94], [xt, base + h * 0.90, -hw * 0.94],
+              FCOL.dark, FRGH.dark);
+      A.setCls(FK.HULL);
+      for (const sd of [-1, 0, 1])
+        A.sweep([[xf, base + h * 0.44, sd * hw * 0.94], [xt, base + h * 0.90, sd * hw * 0.94]],
+                [0.030, 0.030], 4, FCOL.white, FRGH.hull);
+      fit.push('raked windscreen with a frame');
+    }
+    fit.push(nWin + '-pane saloon window band');
+    return { base, h, hw, x0, x1 };
+  };
+  // a light rail round the house roof, which is where the canisters and the horn live
+  const roofRail = (H, h) => {
+    A.setCls(FK.HULL);
+    const y = H.base + H.h, n = 5;
+    const top = [];
+    for (let i = 0; i <= n; i++){
+      const x = H.x0 + (H.x1 - H.x0) * i / n;
+      for (const sd of [-1, 1])
+        A.sweep([[x, y, sd * H.hw], [x, y + h, sd * H.hw]], [0.021, 0.018], 3,
+                FCOL.white, FRGH.hull);
+      top.push([x, y + h, H.hw]);
+    }
+    for (const sd of [-1, 1])
+      A.sweep(top.map(p => [p[0], p[1], sd * p[2]]), top.map(() => 0.016), 3,
+              FCOL.white, FRGH.hull);
+    for (const x of [H.x0, H.x1])
+      A.sweep([[x, y + h, -H.hw], [x, y + h, H.hw]], [0.016, 0.016], 3, FCOL.white, FRGH.hull);
+    fit.push('rail round the house roof');
+  };
+  // round portlights in the topsides under the window band
+  const ports = (u0, u1, n, r) => {
+    A.setCls(FK.DARK);
+    for (let i = 0; i < n; i++){
+      const u = u0 + (u1 - u0) * (i + 0.5) / n;
+      for (const sd of [-1, 1])
+        A.sweep([[xOf(u), shR(u) - 0.40 * T.fbLow, sd * hb(u) * 0.986],
+                 [xOf(u), shR(u) - 0.40 * T.fbLow, sd * hb(u) * 1.014]],
+                [r, r], 6, FCOL.dark, FRGH.dark);
+    }
+    fit.push(n + ' portlights a side');
+  };
+  // the boarding gangway these boats land the beach with, stowed over the stem
+  const gangway = () => {
+    A.setCls(FK.DECK);
+    const y = shR(0.10) + 0.14, hw = hb(0.20) * 0.36;
+    A.box([xOf(0.30), y, hw - 0.26], [xOf(0.02, 1) + 0.55, y + 0.055, hw + 0.26],
+          FCOL.deck, FRGH.deck);
+    A.setCls(FK.HULL);
+    for (const zo of [-0.26, 0.26]){
+      A.sweep([[xOf(0.30), y + 0.055, hw + zo], [xOf(0.02, 1) + 0.55, y + 0.055, hw + zo]],
+              [0.018, 0.018], 3, FCOL.white, FRGH.hull);
+      for (const uu of [0.28, 0.16, 0.05])
+        A.sweep([[xOf(uu), y + 0.055, hw + zo], [xOf(uu), y + 0.42, hw + zo]],
+                [0.016, 0.016], 3, FCOL.white, FRGH.hull);
+      A.sweep([[xOf(0.28), y + 0.42, hw + zo], [xOf(0.02, 1) + 0.40, y + 0.42, hw + zo]],
+              [0.015, 0.015], 3, FCOL.white, FRGH.hull);
+    }
+    fit.push('boarding gangway stowed over the stem');
+  };
+  // the helm: a wheel on a binnacle, inside the house and read through its glazing
+  const helm = (u, base) => {
+    const cx = xOf(u), cy = base + 0.62, r = 0.26 * Math.min(1.3, T.loa / 10);
+    A.setCls(FK.DARK);
+    A.box([cx - 0.10, base, -0.20], [cx + 0.10, cy, 0.20], FCOL.dark, FRGH.dark);
+    const N = 8, pts = [], rad = [];
+    for (let i = 0; i <= N; i++){
+      const a = i / N * Math.PI * 2;
+      pts.push([cx + 0.30 * r * Math.sin(a), cy + 0.34 + r * Math.cos(a), r * Math.sin(a)]);
+      rad.push(0.022);
+    }
+    A.sweep(pts, rad, 4, FCOL.dark, FRGH.dark);
+    for (let i = 0; i < 3; i++){
+      const a = i / 3 * Math.PI * 2;
+      A.sweep([[cx, cy + 0.34, 0],
+               [cx + 0.30 * r * Math.sin(a), cy + 0.34 + r * Math.cos(a), r * Math.sin(a)]],
+              [0.016, 0.014], 3, FCOL.dark, FRGH.dark);
+    }
+    fit.push('helm with a wheel');
+  };
+  // an awning on posts, with real slack in the canvas between them
+  const awning = (u0, u1, hAw, nPost) => {
+    const NA = 8, NB = 3, seg = Math.max(1, nPost - 1);
+    A.setCls(FK.CANVAS);
+    const g = [];
+    for (let i = 0; i <= NA; i++){
+      const f = i / NA, u = u0 + (u1 - u0) * f, hw = hb(u) * 0.90;
+      const sagX = Math.sin(Math.PI * ((f * seg) % 1));
+      const row = [];
+      for (let j = 0; j <= NB; j++){
+        const c = j / NB * 2 - 1;
+        const y = hAw - 0.075 * sagX - 0.045 * (1 - c * c);
+        row.push(A.v(xOf(u), y, c * hw, FCOL.canvas, FRGH.canvas, 0));
+      }
+      g.push(row);
+    }
+    for (let i = 0; i < NA; i++) for (let j = 0; j < NB; j++)
+      A.quad(g[i][j], g[i + 1][j], g[i + 1][j + 1], g[i][j + 1]);
+    A.setCls(FK.HULL);
+    for (let i = 0; i < nPost; i++){
+      const u = u0 + (u1 - u0) * i / seg, hw = hb(u) * 0.86;
+      for (const sd of [-1, 1])
+        A.sweep([[xOf(u), shR(u), sd * hw], [xOf(u), hAw - 0.05, sd * hw]],
+                [0.033, 0.028], 4, FCOL.white, FRGH.hull);
+    }
+    fit.push('awning on ' + (nPost * 2) + ' posts, slack canvas');
+    return hAw;
+  };
+  // a hard top: the same roof on four posts but rigid, with a lip all round
+  const hardtop = (u0, u1, hT) => {
+    const hw = hb(0.5 * (u0 + u1)) * 0.92;
+    A.setCls(FK.CANVAS);
+    A.box([xOf(u1), hT, -hw], [xOf(u0), hT + 0.075, hw], FCOL.canvas, FRGH.canvas);
+    A.setCls(FK.HULL);
+    for (const u of [u0 + 0.015, u1 - 0.015]) for (const sd of [-1, 1])
+      A.sweep([[xOf(u), shR(u) + 0.9, sd * hw * 0.94], [xOf(u), hT, sd * hw * 0.94]],
+              [0.038, 0.032], 4, FCOL.white, FRGH.hull);
+    fit.push('hard top on four posts');
+  };
+  // transverse bench seating, which is what the excursion boats carry
+  const benches = (u0, u1, n) => {
+    A.setOcc(0.55); A.setCls(FK.DECK);
+    for (let i = 0; i < n; i++){
+      const u = u0 + (u1 - u0) * (i + 0.5) / n, hw = hb(u) * 0.80, y = shR(u) - 0.02;
+      A.box([xOf(u) - 0.20, y + 0.40, -hw], [xOf(u) + 0.20, y + 0.47, hw], FCOL.white, FRGH.deck);
+      A.box([xOf(u) - 0.23, y + 0.47, -hw], [xOf(u) - 0.17, y + 0.86, hw], FCOL.white, FRGH.deck);
+    }
+    A.setOcc(1.0);
+    fit.push(n + ' rows of bench seats');
+  };
+  // liferaft canisters in white cradles, which every boat in the photograph carries
+  const liferafts = (u, y, n, hw) => {
+    for (let i = 0; i < n; i++){
+      const zc = (n === 1 ? 0 : (i / (n - 1) * 2 - 1) * hw * 0.42);
+      A.setCls(FK.HULL);
+      A.box([xOf(u) - 0.42, y, zc - 0.30], [xOf(u) + 0.42, y + 0.07, zc + 0.30],
+            FCOL.white, FRGH.deck);
+      A.setCls(FK.RAFT);
+      A.sweep([[xOf(u) - 0.40, y + 0.26, zc], [xOf(u) + 0.40, y + 0.26, zc]],
+              [0.26, 0.26], 8, FCOL.raft, FRGH.raft);
+    }
+    fit.push(n + ' liferaft canisters in cradles');
+  };
+  // an outboard: a leg, a cowling, a cavitation plate, a skeg and a trim angle
+  const outboard = (s) => {
+    const xT = xOf(1.0, 0.9), yT = shR(1.0);
+    const tilt = 0.14;
+    A.setCls(FK.DARK);
+    A.box([xT - s * 1.15, yT - 0.05, -s * 0.44], [xT - 0.02, yT + s * 1.30, s * 0.44],
+          FCOL.dark, FRGH.dark);                                              // cowling
+    const lx = xT - s * 0.62, ly = yT - 0.05, by = -T.draft * 0.92;
+    A.sweep([[lx, ly, 0], [lx - tilt * (ly - by), by + 0.14, 0]],
+            [s * 0.24, s * 0.17], 6, FCOL.dark, FRGH.dark);                   // leg
+    A.box([lx - tilt * (ly - by) - s * 0.55, by + 0.10, -s * 0.42],
+          [lx - tilt * (ly - by) + s * 0.42, by + 0.16, s * 0.42], FCOL.dark, FRGH.dark);
+    A.box([lx - tilt * (ly - by) - s * 0.16, by - 0.22, -0.022],
+          [lx - tilt * (ly - by) + s * 0.30, by + 0.10, 0.022], FCOL.dark, FRGH.dark);
+    A.sweep([[lx - tilt * (ly - by) - s * 0.30, by + 0.02, 0],
+             [lx - tilt * (ly - by) - s * 0.66, by + 0.02, 0]],
+            [s * 0.15, s * 0.09], 5, FCOL.dark, FRGH.dark);                   // prop hub
+    fit.push('outboard with a leg, a cowling and a trim angle');
+  };
+  // a boarding ladder over the quarter
+  const ladder = (u) => {
+    A.setCls(FK.HULL);
+    const hw = hb(u) * 1.01, y0 = shR(u) + 0.10;
+    for (const off of [-0.16, 0.16])
+      A.sweep([[xOf(u) + off, y0, hw], [xOf(u) + off, -0.42, hw + 0.16]],
+              [0.024, 0.024], 3, FCOL.white, FRGH.hull);
+    for (let i = 0; i < 3; i++){
+      const f = (i + 0.6) / 3.4;
+      A.sweep([[xOf(u) - 0.16, y0 + (-0.42 - y0) * f, hw + 0.16 * f],
+               [xOf(u) + 0.16, y0 + (-0.42 - y0) * f, hw + 0.16 * f]],
+              [0.020, 0.020], 3, FCOL.white, FRGH.hull);
+    }
+    fit.push('boarding ladder');
+  };
+  // the name, as a band and not as letterforms - see the arithmetic at the head of this
+  // function - plus a Greek ensign on a staff at the transom
+  const nameAndEnsign = () => {
+    A.setCls(FK.DARK);
+    const un = 0.86, hw = hb(un) * 1.005, ly = shR(un) - 0.30 * T.fbLow;
+    for (const sd of [-1, 1])
+      A.box([xOf(un) - 0.34 * T.loa * 0.16, ly, sd * hw - 0.012],
+            [xOf(un) + 0.34 * T.loa * 0.16, ly + 0.16 * T.fbLow, sd * hw + 0.012],
+            FCOL.dark, FRGH.dark);
+    A.setCls(FK.HULL);
+    const ex = xOf(1.0, 0.6) - 0.06, ey = shR(1.0);
+    A.sweep([[ex, ey, 0], [ex - 0.10, ey + 0.92, 0]], [0.020, 0.016], 4, FCOL.white, FRGH.hull);
+    for (let i = 0; i < 5; i++){                        // five stripes of the ensign
+      const y = ey + 0.40 + i * 0.085;
+      A.panel([ex - 0.05, y, 0.02], [ex - 0.05, y + 0.075, 0.02],
+              [ex - 0.05, y + 0.075, 0.60], [ex - 0.05, y, 0.60],
+              i % 2 ? FCOL.white : FCOL.boot, FRGH.canvas);
+    }
+    fit.push('transom name band', 'Greek ensign');
+  };
+
+  /* ---------------------------- the four assemblies ------------------------------- */
+  if (T.key === 'excursion'){
+    const H = house(T.houseU[0], T.houseU[1], T.houseH, 6, true);
+    helm(T.houseU[0] + 0.06, H.base);
+    roofRail(H, 0.36);
+    liferafts(T.houseU[0] + 0.10, H.base + H.h, 2, H.hw);
+    liferafts(T.houseU[1] - 0.06, H.base + H.h, 2, H.hw);
+    ports(0.24, 0.46, 5, 0.115);
+    awning(T.awnU[0], T.awnU[1], T.awnH, 4);
+    benches(T.awnU[0] + 0.04, T.awnU[1] - 0.04, 5);
+    rail(0.03, 0.98, 1.02, 0.185);
+    gangway();
+    pulpit(1.02);
+    A.setCls(FK.HULL);                                                        // horn, forward
+    A.sweep([[xOf(T.houseU[0] + 0.02), H.base + H.h + 0.20, -0.16],
+             [xOf(T.houseU[0] + 0.02) + 0.34, H.base + H.h + 0.20, -0.16]],
+            [0.055, 0.085], 6, FCOL.white, FRGH.hull);
+    for (const u of [0.30, 0.46, 0.62, 0.78]) fender(u, 1, 0.20, 0.72);
+    for (const u of [0.34, 0.66]) fender(u, -1, 0.20, 0.72);
+    for (const [u, sd] of [[0.07, 1], [0.07, -1], [0.96, 1], [0.96, -1]]) cleat(u, sd);
+    ladder(0.95);
+    nameAndEnsign();
+    A.setCls(FK.HULL);
+    A.sweep([[xOf(T.houseU[1]), H.base + H.h, 0], [xOf(T.houseU[1]) + 0.05, H.base + H.h + T.mastH, 0]],
+            [0.040, 0.024], 5, FCOL.white, FRGH.hull);
+    A.setCls(FK.DARK);
+    A.box([xOf(0.90), shR(0.90) - 0.34, hb(0.90) * 0.99], [xOf(0.88), shR(0.90) - 0.22, hb(0.88) * 1.02],
+          FCOL.dark, FRGH.dark);                                              // exhaust outlet
+    fit.push('mast', 'exhaust outlet', 'six fenders over the side');
+  } else if (T.key === 'kaiki'){
+    const H = house(T.houseU[0], T.houseU[1], T.houseH, 4, false);
+    helm(T.houseU[0] + 0.05, H.base);
+    roofRail(H, 0.30);
+    liferafts(T.houseU[0] + 0.09, H.base + H.h, 2, H.hw);
+    /* The frames inside the bulwark. A carvel hull shows its timbers from the deck up,
+       which is the single thing that reads as "wooden" from every framing that resolves
+       the bulwark at all - 0.09 m of frame is 1.5 px at deep-basin and 9 px at crew. */
+    A.setCls(FK.DECK);
+    for (let i = 0; i < 9; i++){
+      const u = 0.10 + 0.80 * i / 8;
+      for (const sd of [-1, 1])
+        A.box([xOf(u) - 0.045, shR(u), sd * hb(u) * 0.985 - 0.055],
+              [xOf(u) + 0.045, shR(u) + T.bulwark * 0.88, sd * hb(u) * 0.985 + 0.055],
+              FCOL.deck, FRGH.deck);
+    }
+    fit.push('nine frames a side inside the bulwark');
+    A.setCls(FK.DECK);                                                        // foredeck hatch
+    A.box([xOf(0.30), shR(0.26) + 0.02, -0.34], [xOf(0.20), shR(0.26) + 0.10, 0.34],
+          FCOL.deck, FRGH.deck);
+    // the derrick: a mast with a boom on it, stayed forward and aft
+    A.setCls(FK.HULL);
+    const mx = xOf(0.46), my = shR(0.46) + T.bulwark;
+    A.sweep([[mx, my, 0], [mx + 0.10, my + T.derrickH, 0]], [0.075, 0.045], 6, FCOL.white, FRGH.hull);
+    A.sweep([[mx + 0.06, my + T.derrickH * 0.62, 0], [mx - 2.9, my + T.derrickH * 0.30, 0]],
+            [0.052, 0.036], 5, FCOL.white, FRGH.hull);                        // the boom
+    for (const dx of [3.6, -3.4]) for (const sd of [-1, 1])
+      A.sweep([[mx + 0.10, my + T.derrickH * 0.94, 0], [mx + dx, shR(0.46) + T.bulwark, sd * hb(0.46) * 0.80]],
+              [0.014, 0.014], 3, FCOL.white, FRGH.hull);                      // the stays
+    // the boarding plank the photograph shows laid along the side deck
+    A.setCls(FK.DECK);
+    A.box([xOf(0.42), shR(0.20) + T.bulwark * 0.55, hb(0.30) * 0.30],
+          [xOf(0.06), shR(0.20) + T.bulwark * 0.55 + 0.05, hb(0.30) * 0.30 + 0.42],
+          FCOL.deck, FRGH.deck);
+    for (const off of [0.0, 0.44]) A.box(
+      [xOf(0.42), shR(0.20) + T.bulwark * 0.55 + 0.05, hb(0.30) * 0.30 + off],
+      [xOf(0.06), shR(0.20) + T.bulwark * 0.55 + 0.13, hb(0.30) * 0.30 + off + 0.04],
+      FCOL.deck, FRGH.deck);
+    // a ring lifebuoy on a pedestal, at the after end of the house
+    A.setCls(FK.HULL);
+    A.sweep([[xOf(0.50), shR(0.50) + T.bulwark, hb(0.50) * 0.55],
+             [xOf(0.50), shR(0.50) + T.bulwark + 0.62, hb(0.50) * 0.55]],
+            [0.026, 0.024], 4, FCOL.white, FRGH.hull);
+    A.setCls(FK.RAFT);
+    {
+      const cx = xOf(0.50), cy = shR(0.50) + T.bulwark + 0.62, cz = hb(0.50) * 0.55;
+      const pts = [], rad = [];
+      for (let i = 0; i <= 8; i++){
+        const a = i / 8 * Math.PI * 2;
+        pts.push([cx + 0.30 * Math.cos(a), cy + 0.30 * Math.sin(a), cz]); rad.push(0.048);
+      }
+      A.sweep(pts, rad, 4, FCOL.raft, FRGH.raft);
+    }
+    for (const u of [0.28, 0.50, 0.72]) fender(u, 1, 0.26, 0.58, FCOL.dark);  // tyres
+    for (const u of [0.38, 0.62]) fender(u, -1, 0.26, 0.58, FCOL.dark);
+    for (const [u, sd] of [[0.09, 1], [0.09, -1], [0.94, 1], [0.94, -1]]) cleat(u, sd);
+    ladder(0.93);
+    nameAndEnsign();
+    fit.push('mast used as a derrick', 'boarding plank on the side deck',
+             'ring lifebuoy on a pedestal', 'five tyres over the side');
+  } else if (T.key === 'cruiser'){
+    const H = house(T.houseU[0], T.houseU[1], T.houseH, 4, true);
+    helm(T.houseU[0] + 0.06, H.base);
+    hardtop(T.hardtopU[0], T.hardtopU[1], T.hardtopH);
+    /* Side decks past the cabin, which is what makes her a cruiser rather than an open
+       boat with a lid: a raised walkway each side with its own toe rail. */
+    A.setCls(FK.DECK);
+    for (let i = 0; i < 7; i++){
+      const u = 0.28 + 0.36 * i / 7, u2 = 0.28 + 0.36 * (i + 1) / 7;
+      for (const sd of [-1, 1])
+        A.panel([xOf(u), shR(u) + 0.06, sd * hb(u) * 0.66], [xOf(u2), shR(u2) + 0.06, sd * hb(u2) * 0.66],
+                [xOf(u2), shR(u2) + 0.06, sd * hb(u2) * 0.97], [xOf(u), shR(u) + 0.06, sd * hb(u) * 0.97],
+                FCOL.deck, FRGH.deck);
+    }
+    fit.push('side decks past the cabin');
+    awning(T.awnU[0], T.awnU[1], T.awnH, 3);
+    liferafts(T.awnU[0] + 0.07, T.awnH + 0.09, 2, hb(T.awnU[0]) * 0.86);
+    benches(T.awnU[0] + 0.03, T.awnU[1] - 0.03, 2);
+    rail(0.05, 0.72, 0.72);
+    pulpit(0.86);
+    // round hull ports along the cabin side
+    A.setCls(FK.DARK);
+    for (let i = 0; i < T.ports; i++){
+      const u = 0.34 + 0.26 * i / Math.max(1, T.ports - 1);
+      for (const sd of [-1, 1])
+        A.sweep([[xOf(u), shR(u) - 0.42, sd * hb(u) * 0.985], [xOf(u), shR(u) - 0.42, sd * hb(u) * 1.012]],
+                [0.135, 0.135], 6, FCOL.dark, FRGH.dark);
+    }
+    // the radar arch, and an aerial on it
+    A.setCls(FK.HULL);
+    const ax = xOf(0.64), ay = shR(0.64), aw = hb(0.64) * 0.80;
+    for (const sd of [-1, 1])
+      A.sweep([[ax, ay, sd * aw], [ax - 0.16, ay + 1.90, sd * aw * 0.86]],
+              [0.045, 0.038], 5, FCOL.white, FRGH.hull);
+    A.sweep([[ax - 0.16, ay + 1.90, -aw * 0.86], [ax - 0.16, ay + 1.90, aw * 0.86]],
+            [0.042, 0.042], 5, FCOL.white, FRGH.hull);
+    A.sweep([[ax - 0.16, ay + 1.90, 0], [ax - 0.16, ay + 2.90, 0]], [0.014, 0.010], 3,
+            FCOL.white, FRGH.hull);
+    // the bathing platform aft, on two brackets
+    A.setCls(FK.DECK);
+    A.box([xOf(1.0, 0.4) - T.platform, shR(1.0) - 0.52, -hb(1.0) * 0.78],
+          [xOf(1.0, 0.4) + 0.04, shR(1.0) - 0.44, hb(1.0) * 0.78], FCOL.deck, FRGH.deck);
+    A.setCls(FK.HULL);
+    for (const sd of [-1, 1])
+      A.box([xOf(1.0, 0.4) - T.platform * 0.86, shR(1.0) - 0.44, sd * hb(1.0) * 0.52 - 0.05],
+            [xOf(1.0, 0.4), shR(1.0) - 0.20, sd * hb(1.0) * 0.52 + 0.05], FCOL.white, FRGH.hull);
+    // an anchor on a bow roller
+    A.setCls(FK.DARK);
+    A.box([xOf(0.02, 1) - 0.42, shR(0.02) - 0.14, -0.09], [xOf(0.02, 1) + 0.10, shR(0.02) + 0.02, 0.09],
+          FCOL.dark, FRGH.dark);
+    for (const u of [0.34, 0.52, 0.70]) fender(u, 1, 0.19, 0.66);
+    for (const u of [0.42, 0.62]) fender(u, -1, 0.19, 0.66);
+    for (const [u, sd] of [[0.06, 1], [0.06, -1], [0.95, 1], [0.95, -1]]) cleat(u, sd);
+    ladder(0.97);
+    nameAndEnsign();
+    fit.push(T.ports + ' hull ports a side', 'radar arch and aerial',
+             'bathing platform on brackets', 'anchor on a bow roller');
+  } else {
+    // the runabout: no house, a side console with a screen, an open cockpit, one outboard
+    const cx = xOf(0.5 * (T.houseU[0] + T.houseU[1])), cb = shR(0.48) - 0.06;
+    A.setCls(FK.HULL);
+    A.box([cx - 0.30, cb, 0.06], [cx + 0.30, cb + T.houseH, 0.52], FCOL.white, FRGH.hull);
+    A.setCls(FK.DARK);
+    A.panel([cx + 0.26, cb + T.houseH, 0.06], [cx + 0.26, cb + T.houseH, 0.52],
+            [cx + 0.06, cb + T.houseH + 0.34, 0.52], [cx + 0.06, cb + T.houseH + 0.34, 0.06],
+            FCOL.dark, FRGH.dark);
+    A.box([cx - 0.24, cb + T.houseH - 0.16, 0.02], [cx - 0.10, cb + T.houseH - 0.02, 0.30],
+          FCOL.dark, FRGH.dark);                                              // the binnacle
+    // three thwarts across the open cockpit the shared deck block has already cut
+    A.setOcc(0.58); A.setCls(FK.DECK);
+    for (const u of [0.42, 0.70, 0.88]){
+      const hw = hb(u) * 0.78, y = shR(u) - 0.40;
+      A.box([xOf(u) - 0.17, y + 0.30, -hw], [xOf(u) + 0.17, y + 0.37, hw], FCOL.white, FRGH.deck);
+    }
+    A.setOcc(1.0);
+    outboard(T.outboard);
+    pulpit(0.44);
+    /* The A-frame the beached pair in the photograph both carry, folded down onto the
+       side deck with its canvas rolled: two tubes and a roll, and nothing more, because
+       the whole assembly is 1.1 m long and 19 px at deep-basin. */
+    A.setCls(FK.HULL);
+    for (const sd of [-1, 1])
+      A.sweep([[xOf(0.60), shR(0.60) + 0.06, sd * hb(0.60) * 0.86],
+               [xOf(0.44), shR(0.44) + 0.30, sd * hb(0.50) * 0.86],
+               [xOf(0.30), shR(0.30) + 0.24, sd * hb(0.36) * 0.80]],
+              [0.021, 0.019, 0.017], 4, FCOL.white, FRGH.hull);
+    A.setCls(FK.CANVAS);
+    for (const sd of [-1, 1])
+      A.sweep([[xOf(0.46), shR(0.44) + 0.30, sd * hb(0.50) * 0.86],
+               [xOf(0.32), shR(0.32) + 0.25, sd * hb(0.38) * 0.82]],
+              [0.075, 0.062], 5, FCOL.canvas, FRGH.canvas);
+    fit.push('bimini frame folded down with its canvas rolled');
+    A.setCls(FK.HULL);
+    for (const sd of [-1, 1])                                                 // grab rails
+      A.sweep([[xOf(0.34), shR(0.34) + 0.10, sd * hb(0.34) * 0.80],
+               [xOf(0.62), shR(0.62) + 0.10, sd * hb(0.62) * 0.80]],
+              [0.020, 0.020], 3, FCOL.white, FRGH.hull);
+    for (const [u, sd] of [[0.10, 1], [0.10, -1], [0.93, 1], [0.93, -1]]) cleat(u, sd);
+    for (const u of [0.46, 0.72]) fender(u, 1, 0.14, 0.42);
+    fender(0.60, -1, 0.14, 0.42);
+    ladder(0.90);
+    A.setCls(FK.RAFT);
+    A.box([xOf(0.16) - 0.16, shR(0.16) - 0.26, -0.14], [xOf(0.16) + 0.16, shR(0.16) - 0.02, 0.14],
+          FCOL.raft, FRGH.raft);                                              // the fuel can
+    fit.push('side console with a screen', 'moulded cockpit liner', 'three thwarts',
+             'grab rails', 'fuel can');
   }
 
   /* ---- the bow wash, and it is the one piece of moving water this component owns.
@@ -12538,17 +13769,17 @@ function buildFleetType(T, A){
       if (sd > 0){ A.quad(a, b, c, d); } else { A.quad(a, d, c, b); }
     }
   }
+  fit.push('bow wash');
 
   const hMid = sh(0.5 * (T.houseU[0] + T.houseU[1]));
+  const air = Math.max(hMid + T.houseH + T.mastH, T.awnU ? T.awnH : 0,
+                       T.hardtopH || 0, T.derrickH ? shR(0.46) + T.bulwark + T.derrickH : 0,
+                       T.arch ? shR(0.64) + 2.90 : 0);
   return { verts: A.P.length / 3 - v0, tris: (A.I.length - i0) / 3, v0, i0,
            dims: { key: T.key, loaM: T.loa, beamM: T.beam, draftM: T.draft,
-                   freeboardStemM: +sh(0).toFixed(2), freeboardAftM: +sh(1).toFixed(2),
-                   airDraftM: +Math.max(hMid + T.houseH + T.mastH, T.awnU ? T.awnH : 0).toFixed(2),
-                   fittings: [T.houseU ? (T.houseH > 1.5 ? 'wheelhouse' : 'console') : null,
-                              T.awnU ? 'awning' : null,
-                              T.raft ? 'liferaft canister' : null,
-                              T.outboard ? 'outboard' : null, T.tube ? 'RIB tube' : null,
-                              'rubbing strake', 'bow wash'].filter(Boolean).join(', ') } };
+                   freeboardStemM: +shR(0).toFixed(2), freeboardMinM: +sh(T.uLow).toFixed(2),
+                   freeboardAftM: +sh(1).toFixed(2),
+                   airDraftM: +air.toFixed(2), fittings: fit.join(', ') } };
 }
 
 /* ---- the berths, solved rather than typed, on the primitives the framing search
@@ -12684,7 +13915,9 @@ function fleetLoop(x, z, T, k){
     if (ck < 5){ FLEET_REJECT.pWreck++; return null; }
     // and clear of the ferry, which cannot be scheduled apart - see the note there
     if (FLEET_FERRY_SAMP.length){
-      const need = 0.5 * T.beam + 0.5 * FLEET_TYPES[2].beam + 5.0;
+      // the ferry's own beam, taken off the step that runs the ferry rather than off a
+      // literal type index: the roster's type order is not the slider's step order
+      const need = 0.5 * T.beam + 0.5 * FLEET_TYPES[FLEET_SEQ[2]].beam + 5.0;
       for (let q = 0; q < FLEET_FERRY_SAMP.length; q++)
         if (Math.hypot(FLEET_FERRY_SAMP[q][0] - p.x, FLEET_FERRY_SAMP[q][1] - p.z) < need){
           FLEET_REJECT.spacing++; return null;
@@ -13337,7 +14570,7 @@ function fleetPose(J, t){
 }
 function fleetUpdate(t){
   if (!fleetMeshes.length) return;
-  const n = [0, 0, 0];
+  const n = new Array(FLEET_TYPES.length).fill(0);
   for (const J of FJOURNEY) J._active = false;
   for (let k = 0; k < FJOURNEY.length; k++){
     const J = FJOURNEY[k];
@@ -15024,7 +16257,8 @@ function pplSunShadow(){
 
      So a crew route is expressed in the BOAT's frame: x aft from the stem, z athwart,
      and the deck height taken from that hull type's own sheer curve, the same
-     `fbAft + (fbStem - fbAft) * (1-u)^1.45` `buildFleetType` lofts the topside to. Leg
+     `fleetSheer(T, u)` `buildFleetType` lofts the topside to, and it is now the same call
+     rather than a second copy of the formula. Leg
      lengths are therefore constants - they are distances along a deck - which is what
      the cycle length has to be built out of.
 
@@ -15061,9 +16295,12 @@ function pplSunShadow(){
       let J = null;
       for (const q of FJOURNEY) if (q.k === C.jk) J = q;
       if (!J) continue;
+      /* Both of these used to be re-typed here off the old single hull form, so a change
+         to a hull left a figure standing in the air or buried in the deck. They now go
+         through the same two module-scope functions `buildFleetType` lofts with. */
       const T = FLEET_TYPES[J.type];
-      const shAt = u => T.fbAft + (T.fbStem - T.fbAft) * Math.pow(1 - u, 1.45);
-      const hbAt = u => 0.5 * T.beam * yTab(FPLAN, u);
+      const shAt = u => fleetSheer(T, u);
+      const hbAt = u => fleetHalfBeam(T, u);
       const legs = [];
       let ok = true;
       for (const [u, zf, state, dwell] of C.st){
@@ -15199,7 +16436,7 @@ function pplSunShadow(){
          thirds aft on a sheered topside stands lower than one at the stem. */
       const J = P.journey, T = FLEET_TYPES[J.type], M = J._M;
       const u = Math.min(0.97, Math.max(0.03, -pl.x / T.loa));
-      const dy = T.fbAft + (T.fbStem - T.fbAft) * Math.pow(1 - u, 1.45) - 0.05;
+      const dy = fleetSheer(T, u) - 0.05;
       if (M){
         _pv.set(pl.x, dy, pl.z).applyMatrix4(M);
         let lx = ah.x - bh.x, lz = ah.z - bh.z;
@@ -16963,6 +18200,12 @@ function idPass(p, t, fov, mode){
      the reading. ---- */
   const vFL2 = floraMesh ? floraMesh.visible : false;
   if (mode !== 'real' && floraMesh) floraMesh.visible = false;
+  /* ---- and the rain, round 29, on exactly the same rule. A drop crossing the wall is
+     not rock and a drop over the mouth is not sky, so the drop layer is hidden in every
+     mask mode and left alone in 'real'. It is already invisible at the shipped default,
+     so this line changes nothing there and exists for the states where it is not. ---- */
+  const vRN = rainMesh ? rainMesh.visible : false;
+  if (mode !== 'real' && rainMesh) rainMesh.visible = false;
   /* ---- and the Activity fleet, which this round found had never been on the rule at
      all. The wreck, both Wallys, the people and the birds are each blacked or hidden in
      every mask mode so that a hull standing in front of the rock is not scored as rock;
@@ -17077,6 +18320,7 @@ function idPass(p, t, fov, mode){
   if (birdMesh) birdMesh.visible = vBD;
   if (scMesh) scMesh.visible = vSC;
   if (floraMesh) floraMesh.visible = vFL2;
+  if (rainMesh) rainMesh.visible = vRN;
   for (let i = 0; i < fleetMeshes.length; i++) fleetMeshes[i].visible = vFL[i];
   for (let i = 0; i < uwM.length; i++) uwM[i].layers.mask = uwL[i];
   yachtMesh.material = mY; yachtMesh.visible = vY; yachtMirror.visible = vYM;
@@ -20931,6 +22175,143 @@ window.__navShadow = function (dxBeach, dxWater){
 
    With no argument it returns the build-time stats: what was planted, where, and what was
    declined with the number that declined it. */
+/* ---- __navTuft: the float32 port, checked against the GPU that runs the real one ------
+   Round 29's item 3 rests on a claim - that `tuftHashJS` and `tuftFieldJS` land on the
+   same cells the fragment shaders paint - and a claim is not a measurement. This renders
+   the GLSL field itself into a float target over a grid of world points, reads it back,
+   and compares it against the port sample by sample. Four channels, so the comparison is
+   on every quantity the placement uses and not only on the one it reports:
+
+     R  tuftHash(c + 11.3)   the occupancy hash, which decides WHICH cells carry a tuft
+     G  tuftField(p, ...)    the field itself
+     B  tuftHash(c + 3.7)    the jitter's x, which decides WHERE in the cell it stands
+     A  tuftHash(c + 27.5)   the size draw
+
+   The verdict is `occupancyDecisionsAgree`: the fraction of sampled cells on which the
+   two implementations make the same accept/reject call at this coverage. That is the
+   quantity the placement actually consumes, and a one-ulp disagreement from a fused
+   multiply-add inside `dot()` can only move it by the measure of the set of hashes
+   within one ulp of the threshold.
+
+   Built lazily and torn down by nothing: it costs one 64 x 64 float target and one
+   program the first time it is called, and nothing at all in a frame. ---- */
+let tuftProbe = null;
+window.__navTuft = function (o){
+  o = o || {};
+  const cov  = o.cov  === undefined ? 0.42 : +o.cov;
+  const cell = o.cell === undefined ? TUFT_CELL : +o.cell;
+  const n    = Math.max(2, Math.min(256, o.n === undefined ? 96 : o.n | 0));
+  /* An irrational step and an off-lattice origin, so the samples do not all land on cell
+     corners or on one row of cells: 0.5307 m over a 2.4 m cell walks the whole cell in
+     both axes and never repeats inside the grid. The patch is the apron and the back of
+     the beach, which is where the population this checks actually stands. */
+  const st = o.step === undefined ? 0.5307 : +o.step;
+  const x0 = o.x0 === undefined ? -71.317 : +o.x0;
+  const z0 = o.z0 === undefined ? 131.733 : +o.z0;
+  if (!tuftProbe){
+    let type = THREE.FloatType;
+    const mk = ty => new THREE.WebGLRenderTarget(n, n, {
+      type: ty, format: THREE.RGBAFormat, depthBuffer: false, stencilBuffer: false,
+      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uTC: { value: new THREE.Vector4(0, 0, 1, 1) },
+                  uTCP: { value: new THREE.Vector2(0.42, 2.4) } },
+      vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: GLSL_TUFT + `
+        uniform vec4 uTC;
+        uniform vec2 uTCP;
+        void main(){
+          vec2 ij = gl_FragCoord.xy - 0.5;
+          vec2 p = vec2(uTC.x + ij.x * uTC.z, uTC.y + ij.y * uTC.w);
+          vec2 c = floor(p / uTCP.y);
+          gl_FragColor = vec4(tuftHash(c + 11.3), tuftField(p, uTCP.x, uTCP.y),
+                              tuftHash(c + 3.7), tuftHash(c + 27.5));
+        }`
+    });
+    const sc = new THREE.Scene();
+    sc.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat));
+    tuftProbe = { tgt: mk(type), mat, sc,
+                  cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1),
+                  type: 'Float', size: n };
+  }
+  if (tuftProbe.size !== n){ tuftProbe.tgt.setSize(n, n); tuftProbe.size = n; }
+  tuftProbe.mat.uniforms.uTC.value.set(x0, z0, st, st);
+  tuftProbe.mat.uniforms.uTCP.value.set(cov, cell);
+  const buf = new Float32Array(n * n * 4);
+  const sTgt = renderer.getRenderTarget();
+  renderer.setRenderTarget(tuftProbe.tgt);
+  renderer.render(tuftProbe.sc, tuftProbe.cam);
+  let readOk = true, err = null;
+  try { renderer.readRenderTargetPixels(tuftProbe.tgt, 0, 0, n, n, buf); }
+  catch (e){ readOk = false; err = String(e); }
+  renderer.setRenderTarget(sTgt);
+  renderer.info.reset();
+  if (!readOk) return { error: 'float readback unavailable', detail: err };
+  const occ = tuftOcc(cov);
+  let mxH = 0, sumH = 0, mxF = 0, sumF = 0, mxJ = 0, mxS = 0;
+  let agree = 0, disagree = 0, blobAgree = 0, blobDis = 0, occupied = 0, inBlob = 0;
+  /* Is the residue the ARITHMETIC or the READBACK? A 16-bit float carries ten mantissa
+     bits, so if every difference lies inside one half-float ulp of the port's own value
+     then the two implementations agree to better than the channel can carry and the
+     residue is the probe's, not the hash's. Reported rather than assumed, because the two
+     conclusions are different: one would be a port that needs fixing. */
+  const halfUlp = v => (v === 0 ? Math.pow(2, -24)
+                                : Math.pow(2, Math.floor(Math.log2(Math.abs(v))) - 10));
+  let inHalf = 0;
+  const cells = new Map();
+  for (let j = 0; j < n; j++){
+    for (let i = 0; i < n; i++){
+      const k = (j * n + i) * 4;
+      /* The sample point is built the way the shader builds it - a float32 origin plus a
+         float32 product - because a double-precision `x0 + i * st` lands a different
+         float32 and, next to a cell boundary, in a different cell. */
+      const px = _f32(_f32(x0) + _f32(i * _f32(st)));
+      const pz = _f32(_f32(z0) + _f32(j * _f32(st)));
+      const cx = Math.floor(_f32(px / _f32(cell)));
+      const cz = Math.floor(_f32(pz / _f32(cell)));
+      const hJ = tuftHashOff(cx, cz, TF.oOcc);
+      const fJ = tuftFieldJS(px, pz, cov, cell);
+      const jJ = tuftHashOff(cx, cz, TF.oJx);
+      const sJ = tuftHashOff(cx, cz, TF.oSz);
+      const dH = Math.abs(hJ - buf[k]), dF = Math.abs(fJ - buf[k + 1]);
+      const dJ = Math.abs(jJ - buf[k + 2]), dS = Math.abs(sJ - buf[k + 3]);
+      sumH += dH; sumF += dF;
+      if (dH > mxH) mxH = dH; if (dF > mxF) mxF = dF;
+      if (dJ > mxJ) mxJ = dJ; if (dS > mxS) mxS = dS;
+      if (dH <= halfUlp(hJ) && dJ <= halfUlp(jJ) && dS <= halfUlp(sJ)) inHalf++;
+      // the decision the placement consumes, per distinct cell
+      const key = cx + ',' + cz;
+      if (!cells.has(key)){
+        cells.set(key, 1);
+        const okJ = hJ <= occ, okG = buf[k] <= occ;
+        if (okJ === okG) agree++; else disagree++;
+        if (okJ) occupied++;
+      }
+      // and the same question at the level of the drawn blob
+      const bJ = fJ > 0, bG = buf[k + 1] > 0;
+      if (bJ === bG) blobAgree++; else blobDis++;
+      if (bG) inBlob++;
+    }
+  }
+  const N = n * n;
+  return {
+    samples: N, distinctCells: cells.size, cov, cellM: cell, stepM: st,
+    patchOriginXZ: [x0, z0], patchSpanM: +((n - 1) * st).toFixed(2),
+    occupancyThreshold: +occ.toFixed(6),
+    occupiedCells: occupied,
+    occupancyDecisionsAgree: cells.size ? +(agree / cells.size).toFixed(6) : null,
+    occupancyDecisionsDisagree: disagree,
+    insideBlobDecisionsAgree: +(blobAgree / N).toFixed(6),
+    insideBlobDecisionsDisagree: blobDis,
+    paintedCoverage: +(inBlob / N).toFixed(4),
+    hashMaxAbsDiff: mxH, hashMeanAbsDiff: sumH / N,
+    fieldMaxAbsDiff: mxF, fieldMeanAbsDiff: sumF / N,
+    jitterHashMaxAbsDiff: mxJ, sizeHashMaxAbsDiff: mxS,
+    allThreeHashesWithinHalfFloatUlp: +(inHalf / N).toFixed(6),
+    note: 'GPU is the GLSL tuftField the two fragment shaders run; JS is the Math.fround '
+        + 'port the flora placement uses'
+  };
+};
 window.__navFlora = function (framings, tSec){
   if (!floraMesh || !floraStats) return { error: 'no flora built' };
   if (framings === undefined) return floraStats;
@@ -22079,6 +23460,37 @@ window.__navRegress = function (){
     put('cond.water.back', c.water.back.join(','));
     c.swell.forEach((s, i) => put('cond.swell[' + i + ']', s.dir.join(',') + '|' + s.lengthM + '|' + s.ampM));
     put('cond.panelRows', window.__navCondPanel ? window.__navCondPanel().rows.length : 0);
+    /* ---- 10a. rain, round 29. Every key here is new and not one existing key moves: the
+       state is 0 at the shipped default and every consumer is an exact identity there, so
+       the before/after pair either side of this round has to show these as ADDED and
+       nothing as CHANGED. That is the item's own proof and it is why they are read here.
+       Nothing time-varying: the drop layer is a pure function of uTime and its count is a
+       function of the slider, so this handle returns the same object twice. ---- */
+    put('cond.weatherRows', window.__navCondPanel
+        ? (window.__navCondPanel().weatherRows || []).length : 0);
+    if (window.__navRain){
+      const R = window.__navRain();
+      put('rain.amount', R.amount);
+      put('rain.atDefault', R.atDefault ? 1 : 0);
+      put('rain.surfaceRingGain', R.surfaceRingGain);
+      put('rain.groundWet', R.groundWet);
+      put('rain.dropAlpha', R.dropAlpha);
+      put('rain.drops', R.drops); put('rain.dropTriangles', R.dropTriangles);
+      put('rain.drawCalls', R.drawCalls);
+      put('rain.maxInstances', R.column ? R.column.maxInstances : 0);
+      put('rain.columnVolumeM3', R.column ? R.column.volumeM3 : 0);
+      put('rain.fogOverReference', R.fogOverReference);
+      out['rain.fallDir'] = R.fallDir.join(',');
+    }
+    if (window.__navCausticWake){
+      /* And round 29's other item, pinned the same way: the switch, the slots and how many
+         hulls are under way at the regression's own clock. A later round that drops the
+         coupling, the switch or the wake list sends these to 0 and the diff says which. */
+      const CW = window.__navCausticWake();
+      put('causwake.on', CW.on ? 1 : 0);
+      put('causwake.slots', CW.wakeSlots);
+      put('causwake.activeAtRegressT', CW.wakesActive);
+    }
   }
 
   /* ---- 10b. the activity state, added in round 19 with the fleet. Every key here is
@@ -22242,6 +23654,39 @@ window.__navRegress = function (){
       for (const k in S.perSpecies) put('flora.n.' + k, S.perSpecies[k]);
       out['flora.rootYM'] = S.rootYM.join(',');
       out['flora.crownTopYM'] = S.crownTopYM.join(',');
+      /* Round 29's unification, pinned. `fractionOnTuftAfter` is the item: a later round
+         that reverts the snap, breaks the float32 port or moves the cell size sends it
+         back toward the coverage of the painted field and the diff says so. */
+      if (S.tuftUnification){
+        const U = S.tuftUnification;
+        put('flora.tuft.cellM', U.cellM);
+        put('flora.tuft.eligible', U.eligible);
+        put('flora.tuft.onFaceNoField', U.onFaceNoPaintedField);
+        put('flora.tuft.snapped', U.snapped);
+        put('flora.tuft.snapMissed', U.snapMissed);
+        put('flora.tuft.fieldAtRootBefore', U.meanFieldAtRootBefore);
+        put('flora.tuft.fieldAtRootAfter', U.meanFieldAtRootAfter);
+        put('flora.tuft.inCoreBefore', U.fractionInBlobCoreBefore);
+        put('flora.tuft.inCoreAfter', U.fractionInBlobCoreAfter);
+        put('flora.tuft.meanNearestBeforeM', U.meanNearestTuftBeforeM);
+        put('flora.tuft.meanNearestAfterM', U.meanNearestTuftAfterM);
+        put('flora.tuft.meanMoveM', U.meanMoveM);
+        put('flora.tuft.maxMoveM', U.maxMoveM);
+        put('flora.tuft.cellsUsed', U.distinctCellsUsed);
+      }
+      if (window.__navTuft){
+        /* And the port's own agreement with the GPU, so the claim item 3 rests on is a
+           number in the same table as everything else it moved. */
+        const P = window.__navTuft();
+        if (!P.error){
+          put('flora.port.cells', P.distinctCells);
+          put('flora.port.occAgree', P.occupancyDecisionsAgree);
+          put('flora.port.occDisagree', P.occupancyDecisionsDisagree);
+          put('flora.port.blobAgree', P.insideBlobDecisionsAgree);
+          put('flora.port.hashMaxDiffE9', Math.round(P.hashMaxAbsDiff * 1e9));
+          put('flora.port.fieldMaxDiffE9', Math.round(P.fieldMaxAbsDiff * 1e9));
+        }
+      }
       const M = window.__navFlora(['flora-apron', 'back-wall'], REGRESS.t);
       for (const nm in M){
         const f = M[nm];
@@ -22634,15 +24079,27 @@ const COND = {
   cloud: 0,         // 0 clear .. 1 overcast
   swell: 1,         // multiplier on the four swell amplitudes; also chop and hull motion
   windDeg: 0,       // veer of the swell's entry bearing, degrees, + is clockwise
-  turb: 1           // turbidity multiplier on the water's particulate load
+  turb: 1,          // turbidity multiplier on the water's particulate load
+  /* Round 29. 0 is the shipped default and it is a BIT-EXACT no-op, not an approximate
+     one: every consumer either returns on a uniform branch or takes its value through
+     `mix(a, b, 0)` and `max(x, 0)`, and `applyLight` keeps its own exact-restore branch
+     for it. `__navRegress()` either side of this round is what proves that. */
+  rain: 0           // 0 dry .. 1 the squall itself
 };
 const COND_RANGE = {
   tMin: [-390, 210, 3], cloud: [0, 1, 0.01], swell: [0, 2.5, 0.05],
-  windDeg: [-60, 60, 1], turb: [0.35, 3, 0.05]
+  windDeg: [-60, 60, 1], turb: [0.35, 3, 0.05], rain: [0, 1, 0.01]
 };
 const condAtDefault = () => COND.tMin === 0 && COND.cloud === 0 && COND.swell === 1
-                         && COND.windDeg === 0 && COND.turb === 1;
+                         && COND.windDeg === 0 && COND.turb === 1 && COND.rain === 0;
+/* Two predicates and not one, and the split is load-bearing rather than tidy. The SUN
+   has not moved when it rains, so the expensive bake must still take its restore-by-copy
+   path - re-marching at 265/45 is not the identity, the comment at the head of this
+   section says why, and a rain slider that silently re-marched every baked field would
+   make turning rain off again a different world. The LIGHT has moved, so `applyLight`
+   must leave its exact-restore branch. */
 const sunAtReference = () => COND.tMin === 0 && COND.cloud === 0;
+const lightAtReference = () => sunAtReference() && COND.rain === 0;
 
 /* ---- the sun's own path. Latitude is Navagio's; the declination is the one free
    parameter and it is solved rather than chosen: it is the declination whose afternoon
@@ -22722,7 +24179,7 @@ const pushColour = (exact) => {
   if (exact) scene.fog.color.copy(LIGHT0.fogCol); else scene.fog.color.copy(HAZE);
 };
 function applyLight(){
-  if (sunAtReference()){
+  if (lightAtReference()){
     SUN_IRR.copy(LIGHT0.sunIrr); SKY_IRR.copy(LIGHT0.skyIrr);
     sun.intensity = LIGHT0.sunI; hemi.intensity = LIGHT0.hemiI;
     sun.color.copy(LIGHT0.sunLightCol);
@@ -22737,6 +24194,7 @@ function applyLight(){
     return;
   }
   const cl = COND.cloud;
+  const rn = COND.rain;
   /* Air mass by Kasten-Young, relative to the reference altitude, and three optical
      depths - Rayleigh plus a Mediterranean aerosol - so the beam reddens and dims on the
      way down exactly as much as the extra path costs it. At the reference altitude the
@@ -22750,7 +24208,13 @@ function applyLight(){
      illuminance still falls, which is what makes an overcast cove read as flat rather than
      as dark, and it is why the shadow softens by losing its contrast as well as by
      widening its edge in the bake. */
-  const fSun = Math.pow(1 - cl, 2.2);
+  /* Rain veils the beam on its own account and does not need cloud to do it - the brief's
+     scene is a summer squall crossing a channel, which is exactly a sunshower, and the
+     panel keeps the two sliders orthogonal so a reader can build one. A curtain of water
+     at the intensities this slider reaches costs the direct beam about half; it is a
+     Beer-Lambert loss through a drop population and it is stated as one number rather
+     than derived, because no reference photograph of this cove is a rain photograph. */
+  const fSun = Math.pow(1 - cl, 2.2) * (1 - 0.52 * rn);
   const altF = Math.min(1, Math.sin(THREE.MathUtils.degToRad(Math.max(SUN_ALT, 0)))
                          / Math.sin(THREE.MathUtils.degToRad(SUN_ALT0)));
   const fSky = (1 + 1.35 * cl) * (0.42 + 0.58 * altF);
@@ -22777,11 +24241,31 @@ function applyLight(){
   SKY_HOR.setRGB(SKY_HOR.r * (1 + 0.30 * warm), SKY_HOR.g * (1 + 0.08 * warm),
                  SKY_HOR.b * Math.max(0.35, 1 - 0.16 * warm));
   HAZE.copy(LIGHT0.haze).lerp(greyOf(LIGHT0.haze, _cA).multiplyScalar(1.12), cl * 0.75);
-  scene.fog.density = LIGHT0.fogD * (1 + 2.2 * cl);
-  waterMat.uniforms.uFogD.value = LIGHT0.waterFogD * (1 + 2.2 * cl);
-  seaFloorMat.uniforms.uFogD.value = LIGHT0.floorFogD * (1 + 2.2 * cl);
-  skyMat.uniforms.uSunDisc.value = 1 - cl;
-  skyMat.uniforms.uCloud.value = cl;
+  /* ---- reduced visibility, round 29 -------------------------------------------------
+     The fourth thing rain does, and it is the one that makes a cove read as wet from a
+     wide framing where no individual drop resolves. It goes through the SAME three fog
+     densities cloud already moves, because a curtain of falling water is an extinction
+     along the sight line exactly as a haze is, and a second mechanism for one concept
+     would be two things to keep in step.
+
+     The strength is set against the enclosure's own scale rather than picked: the mouth
+     is 200-250 m across and the far headland stands about 300 m from the wide framings,
+     so a squall that puts a visible grey on that headland and still leaves the near
+     water clear needs an optical depth near 1 at 300 m, i.e. a density near 0.0033 /m.
+     The reference density is 0.00019, so the multiplier at full rain is about 17.
+     4.2 x is the panel's own top, which lands the far headland at optical depth 0.24
+     and the horizon beyond the mouth at 1.4 - a squall crossing the channel and not a
+     white-out, which is what the brief describes.
+
+     And the haze itself greys, for the same reason the cloud path greys it: what is
+     being seen through the rain IS the rain, lit by the whole sky. */
+  HAZE.lerp(greyOf(LIGHT0.haze, _cA).multiplyScalar(1.05), rn * 0.55);
+  const fogR = 1 + 3.2 * rn;
+  scene.fog.density = LIGHT0.fogD * (1 + 2.2 * cl) * fogR;
+  waterMat.uniforms.uFogD.value = LIGHT0.waterFogD * (1 + 2.2 * cl) * fogR;
+  seaFloorMat.uniforms.uFogD.value = LIGHT0.floorFogD * (1 + 2.2 * cl) * fogR;
+  skyMat.uniforms.uSunDisc.value = (1 - cl) * (1 - 0.75 * rn);
+  skyMat.uniforms.uCloud.value = Math.min(1, cl + 0.55 * rn);
   pushColour(false);
 }
 
@@ -22823,6 +24307,161 @@ function applyWater(){
   fe.copy(e);
   sc.copy(LIGHT0.scat).multiplyScalar(1 + 0.90 * k);
   bk.copy(LIGHT0.back).multiplyScalar(1 + 0.90 * k);
+}
+
+/* ---- the falling drops, round 29 ----------------------------------------------------
+   The one thing rain needs that no existing field could carry: BRIEF asks for the squall
+   itself and a squall has drops in the air. Everything else this round's rain does - the
+   impact stipple, the wetted rock and sand, the lost visibility - is a term added to a
+   surface that already existed, which is why the whole feature costs ONE draw call and
+   costs it only when it is switched on.
+
+   ONE InstancedMesh, ONE geometry of two triangles, ONE material, and `visible = false`
+   at the shipped default, so `renderer.info` reports the same 24 calls and the same
+   628,843 triangles it reported before this round.
+
+   WHAT IS AND IS NOT SIMULATED, stated because the honest version of this is a declared
+   under-sampling. Marshall-Palmer at 10 mm/h gives about 3,000 drops per cubic metre of
+   all sizes; this draws 6,000 in a 30 x 30 x 26 m column, i.e. 0.26 per cubic metre, four
+   orders of magnitude short, and no instanced-particle rain in any renderer is otherwise.
+   The consequence is stated rather than hidden: the drop layer is a NEAR-FIELD cue and
+   the weight of the rain is carried by the three fields that ARE correctly scaled - the
+   surface stipple, the wetting and the extinction - each of which is a continuum term and
+   none of which depends on this count. The compensation is the usual one and it is
+   bounded: a streak is drawn at least one pixel wide and its opacity is divided by
+   exactly the factor its width was multiplied by, so widening it for resolution cannot
+   brighten it.
+
+   The column follows the camera and wraps, so a fixed instance count covers an unbounded
+   sheet of rain: the wrap is `mod`, the base positions are a fixed low-discrepancy set,
+   and nothing is stateful - the whole layer is a pure function of `uTime`, which is what
+   lets every measurement handle in this page pin the clock and get the same drops back.
+   Not on REFLECT_LAYER and not on SUBMERGED_LAYER, on the fleet's rule: a second pass
+   costs a second call. */
+const RAIN_MAX = 6000;
+const RAIN_BOX = new THREE.Vector2(15.0, 26.0);   // half-width and height of the column
+const RAIN_FALL = new THREE.Vector3(0, -1, 0);    // unit, down-wind; written by applyRain
+const RAIN_ALPHA = { value: 0 };
+(function buildRain(){
+  const g = new THREE.PlaneGeometry(1, 1);
+  const drop = new Float32Array(RAIN_MAX * 4);
+  /* A base set that is even without being a lattice: the two-dimensional additive
+     recurrence on the plastic number, which is the lowest-discrepancy sequence there is
+     for this job and leaves no rows for the eye to find. */
+  const P1 = 0.7548776662466927, P2 = 0.5698402909980532;
+  for (let i = 0; i < RAIN_MAX; i++){
+    const a = (0.5 + P1 * (i + 1)) % 1, b = (0.5 + P2 * (i + 1)) % 1;
+    const s = Math.sin(i * 12.9898 + 78.233) * 43758.5453;
+    const c = Math.sin(i * 39.3468 + 11.135) * 24634.6345;
+    drop[i * 4]     = (a * 2 - 1) * RAIN_BOX.x;
+    drop[i * 4 + 1] = (b * 2 - 1) * RAIN_BOX.x;
+    drop[i * 4 + 2] = s - Math.floor(s);        // speed and length jitter
+    drop[i * 4 + 3] = c - Math.floor(c);        // phase down the column
+  }
+  g.setAttribute('aDrop', new THREE.InstancedBufferAttribute(drop, 4));
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, depthTest: true, fog: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: waterMat.uniforms.uTime,          // the clock every handle already pins
+      uPixS: waterMat.uniforms.uPixScale,      // and the footprint it already computes
+      uHaze: { value: seaFloorMat.uniforms.uHaze.value },   // the sky the drops carry
+      uBox:  { value: RAIN_BOX },
+      uFall: { value: RAIN_FALL },
+      uAlpha: RAIN_ALPHA
+    },
+    vertexShader: /* glsl */`
+      attribute vec4 aDrop;
+      uniform float uTime, uPixS;
+      uniform vec2 uBox;
+      uniform vec3 uFall;
+      varying vec2 vQ;
+      varying float vDim;
+      void main(){
+        float W = uBox.x * 2.0;
+        // the column wraps around the lens, so 6,000 instances cover an unbounded sheet
+        vec2 rel = mod(aDrop.xy - cameraPosition.xz + uBox.x, W) - uBox.x;
+        // 6.6 to 9.6 m/s: the terminal velocity of a 1.2 to 2.6 mm drop at sea level
+        float spd = 6.6 + 3.0 * aDrop.z;
+        float H = uBox.y;
+        float yy = H * 0.58 - mod(uTime * spd + aDrop.w * H, H);
+        vec3 c = vec3(cameraPosition.x + rel.x, cameraPosition.y + yy,
+                      cameraPosition.z + rel.y);
+        vec3 up = -uFall;
+        vec3 eye = cameraPosition - c;
+        float dist = max(length(eye), 0.05);
+        vec3 rt = cross(up, eye / dist);
+        float rl = length(rt);
+        rt = rl > 1e-4 ? rt / rl : vec3(1.0, 0.0, 0.0);
+        // the streak is the drop smeared over one 1/60 s exposure, plus a little
+        float len = spd * (0.030 + 0.020 * aDrop.z);
+        // at least one pixel across, and the opacity pays back exactly what the widening
+        // gave it, so a distant streak fades instead of growing into a bright bar
+        float wPhys = 0.0018;
+        float wid = max(wPhys, uPixS * dist * 1.10);
+        vDim = wPhys / wid;
+        vQ = position.xy;
+        vec3 wpos = c + rt * (position.x * wid) + up * (position.y * len);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wpos, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uHaze;
+      uniform float uAlpha;
+      varying vec2 vQ;
+      varying float vDim;
+      void main(){
+        // across the streak: a triangular profile, which is what a one-pixel line is
+        float a = max(0.0, 1.0 - abs(vQ.x) * 2.0);
+        // and along it: tapered at both ends so a streak has no square cap
+        a *= 1.0 - smoothstep(0.30, 0.50, abs(vQ.y));
+        a *= uAlpha * max(vDim, 0.085);
+        if (a <= 0.002) discard;
+        // a drop is a lens full of sky, so it carries the haze's own radiance and a
+        // little more: it invents no colour of its own and greys with the sky when the
+        // Conditions panel greys it
+        gl_FragColor = vec4(uHaze * 1.35, a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  });
+  rainMesh = new THREE.InstancedMesh(g, mat, RAIN_MAX);
+  rainMesh.name = 'rain';
+  rainMesh.frustumCulled = false;
+  rainMesh.count = 0;
+  rainMesh.visible = false;
+  rainMesh.renderOrder = 12;      // after the water, which is the only other transparent
+  scene.add(rainMesh);
+  rainStats = { maxInstances: RAIN_MAX, trianglesPerInstance: g.index.count / 3,
+                columnHalfWidthM: RAIN_BOX.x, columnHeightM: RAIN_BOX.y,
+                volumeM3: +(4 * RAIN_BOX.x * RAIN_BOX.x * RAIN_BOX.y).toFixed(0),
+                onReflectLayer: false, onSubmergedLayer: false };
+})();
+
+/* Rain's own applier. Three writes and a count, and each one is the identity at 0:
+   `RAIN_U` and `RAIN_WET` are read only inside a uniform branch or a `mix`, and a mesh
+   with `visible = false` contributes no call and no triangle to `renderer.info`. */
+function applyRain(){
+  const r = COND.rain;
+  RAIN_U.value = r;
+  /* The ground stays wet after the rain eases, which is the brief's own scene - an hour
+     after the squall, with the limestone still gleaming - so wetness is a saturating
+     function of intensity rather than the intensity itself, and it reaches 0.86 at the
+     top of the slider instead of 1. A rock is never a mirror. */
+  RAIN_WET.value = r <= 0 ? 0 : 0.86 * Math.pow(r, 0.45);
+  RAIN_ALPHA.value = r <= 0 ? 0 : 0.62 * Math.min(1, r * 1.6);
+  /* The slant is the wind's, taken from the same bearing the panel reports and the fleet
+     lies to, so a reader who veers the wind sees the rain veer with it. 16 degrees off
+     vertical at the top of the slider: a squall, not a hurricane. */
+  const th = THREE.MathUtils.degToRad(condWindFromDeg() + 180);   // toward, not from
+  const tilt = Math.tan(THREE.MathUtils.degToRad(16 * r));
+  const hx = (NORTH.x * Math.cos(th) + EAST.x * Math.sin(th)) * tilt;
+  const hz = (NORTH.z * Math.cos(th) + EAST.z * Math.sin(th)) * tilt;
+  RAIN_FALL.set(hx, -1, hz).normalize();
+  if (rainMesh){
+    const n = Math.round(RAIN_MAX * Math.min(1, r * 1.25));
+    rainMesh.count = n;
+    rainMesh.visible = n > 0;
+  }
 }
 
 /* ---- the bake. 493 ms was the plan's estimate for the y = 0 field alone; this also
@@ -22869,6 +24508,8 @@ function applyConditions(deep){
   applyLight();
   applyWind();
   applyWater();
+  // after applyWind, because the drops' slant is read off the bearing that applier sets
+  applyRain();
   if (deep) rebakeSun();
   updateYachts(waterMat.uniforms.uTime.value); updateFish(waterMat.uniforms.uTime.value);
 }
@@ -22886,6 +24527,19 @@ const condRows = [
   { k: 'windDeg', label: 'wind',   read: () => 'from ' + Math.round(condWindFromDeg()) + '°' },
   { k: 'turb',    label: 'water',  read: () => COND.turb === 1 ? 'reference'
               : (COND.turb < 1 ? 'clearer ×' : 'turbid ×') + COND.turb.toFixed(2) }
+];
+/* ---- and the sixth control, in its own array for the reason the activity rows are in
+   theirs. `__navRegress` reads `__navCondPanel().rows.length` as `cond.panelRows` and the
+   figure has meant "the five rows round 18 landed" for eleven rounds; a sixth entry in
+   `condRows` would move that key and the diff would read as a regression in the panel
+   rather than as a new control. So rain is appended to the SAME panel element, above the
+   activity separator, and counted by its own new key `cond.weatherRows`. Stated plainly
+   because it looks like metric-dodging otherwise. ---- */
+const weatherRows = [
+  { k: 'rain', label: 'rain', deep: false,
+    read: () => COND.rain === 0 ? 'dry'
+              : (COND.rain < 0.34 ? 'drizzle' : COND.rain < 0.7 ? 'rain' : 'squall')
+                + '  ' + Math.round(COND.rain * 100) + '%' }
 ];
 let condPanel = null, condChip = null, condBusy = null;
 let condRefresh = () => {};
@@ -22927,7 +24581,7 @@ let condRefresh = () => {};
   p.appendChild(x);
   const busy = document.createElement('div'); busy.className = 'b'; busy.textContent = 'baking light';
   p.appendChild(busy);
-  for (const row of condRows){
+  for (const row of condRows.concat(weatherRows)){
     const [lo, hi, st] = COND_RANGE[row.k];
     const r = document.createElement('div'); r.className = 'r';
     const lab = document.createElement('span'); lab.textContent = row.label;
@@ -22970,7 +24624,10 @@ let condRefresh = () => {};
     }
   });
   condPanel = p; condChip = chip; condBusy = busy;
-  function refresh(){ for (const row of condRows) row.vel.textContent = row.read(); }
+  function refresh(){
+    for (const row of condRows) row.vel.textContent = row.read();
+    for (const row of weatherRows) row.vel.textContent = row.read();
+  }
   condRefresh = refresh;
   refresh();
 })();
@@ -22983,7 +24640,7 @@ window.__navConditions = function (set, deep){
       const [lo, hi] = COND_RANGE[k];
       COND[k] = Math.max(lo, Math.min(hi, +set[k]));
     }
-    for (const row of condRows) row.el.value = COND[row.k];
+    for (const row of condRows.concat(weatherRows)) row.el.value = COND[row.k];
     applyConditions(deep === undefined ? true : !!deep);
     condRefresh();
   }
@@ -23016,10 +24673,112 @@ window.__navConditions = function (set, deep){
     swell: waterMat.uniforms.uSwell.value.map(v => ({
       dir: [+v.x.toFixed(4), +v.y.toFixed(4)], towardDeg: +bearingOf(v.x, v.y).toFixed(1),
       lengthM: v.z, ampM: +v.w.toFixed(4) })),
+    rain: window.__navRain ? window.__navRain() : null,
     lastRebakeMs, lastRebakeParts,
     bakers: SUN_BAKERS.map(b => b.name),
     note: 'the reference hour is exact; every other state is physically derived and unverified'
   };
+};
+
+/* ---- rain's own handle. Everything a critic or a later round can check without opening
+   the source: the state, what each of the four consumers was given, the drop layer's own
+   count and cost, and the under-sampling stated as a ratio rather than buried. Setting is
+   `__navRain(v)`, which goes through the panel's own applier so the slider and the handle
+   cannot disagree. ---- */
+window.__navRain = function (v){
+  if (v !== undefined){
+    COND.rain = Math.max(0, Math.min(1, +v));
+    for (const row of weatherRows) if (row.el) row.el.value = COND.rain;
+    applyConditions(false);
+    condRefresh();
+  }
+  const n = rainMesh ? rainMesh.count : 0;
+  return {
+    amount: COND.rain,
+    atDefault: COND.rain === 0,
+    surfaceRingGain: +RAIN_U.value.toFixed(4),
+    groundWet: +RAIN_WET.value.toFixed(4),
+    dropAlpha: +RAIN_ALPHA.value.toFixed(4),
+    fallDir: RAIN_FALL.toArray().map(q => +q.toFixed(4)),
+    slantDeg: +(Math.atan2(Math.hypot(RAIN_FALL.x, RAIN_FALL.z), -RAIN_FALL.y)
+                * 180 / Math.PI).toFixed(2),
+    drops: n, dropTriangles: n * (rainStats ? rainStats.trianglesPerInstance : 0),
+    drawCalls: n > 0 ? 1 : 0,
+    dropsPerM3: rainStats ? +(n / rainStats.volumeM3).toFixed(4) : 0,
+    marshallPalmerPerM3At10mmH: 3162,
+    fogDensity: +scene.fog.density.toFixed(7),
+    fogOverReference: +(scene.fog.density / LIGHT0.fogD).toFixed(3),
+    sunIrradiance: SUN_IRR.toArray().map(q => +q.toFixed(4)),
+    column: rainStats,
+    note: 'the drop layer is a declared under-sampling and a near-field cue; the stipple, '
+        + 'the wetting and the extinction are continuum terms and carry the weight'
+  };
+};
+/* ---- the caustic/wake coupling's own switch and its own A/B, round 29 ----------------
+   `__navCausticWake(0|1)` flips the term. `__navCausticWake(null, {framing, t})` renders
+   that framing twice at that clock, once at each setting, and counts what moved - which
+   is the only way to price and to prove this item, because the coupling changes no
+   geometry, no id and no count and is invisible to every mask the clause machinery owns.
+
+   The denominator is the WATER pixels of the same frame, off the id pass at the same
+   camera and the same size, so "the wake bent the net over 3 % of the water" is a number
+   and not an impression. ---- */
+window.__navCausticWake = function (v, o){
+  if (v !== null && typeof v === 'object'){ o = v; v = undefined; }
+  if (v !== undefined && v !== null) CAUS_WAKE.value = v ? 1 : 0;
+  const B = WAKE_BOUND.value;
+  const out = { on: CAUS_WAKE.value === 1, wakeSlots: WATER_WAKE_MAX,
+                wakesActive: waterWakeCount,
+                bound: [+B.x.toFixed(2), +B.y.toFixed(2), +B.z.toFixed(2), B.w],
+                callers: ['WaterSurface bed march', 'SeaFloor under the surface'],
+                notCoupled: 'the total-internal-reflection path, which has no surface entry' };
+  if (!o) return out;
+  const pr = PRESETS[o.framing] || { p: camera.position.toArray(),
+                                     t: controls.target.toArray(), fov: camera.fov };
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const saveT = waterMat.uniforms.uTime.value;
+  const t = o.t === undefined ? saveT : o.t;
+  waterMat.uniforms.uTime.value = t; seaFloorMat.uniforms.uTime.value = t;
+  updateYachts(t); updateFish(t);
+  const ids = withIdSize(W, H, () => { idPass(pr.p, pr.t, pr.fov); return Uint8Array.from(idBuf); });
+  const s0 = CAUS_WAKE.value;
+  CAUS_WAKE.value = 1; const on  = Uint8Array.from(canvasRead(pr, W, H));
+  CAUS_WAKE.value = 0; const off = Uint8Array.from(canvasRead(pr, W, H));
+  CAUS_WAKE.value = s0;
+  let waterPx = 0, n = 0, sum = 0, mx = 0, onW = 0, offW = 0;
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (let k = 0, i = 0; k < W * H; k++, i += 4){
+    const isW = isWaterId(ids[i]);
+    if (isW){
+      waterPx++;
+      onW  += 0.2126 * on[i]  + 0.7152 * on[i + 1]  + 0.0722 * on[i + 2];
+      offW += 0.2126 * off[i] + 0.7152 * off[i + 1] + 0.0722 * off[i + 2];
+    }
+    const d = Math.max(Math.abs(on[i] - off[i]), Math.abs(on[i + 1] - off[i + 1]),
+                       Math.abs(on[i + 2] - off[i + 2]));
+    if (d < 1) continue;
+    n++; sum += d; if (d > mx) mx = d;
+    const px = k % W, py = (k / W) | 0;
+    if (px < x0) x0 = px; if (px > x1) x1 = px;
+    if (py < y0) y0 = py; if (py > y1) y1 = py;
+  }
+  const R = window.__navRings();
+  out.ab = {
+    framing: o.framing || 'current camera', t, canvasPx: [W, H],
+    wakesActive: R.wakesActive,
+    wakes: R.wakes,
+    waterPx, changedPx: n,
+    ofWater: waterPx ? +(n / waterPx).toFixed(5) : null,
+    meanDeltaOnChanged: n ? +(sum / n).toFixed(2) : 0,
+    maxDeltaLevels: +mx.toFixed(1),
+    waterMeanLumOn: waterPx ? +(onW / waterPx).toFixed(3) : null,
+    waterMeanLumOff: waterPx ? +(offW / waterPx).toFixed(3) : null,
+    boxPx: n ? [x0, y0, x1, y1] : null
+  };
+  waterMat.uniforms.uTime.value = saveT; seaFloorMat.uniforms.uTime.value = saveT;
+  updateYachts(saveT); updateFish(saveT);
+  renderer.info.reset();
+  return out;
 };
 window.__navRebake = () => { rebakeSun(); return { ms: lastRebakeMs, parts: lastRebakeParts }; };
 window.__navCondPanel = () => ({
@@ -23027,6 +24786,11 @@ window.__navCondPanel = () => ({
   rows: condRows.map(r => ({ key: r.k, label: r.label, min: +r.el.min, max: +r.el.max,
                              step: +r.el.step, value: +r.el.value, reads: r.read(),
                              rebakesOnRelease: !!r.deep })),
+  /* Round 29's rain, in its own list so `rows.length` keeps meaning the five rows round 18
+     landed - see the note on `weatherRows`. Same element, same panel, new key. */
+  weatherRows: weatherRows.map(r => ({ key: r.k, label: r.label, min: +r.el.min,
+                             max: +r.el.max, step: +r.el.step, value: +r.el.value,
+                             reads: r.read(), rebakesOnRelease: !!r.deep })),
   toggleKey: 'Backquote'
 });
 
