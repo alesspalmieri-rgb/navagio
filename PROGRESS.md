@@ -289,3 +289,36 @@ Sequenziale, perché tutti scrivono `index.html`: acqua → mid-scale della fale
 Pilota chiuso a due round su tre. Il terzo girerebbe sullo stesso protocollo e non testa niente di nuovo. Le conclusioni stanno in `PROTOCOL-v2.md` e in `CONVENTIONS-delta.md`.
 
 Costo totale builder: 144 minuti di parete, 735k token, 429 tool call, per un componente su nove.
+
+
+---
+
+# Rounds 15–31 — reconstructed from the commit record
+
+The lead stopped updating this file at round 14 and the build ran to 31. A closing paper audit found that gap and could only read rounds 15–31 from commit bodies. This section closes it. One line per round: what it did, and the finding worth keeping.
+
+| # | component | the finding |
+|---|---|---|
+| 15 | Wreck proportions | The critic's 40 px figure measurement refuted: shoulder-to-sole alone spans 43.5 px. Freeboard was 1.25–1.36× too deep at four stations because heights were read off image y without dividing by each station's own px/m — and the photograph's ratio varies 1.6:1 along the hull, so one number misleads. |
+| 16 | FlyCamera | `insideRock()` and the cliff mesh disagree: the analytic monotone hull stands metres inland under overhangs, and from inside a thin lofted sheet, pushing to the nearest point crosses to the other side. 52 boosted flights, 0/52 resting inside rock. |
+| 17 | Yachts | A quarter of both drafts was missing (−1.744 m against a stated 2.30), and under-keel clearance had been reported against the stated figure. The small boat's apparent shortness is projection: 17° off end-on projects 3.59 m of 12.2. |
+| 18 | Conditions panel | `__navRegress()` — 520 keys in one call. Re-bake measured at 56 ms against the lead's quoted 493, because the sky-visibility loop does not depend on the sun and was split out. |
+| 19 | Activity density | With incommensurate periods two crossing loops eventually coincide, so no phase assignment saves them: one period, phases solved by coordinate descent. |
+| 20 | Polish | At 93.6 m off the beach the best scope available anywhere in the cove is 2.46:1 — the 6 m contour never reaches. And the sawtooth is not tessellation: the chord error is 0.17 px, and the periodogram finds `talusAt`'s own two sines. |
+| 21 | Yaw and talus | The lead's revert cost the scope: 3.99:1 → 1.37:1, anchor from 6.01 m to 17.50 m down the drop-off. Recorded as the trade it is. |
+| 22 | `yacht-large` framing | The side was solved from the sun and the offset was four literals, three abaft the beam. Round 17's albedo needed no re-solving — it lands within one 8-bit level once the framing is right. |
+| 23 | Fish | Submerged objects composited into the water before the Fresnel. Proven on a handle the builder did not write: the small yacht's underwater hull went from luminance 71.1 (sd 62.6) to 22.1 (sd 11.7). |
+| 24 | Snorkellers | Every metre of every route re-walked at 1 m: 1,024.7 m, 0 failing metres. `active: 0` was the density gate, not a broken spawn — the lead's own verification criterion required it. |
+| 25 | Living layer visible | Seven zero-pixel fish readings become none. The fin was two independent defects: a split plane 0.168 m below the real surface, and a refraction warp over-stating depth sixteenfold. |
+| 26 | Small craft, crew, turtle | A 4.3 m kayak cuts the corner its stem rounded — the centreline held 40.3 m of exclusion while the swept hull held 38.69. And every registered camera was a function of the fleet's schedule. |
+| 27 | Below the surface | Both causes were misattributed: the collapse was the near plane (2.3° of depression at +0.02 m), and the sky under the sea was the gap below the horizon where the seafloor mesh ends. `gl.finish()` does not finish in a hidden pane — every frame cost quoted from one is void. |
+| 28 | Vegetation, housekeeping | Tree spurge declined because it is summer-deciduous: at this hour the coppery dome does not exist. Under `flatShading` three takes the normal from screen derivatives and does not flip it by `gl_FrontFacing`, so a reversed winding lit every plant from inside. |
+| 29 | Rain, caustic coupling | The wake's Laplacian derived rather than modelled — both phase gradients have magnitude exactly `B.w`. Water mean luminance 177.884 on against 177.889 off: it redistributes light and adds none. |
+| 30 | The fleet rebuilt | Counted from the photograph at 6–14×: the kaiki exists and is painted white, not varnished teak. Three latent bugs that would have broken silently on any roster change. |
+| 31 | Six declared items | The brief's rainbow over the mouth is unreachable at every hour the panel reaches: the primary crown stands at −2.6° and the secondary behind 200 m of rock. |
+
+## The closing audit
+
+A blind paper audit of `BRIEF.md` against this record: **82 delivered, 14 partial, 11 declined with a measured reason, 44 missing.** Its own two caveats: this file stopped at round 14, so rounds 15–31 were readable only from commits; and round 31's six items are named nowhere, so six closures could not be attributed.
+
+Part of the missing list is a documentation failure rather than a build failure — round 28 built eight species and the record names one. The remainder is real and is round 32's gap.
