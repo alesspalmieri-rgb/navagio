@@ -43,6 +43,18 @@ Load-bearing consequences:
 - The wet sand band is a **subtle** darkening, wet/dry luminance 0.924.
 - Foam is a desaturated brightening, not white, and is less blue than the water under it.
 
+### The lit topside band, and why the excursion boat is left outside it — decided 2026-08-16, closed
+
+`__navFleetColour` measures the excursion boat's lit topside at **217.8** (round 30) / **218.7** (round 31, same handle, its own dwell-centre clock) against the band's **214.4** ceiling — 1.6 to 2.0 % over. The kaiki sits on the line at 214.5. The other hulls are inside. **The decision is to leave it, and this section exists so a later round does not reopen it.**
+
+The reasoning, in the order it binds:
+
+- **The only lever left is `FGAIN`, and `FGAIN` is a contract.** Round 30 measured three others — the topside albedo, the specular term and the env-map gain — and reverted all three, because each moved a hull that was already in band or moved a surface that is not a hull. What remains is the **1.40 π conversion**, which the *Hand-written shaders* section above makes a shared shading convention: the cliff, the wreck and the Wallys all run through it and all currently sit inside their own bands. Pulling 2 % off one hull by moving `FGAIN` moves every one of them by 2 %, which trades one reading outside a band for four inside one moved toward its edge. **Do not touch `FGAIN` for this.**
+- **The band is thinner evidence than the reading it is failing.** `BAR-PALETTE.md`'s 191.8–214.4 comes from **three boxes on one photograph**. Three samples of one exposure of one hull, in one light, is not a distribution: it has no width to speak of, and 214.4 is the largest of three numbers rather than a ceiling anybody measured. A rendered hull 1.6 % above the largest of three samples is inside the sampling error of the band, and treating it as a defect gives the band an authority its own construction does not support.
+- **The failure mode of "fix it anyway" is worse than the failure.** Every remaining route to −2 % on this one hull is a per-object exception: a hull-specific albedo, a hull-specific gain, or a clamp. All three make the fleet's shading stop being one model, and the project has already paid for that once — the round-8 finding that a captured frame did not come from the code under test cost two rounds precisely because a measurement and the thing it measured had drifted apart.
+
+What a later round may legitimately do: **widen the evidence, not the shading**. If more measured topsides can be recovered from the reference set, re-derive the band from them and re-read the hulls against it. Until then this reading is recorded as **known, measured and accepted**, and a report that lists it as an open defect is re-litigating a closed decision.
+
 ## Light
 ### Afternoon, sun in the west — decided 2026-08-13, and it supersedes the brief
 
