@@ -3522,6 +3522,10 @@ const skyMat = new THREE.ShaderMaterial({
        `0.30 + 0.62 * 0.0` is 0.30 exactly. The sun disc, the sky's own colour and the
        irradiance split are SkyLight's, set from the same slider on the JS side. */
     uCloud: { value: 0.0 },
+    /* The bow, round 31. 0 is a bit-exact no-op: the whole block is behind
+       `if (uBow > 0.0)` and the default never enters it. Driven from `applyLight` as
+       rain x the surviving direct beam. */
+    uBow: { value: 0.0 },
     // the world's underwater switch and the water's own void colour, both shared by
     // reference - see UWU beside SUBMERGED_LAYER
     uUnder: UWU, uUwIn: UW_IN
@@ -3533,7 +3537,7 @@ const skyMat = new THREE.ShaderMaterial({
     varying vec3 vDir;
     uniform vec3 uSunDir, uZen, uHor, uHaze, uSunCol, uUwIn;
     uniform float uUnder;
-    uniform float uSunDisc, uCloud;
+    uniform float uSunDisc, uCloud, uBow;
     float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
     float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
       return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x), u.y); }
@@ -3557,6 +3561,60 @@ const skyMat = new THREE.ShaderMaterial({
                             0.55 * vn2(cp * 3.1) + 0.30 * vn2(cp * 7.4 + 3.0) + 0.15 * vn2(cp * 15.0));
       col = mix(col, mix(vec3(0.90, 0.925, 0.95), vec3(0.44, 0.46, 0.49), uCloud),
                 cl * (0.30 + 0.66 * uCloud) * smoothstep(0.03 - 0.028 * uCloud, 0.30 - 0.27 * uCloud, d.y));
+      /* ---- the bow, round 31 -----------------------------------------------------
+         BRIEF.md's default state asks for "a fragment of rainbow over the mouth".
+         Round 29 built the rain and put the bow out of its scope. The geometry is
+         fixed and it decides the whole item, so it is written down here rather than
+         argued: a bow is a circle of half-angle 42 degrees about the ANTISOLAR point,
+         which stands at azimuth (sunAz + 180) and altitude (-sunAlt). At the settled
+         light - azimuth 265, altitude 45 - the antisolar point is at azimuth 85 and
+         altitude -45, so the primary's crown reaches -45 + 42.4 = **-2.6 degrees**:
+         the whole primary is under the horizon and none of it can be seen from a
+         camera at sea level. The secondary, radius 50.5 to 54, crowns at +9 degrees,
+         at azimuth 85 - which from inside this cove is the corner where the north
+         wall meets the back wall, 200 m of rock. Both bows are therefore invisible at
+         the default, and __navBow() counts that in pixels rather than asserting it.
+
+         "Over the mouth" is stronger than invisible: it is unreachable. The mouth
+         bears 292.5, so the antisolar point has to bear 292.5, so the SUN has to bear
+         112.5 - a morning sun, which is what BRIEF.md assumed and what CONVENTIONS
+         overrode on the photographs. Swept over the Conditions panel's whole range,
+         the antisolar azimuth passes the mouth at 10:04 solar with the sun at 61
+         degrees, which puts the crown 18.9 degrees BELOW the horizon; by the time the
+         sun has dropped under 42.4 (15:32 solar) the antisolar azimuth has swung to
+         87-115, inland over the beach. The one arc this cove can carry near its mouth
+         is the SECONDARY at 08:49 solar, whose band stands at +3.9 to +7.4 degrees on
+         azimuth 276.4 - two degrees off the mouth framing's own axis of 274.1.
+
+         So the bow is built where physics puts it and gated on the rain that makes it:
+         absent at the shipped default, correct at every other state the panel reaches.
+         What is NOT modelled is declared - there is no curtain geometry, so the arc is
+         drawn on the dome and a bow standing against a near squall BELOW the horizon,
+         which an elevated observer can see, is faded out at the skyline instead.
+
+         The spectrum is the deviation angle read as a colour: violet on the inside of
+         the primary at 40.6 and red on the outside at 42.4, reversed in the secondary,
+         with Alexander's dark band between them because light leaves those angles. */
+      if (uBow > 0.0){
+        float ba = degrees(acos(clamp(dot(d, -uSunDir), -1.0, 1.0)));
+        float horz = smoothstep(-0.010, 0.030, d.y);
+        // primary: violet 40.6, red 42.4. secondary: red 50.5, violet 54.0
+        float w1 = smoothstep(40.15, 40.85, ba) * (1.0 - smoothstep(41.95, 42.95, ba));
+        float w2 = smoothstep(50.05, 50.95, ba) * (1.0 - smoothstep(53.35, 54.45, ba));
+        float s1 = clamp((ba - 40.6) / 1.80, 0.0, 1.0);
+        float s2 = clamp((54.0 - ba) / 3.50, 0.0, 1.0);
+        vec3 c1 = vec3(exp(-pow((s1 - 1.00) / 0.42, 2.0)),
+                       exp(-pow((s1 - 0.58) / 0.30, 2.0)),
+                       exp(-pow((s1 - 0.16) / 0.32, 2.0)));
+        vec3 c2 = vec3(exp(-pow((s2 - 1.00) / 0.42, 2.0)),
+                       exp(-pow((s2 - 0.58) / 0.30, 2.0)),
+                       exp(-pow((s2 - 0.16) / 0.32, 2.0)));
+        // Alexander's band, and it is a subtraction because the light that makes the
+        // bows is light that does not come back from between them
+        col *= 1.0 - 0.08 * uBow * horz
+                   * smoothstep(42.4, 44.5, ba) * (1.0 - smoothstep(48.5, 50.5, ba));
+        col += (c1 * w1 * 0.42 + c2 * w2 * 0.13) * uBow * horz;
+      }
       // sun disc (suppressed in the reflection pass so the water gets its own glint)
       col += uSunCol * smoothstep(0.99975, 0.99992, cs) * 90.0 * uSunDisc;
       /* ---- and the water's void, once the lens is under, round 27 -------------------
@@ -7043,11 +7101,27 @@ const waterMat = new THREE.ShaderMaterial({
           vec3 albM = bedAlbedo(bpM.xz, bbM.y, bbM.z, exp(-dM / 7.5), fp * 1.6);
           vec3 nbM = normalize(vec3(-bwM.x, 1.0, -bwM.y));
           float ndlM = max(dot(nbM, normalize(vec3(srU.x, srYU, srU.z) * -1.0)), 0.12);
-          /* 0.0 and not the wake's curvature, declared: this is the TOTAL-internal-
-             reflection path, the column mirrored back DOWN off the underside of the
-             surface, so the ray that lights bpM never crossed the surface at all and
-             has no entry point for a wake crest to bend. */
-          float causM = causticNet(bpM.xz, dM, uTime, fp * 1.6, bwM.w, srU.xz, srYU, 0.0);
+          /* ---- round 31: the wake's curvature, on this path too --------------------
+             Round 29 passed 0.0 here and declared it, reasoning that this is the
+             TOTAL-internal-reflection path - the column mirrored back DOWN off the
+             underside of the surface - so "the ray that lights bpM never crossed the
+             surface at all and has no entry point for a wake crest to bend."
+
+             That confuses the SIGHT ray with the ILLUMINATION ray, and a caustic is a
+             property of the light. What is mirrored is the eye's path; what lights bpM
+             is the sun, and the sun reaches bpM by refracting through the surface at
+             bpM.xz - srU.xz * (dM / -srYU). That is not a new entry point invented for
+             this round: it is the same one causticNet computes for its own ten bands
+             from the same srU and the same dM, two lines inside itself. The ten bands
+             were already being drawn here on a real entry point; only the wake's own
+             second derivative at that point was missing.
+
+             Same early-outs as every other caller, so an empty wake list returns a
+             literal 0.0 and lap += 0.0 leaves the pre-round net exactly. */
+          float fpM = fp * 1.6;
+          vec2 entM = bpM.xz - srU.xz * (dM / (-srYU));
+          float causM = causticNet(bpM.xz, dM, uTime, fpM, bwM.w, srU.xz, srYU,
+                                   wakeLapAt(entM, fpM));
           vec3 litM = albM * (uSunIrr * ndlM * causM * exp(-uExt * (dM / (-srYU))) * bwM.w
                             + (uSkyIrr * bbM.w + uBounce * 0.32 + wallFill * 0.75) * 0.75);
           mir = litM * exp(-uExt * tM) + Rcol * volLight * (1.0 - exp(-uExt * 1.5 * tM));
@@ -13962,6 +14036,20 @@ function fleetLoop(x, z, T, k){
      du'/du = 1 - hold * cos(2*pi*(u - uHold)), which at hold = 0.92 is 0.08 of the mean
      speed at the landing and never negative anywhere. Every existing journey carries
      hold = 0 and is bit-identical. ---- */
+/* ---- the landing's own design floor, named once, round 31 ---------------------------
+   The water the ferry's stem stops in. It was a literal `0.28` inside `fleetLandings`,
+   and `__navFleetClearance` had no way to know it existed: the handle measured the stem
+   against the boat's DRAFT, found 0.28 - 0.42 = a negative under-keel, and reported the
+   landing as a collision. Same number, one name, read by the solver that produces the
+   landing and by the check that audits it - which is the only way the two can agree.
+
+   `FLEET_LAND_EXEMPT_R` is how close to its own solved landing the ferry's stem has to be
+   before it is judged as a landing rather than as a keel. Measured on this build's own
+   track at veer -30: the stem's under-keel is +0.452 m at 2.05 m from the landing, +0.030
+   at 0.64, and goes negative only inside 0.7 m. 2.0 m is therefore the whole aground arc
+   with margin and nothing else. */
+const FLEET_LAND_WATER_M = 0.28;
+const FLEET_LAND_EXEMPT_R = 2.0;
 /* Every legal landing strip on the crescent, not the first one. The first version took
    one - x = 24 - and every berth candidate then inherited its conflict: the approach to
    it runs within 7.6 m of the dayboat's own berth, so all 916 otherwise-legal berths died
@@ -13979,7 +14067,7 @@ function fleetLandings(T){
     for (let d = 0.4; d <= 16; d += 0.2){
       const zz = zw - d;
       if (!inSea(xt, zz) || inCrescent(xt, zz)) continue;
-      if (-bedSmooth(xt, zz) >= 0.28){ stem = [xt, zz, d]; break; }
+      if (-bedSmooth(xt, zz) >= FLEET_LAND_WATER_M){ stem = [xt, zz, d]; break; }
     }
     if (!stem) continue;
     let ok = true;
@@ -17868,28 +17956,45 @@ const idMats = (() => {
   /* Surface-class mask for the cliff, paired with a normal render of the same frame so
      the apron/wall tone relationship is a measured ratio of rendered pixels.
 
-     ROUND 28: `vC` IS A VARYING AND THE CLASSES ARE NOT ADJACENT IN VALUE, so a strip of
-     every apron reads back as a class it is not. The apron's own rows carry 4 at k = 3, 4
-     and 1 at k = 5, 6, so the quad between them interpolates 4 -> 1 and every reader's
-     `Math.round(cls / 255 * 8)` walks it through 3 and 2 - i.e. a band across the middle of
-     the apron is counted as RIM and then as WALL. Measured on `back-wall`, whose real rim
-     is above the top of the frame at 54.7 degrees of elevation against a frame ceiling near
-     48: the class pass still returns 24,699 rim pixels, they read at luminance 103.1
-     between the apron's 91.4 and the wall's 116.6, and `__navFlora` finds 14.8 % of them
-     standing behind a plant that is rooted no higher than 28.5 m on a 220.7 m wall.
-     Nothing here is changed, because changing it would move every class count this project
-     has ever registered a framing on. What it means is stated instead: `rim` and `wall`
-     counts on any framing that carries the apron are contaminated at their shared edges,
-     the contamination is a few percent, and the "no scrub cap on a rim" claim is answered
-     by the geometry - `floraStats.crownTopYM` against `floraStats.rimYM` - and not by
-     `ofClass[3]`. A future round that wants clean classes should renumber them so
-     neighbours in space are neighbours in value, or write `floor(vC + 0.5)` from a flat
-     varying. */
+     ROUND 28 FOUND IT: `vC` WAS A SMOOTH VARYING AND THE CLASSES ARE NOT ADJACENT IN
+     VALUE, so a strip of every apron read back as a class it is not. The apron's own rows
+     carry 4 at k = 3, 4 and 1 at k = 5, 6, so the quad between them interpolated 4 -> 1
+     and every reader's `Math.round(cls / 255 * 8)` walked it through 3 and 2 - i.e. a band
+     across the middle of the apron was counted as RIM and then as WALL. The quad between
+     rows 2 and 3 did the same thing the other way, 0 -> 4 through 1, 2 and 3. Measured on
+     `back-wall`, whose real rim is above the top of the frame at 54.7 degrees of elevation
+     against a frame ceiling near 48: the class pass still returned 24,699 rim pixels, they
+     read at luminance 103.1 between the apron's 91.4 and the wall's 116.6, and
+     `__navFlora` found 14.8 % of them standing behind a plant rooted no higher than
+     28.5 m on a 220.7 m wall. Round 28 left it standing because changing it moves every
+     class count this project has registered a framing on.
+
+     ROUND 31 FIXES IT, the way round 28's own note prescribes: `flat`. A class is a
+     nominal label and interpolating one is meaningless arithmetic - the mean of RIM and
+     WALL is not a surface. `flat` makes each triangle carry the class of its provoking
+     vertex, which under OpenGL ES 3.0 is fixed at LAST_VERTEX_CONVENTION; the index
+     builder emits `a, c, b, b, c, d` with b and d both on row k+1, so BOTH triangles of
+     the quad between rows k and k+1 take row k+1's class. Every quad therefore carries
+     exactly one class, chosen by a rule that is stated rather than emergent, and no
+     reader can be handed a value no vertex holds.
+
+     Two things make this safe to write. `flat varying` is legal here because three
+     upgrades every GLSL1 ShaderMaterial to `#version 300 es` with `#define varying
+     out`/`in`, so the declaration compiles to `flat out` / `flat in`; verified compiled
+     and linked on this build before the edit. And a flat `vC` is an exact integer, so
+     `vC / 8.0` quantises to the same byte the smooth path produced wherever it was not
+     interpolating - 4 -> 128, 3 -> 96, 2 -> 64, 1 -> 32 - which is why only the two
+     transitional quads move.
+
+     This material is a MEASUREMENT material. It is bound only by `idPass(..., 'class')`
+     and never by a rendered frame, so the fix moves class counts and moves no pixel the
+     page draws. The ablation is in the round's report: every rendered-frame key in
+     `__navRegress` is identical across it. */
   const idClass = new THREE.ShaderMaterial({
     side: THREE.DoubleSide, fog: false,
-    vertexShader: `attribute float aClass; varying float vC;
+    vertexShader: `attribute float aClass; flat varying float vC;
       void main(){ vC = aClass; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `varying float vC;
+    fragmentShader: `flat varying float vC;
       void main(){ gl_FragColor = vec4(vC / 8.0, 0.0, 0.0, 1.0); }`
   });
   /* Direct-light mask for the cliff, so "rock in sun" and "rock in shade" are two sets of
@@ -23489,6 +23594,21 @@ window.__navRegress = function (){
       put('rain.fogOverReference', R.fogOverReference);
       out['rain.fallDir'] = R.fallDir.join(',');
     }
+    /* Round 31's bow, pinned as geometry and as a pixel count. The geometry keys move only
+       when the sun moves, and `bow.visiblePx` is the answer to BRIEF.md's placement claim:
+       it is 0 at the settled light because the primary's crown stands 2.6 degrees under
+       the horizon, and a later round that changes the sun will see it move. Counted over
+       the two wide framings only - the sweep is per-pixel in JS and the whole preset list
+       costs seconds. */
+    if (window.__navBow){
+      const BW = window.__navBow(['mouth', 'cove-basin']);
+      put('bow.antisolarAzDeg', BW.antisolarAzDeg);
+      put('bow.primaryCrownAltDeg', BW.primaryCrownAltDeg);
+      put('bow.secondaryCrownAltDeg', BW.secondaryCrownAltDeg);
+      put('bow.strength', BW.strength);
+      put('bow.visiblePrimaryPx', BW.visiblePrimaryPx);
+      put('bow.visibleSecondaryPx', BW.visibleSecondaryPx);
+    }
     if (window.__navCausticWake){
       /* And round 29's other item, pinned the same way: the switch, the slots and how many
          hulls are under way at the regression's own clock. A later round that drops the
@@ -24197,11 +24317,37 @@ function applyLight(){
     waterMat.uniforms.uFogD.value = LIGHT0.waterFogD;
     seaFloorMat.uniforms.uFogD.value = LIGHT0.floorFogD;
     skyMat.uniforms.uSunDisc.value = 1.0; skyMat.uniforms.uCloud.value = 0.0;
+    skyMat.uniforms.uBow.value = 0.0;
     pushColour(true);
     return;
   }
   const cl = COND.cloud;
   const rn = COND.rain;
+  /* ---- one effective cover for how NEUTRAL the sky is, round 31 ---------------------
+     Round 29 measured the defect and left it: at full rain `colour.cove-basin.sky.lum`
+     went 123.7 -> 123.7 and `mouth` 140.5 -> 141.8. Reproduced on this build to the
+     decimal before the fix.
+
+     The cause is not the deck's elevation gate. Measured on this build, with the sky
+     shader temporarily writing its own terms into the frame and read off the id pass's
+     sky mask: over `cove-basin`'s sky the mean `d.y` is 0.467 and the elevation gate
+     reads 1.000 at every cover, so it gates nothing there; over `mouth` it reads
+     0.855-0.984. What was missing is that rain had a value for the deck and no value for
+     anything else. `uCloud` already took `cl + 0.55 * rn` - round 29 put it there - while
+     the dome's own two stops, the sky's irradiance neutralisation and the hemisphere's
+     colour all still read bare `cl`. One physical quantity, two numbers, which is the
+     thing CONVENTIONS forbids: a squall does not leave a clear cobalt zenith behind a
+     patch of cirrus.
+
+     So the quantity is named once and every greying term reads it. What stays on bare
+     `cl` is deliberate and is the other concept - how much light there is, as against how
+     neutral it is: `fSun`'s veiling, `fSky`'s lift and the fog all have their own rain
+     factors already, and giving them clEff as well would count rain twice.
+
+     `rn` is 0 at the shipped default, so clEff IS cl, expression for expression, and the
+     default never reaches this line anyway - `lightAtReference()` returns above it and
+     copies LIGHT0 back. Both halves of that are in the round's regression. */
+  const clEff = Math.min(1, cl + 0.55 * rn);
   /* Air mass by Kasten-Young, relative to the reference altitude, and three optical
      depths - Rayleigh plus a Mediterranean aerosol - so the beam reddens and dims on the
      way down exactly as much as the extra path costs it. At the reference altitude the
@@ -24229,22 +24375,22 @@ function applyLight(){
   sun.color.setRGB(LIGHT0.sunLightCol.r * fr, LIGHT0.sunLightCol.g * fg, LIGHT0.sunLightCol.b * fb);
   sun.intensity = LIGHT0.sunI * fSun;
   SUN_COL.setRGB(LIGHT0.sunCol.r * fr, LIGHT0.sunCol.g * fg, LIGHT0.sunCol.b * fb);
-  // sky irradiance: greyed by cloud, raised by cloud, dimmed by a low sun
+  // sky irradiance: greyed by cover, raised by cloud, dimmed by a low sun
   const gs = greyOf(_cA.setRGB(LIGHT0.skyIrr.x, LIGHT0.skyIrr.y, LIGHT0.skyIrr.z), _cB);
-  SKY_IRR.set((LIGHT0.skyIrr.x + (gs.r - LIGHT0.skyIrr.x) * cl * 0.85) * fSky,
-              (LIGHT0.skyIrr.y + (gs.g - LIGHT0.skyIrr.y) * cl * 0.85) * fSky,
-              (LIGHT0.skyIrr.z + (gs.b - LIGHT0.skyIrr.z) * cl * 0.85) * fSky);
+  SKY_IRR.set((LIGHT0.skyIrr.x + (gs.r - LIGHT0.skyIrr.x) * clEff * 0.85) * fSky,
+              (LIGHT0.skyIrr.y + (gs.g - LIGHT0.skyIrr.y) * clEff * 0.85) * fSky,
+              (LIGHT0.skyIrr.z + (gs.b - LIGHT0.skyIrr.z) * clEff * 0.85) * fSky);
   hemi.intensity = LIGHT0.hemiI * fSky;
-  hemi.color.copy(LIGHT0.hemiSky).lerp(greyOf(LIGHT0.hemiSky, _cA), cl * 0.85);
-  hemi.groundColor.copy(LIGHT0.hemiGround).lerp(greyOf(LIGHT0.hemiGround, _cA), cl * 0.60);
-  /* The dome. Cloud pulls both stops toward a bright neutral - the zenith much further,
+  hemi.color.copy(LIGHT0.hemiSky).lerp(greyOf(LIGHT0.hemiSky, _cA), clEff * 0.85);
+  hemi.groundColor.copy(LIGHT0.hemiGround).lerp(greyOf(LIGHT0.hemiGround, _cA), clEff * 0.60);
+  /* The dome. Cover pulls both stops toward a bright neutral - the zenith much further,
      since a clear zenith is the most saturated part of the sky and an overcast one is the
      flattest. A low sun then dims the zenith with the same air mass the beam pays and
      warms the horizon, which is the band the extra path actually reddens. */
-  SKY_ZEN.copy(LIGHT0.zen).lerp(greyOf(LIGHT0.zen, _cA).multiplyScalar(2.6), cl * 0.88);
-  SKY_HOR.copy(LIGHT0.hor).lerp(greyOf(LIGHT0.hor, _cA).multiplyScalar(1.35), cl * 0.80);
+  SKY_ZEN.copy(LIGHT0.zen).lerp(greyOf(LIGHT0.zen, _cA).multiplyScalar(2.6), clEff * 0.88);
+  SKY_HOR.copy(LIGHT0.hor).lerp(greyOf(LIGHT0.hor, _cA).multiplyScalar(1.35), clEff * 0.80);
   SKY_ZEN.multiplyScalar(0.45 + 0.55 / Math.max(1, mAir));
-  const warm = Math.max(0, mAir - 1) * (1 - cl);
+  const warm = Math.max(0, mAir - 1) * (1 - clEff);
   SKY_HOR.setRGB(SKY_HOR.r * (1 + 0.30 * warm), SKY_HOR.g * (1 + 0.08 * warm),
                  SKY_HOR.b * Math.max(0.35, 1 - 0.16 * warm));
   HAZE.copy(LIGHT0.haze).lerp(greyOf(LIGHT0.haze, _cA).multiplyScalar(1.12), cl * 0.75);
@@ -24272,7 +24418,12 @@ function applyLight(){
   waterMat.uniforms.uFogD.value = LIGHT0.waterFogD * (1 + 2.2 * cl) * fogR;
   seaFloorMat.uniforms.uFogD.value = LIGHT0.floorFogD * (1 + 2.2 * cl) * fogR;
   skyMat.uniforms.uSunDisc.value = (1 - cl) * (1 - 0.75 * rn);
-  skyMat.uniforms.uCloud.value = Math.min(1, cl + 0.55 * rn);
+  skyMat.uniforms.uCloud.value = clEff;
+  /* The bow's strength, round 31, and both factors are already named above: a bow needs
+     drops and it needs the direct beam that is still reaching them. `rn` is the drops and
+     `fSun` is the beam that survives the cloud and the curtain, so the product is the
+     whole of it and neither is a new constant. `rn` is 0 at the default, so this is 0. */
+  skyMat.uniforms.uBow.value = rn * fSun;
   pushColour(false);
 }
 
@@ -24721,6 +24872,142 @@ window.__navRain = function (v){
         + 'the wetting and the extinction are continuum terms and carry the weight'
   };
 };
+/* ---- the bow's own handle, round 31 --------------------------------------------------
+   The item BRIEF.md states is a placement claim - "a fragment of rainbow over the mouth" -
+   and a placement claim is settled by arithmetic, not by looking. A bow is a circle of
+   fixed half-angle about the antisolar point, so given the sun there is exactly one place
+   it can be, and given a camera there is exactly one question left: how many pixels of
+   that place are sky rather than rock.
+
+   This answers both. The geometry comes out of SUN_DIR, and the visibility is counted off
+   the SAME id pass every clause in this page is counted off, at the capture's own size, by
+   reconstructing each pixel's world ray and measuring its angle from the antisolar
+   direction. `skyPxInBand` is arc that a viewer can see; `anyPxInBand` is arc that is in
+   frame at all, so the difference is what the rock is hiding. It reads the same numbers at
+   any sun and any rain, so a later round can re-ask the question after moving either.
+
+   The count is independent of `uBow`: it measures where the arc STANDS, not how bright it
+   is drawn, so it is the same answer with the rain slider at zero. ---- */
+window.__navBow = function (framings){
+  const RP0 = 40.6, RP1 = 42.4, RS0 = 50.5, RS1 = 54.0;
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const ax = -SUN_DIR.x, ay = -SUN_DIR.y, az = -SUN_DIR.z;   // the antisolar direction
+  const out = {
+    sunAzDeg: +SUN_AZ.toFixed(2), sunAltDeg: +SUN_ALT.toFixed(2),
+    antisolarAzDeg: +(((SUN_AZ + 180) % 360 + 360) % 360).toFixed(2),
+    antisolarAltDeg: +(-SUN_ALT).toFixed(2),
+    primaryRadiusDeg: [RP0, RP1], secondaryRadiusDeg: [RS0, RS1],
+    primaryCrownAltDeg: +(RP1 - SUN_ALT).toFixed(2),
+    secondaryCrownAltDeg: +(RS1 - SUN_ALT).toFixed(2),
+    primaryAboveHorizon: RP1 - SUN_ALT > 0,
+    secondaryAboveHorizon: RS1 - SUN_ALT > 0,
+    strength: +skyMat.uniforms.uBow.value.toFixed(4),
+    rain: COND.rain, canvasPx: [W, H], idAspect: +idAspect.toFixed(5),
+    framings: {}
+  };
+  const list = framings === undefined ? Object.keys(PRESETS)
+             : (Array.isArray(framings) ? framings : [framings]);
+  const cam = new THREE.PerspectiveCamera(50, W / H, 0.1, 1000);
+  const tgt = new THREE.Vector3();
+  /* 1 marks a visible primary pixel, 2 a visible secondary one, 3 sky outside both. It
+     exists so the frame can be read BACK on exactly the set the sweep found, which is the
+     difference between "the arc stands here" and "the arc is being drawn here". The read
+     only happens on a framing that has some, so it costs nothing at the default. */
+  const mask = new Uint8Array(W * H);
+  let bestP = 0, bestPName = null, bestS = 0, bestSName = null;
+  for (const nm of list){
+    const pr = PRESETS[nm];
+    if (!pr) continue;
+    const ids = withIdSize(W, H, () => { idPass(pr.p, pr.t, pr.fov); return Uint8Array.from(idBuf); });
+    cam.fov = pr.fov; cam.aspect = W / H;
+    cam.position.fromArray(pr.p); cam.up.set(0, 1, 0);
+    cam.lookAt(tgt.fromArray(pr.t)); cam.updateMatrixWorld(true);
+    const e = cam.matrixWorld.elements;
+    const rx = e[0], ry = e[1], rz = e[2];          // camera right
+    const ux = e[4], uy = e[5], uz = e[6];          // camera up
+    const fx = -e[8], fy = -e[9], fz = -e[10];      // camera forward
+    const tanH = Math.tan(THREE.MathUtils.degToRad(pr.fov) * 0.5), tanW = tanH * (W / H);
+    let sky = 0, p1s = 0, p1a = 0, p2s = 0, p2a = 0, p1u = 0, p2u = 0;
+    let aLo = 1e9, aHi = -1e9;                       // altitude span of visible primary
+    mask.fill(0);
+    for (let py = 0; py < H; py++){
+      const ny = ((py + 0.5) / H) * 2 - 1, vy = ny * tanH;
+      for (let px = 0; px < W; px++){
+        const nx = ((px + 0.5) / W) * 2 - 1, vx = nx * tanW;
+        let dx = fx + rx * vx + ux * vy, dy = fy + ry * vx + uy * vy, dz = fz + rz * vx + uz * vy;
+        const il = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz);
+        dx *= il; dy *= il; dz *= il;
+        const c = dx * ax + dy * ay + dz * az;
+        if (c < 0.55) continue;                      // > 56.6 deg from the antisolar point
+        const ba = Math.acos(Math.min(1, c)) * 180 / Math.PI;
+        const inP = ba >= RP0 && ba <= RP1, inS = ba >= RS0 && ba <= RS1;
+        if (!inP && !inS) continue;
+        const isSky = ids[(py * W + px) * 4] === ID.SKY;
+        /* Above the horizon or not, kept apart. The arc is drawn on the DOME, and the
+           dome below the skyline is only ever visible where the world's own meshes run
+           out - at `overhead` it shows through in 39 pixels past the bed's edge. There
+           is no rain-curtain geometry in this world, so a bow standing against a near
+           squall BELOW eye level is not modelled and the shader fades it out at d.y = 0.
+           `skyPxInBand` is therefore arc a viewer can actually be shown; `subHorizonPx`
+           is arc the geometry allows and the model declines to draw. */
+        if (inP){ p1a++; if (isSky){ if (dy > 0){ p1s++; mask[py * W + px] = 1;
+          const al = Math.asin(dy) * 180 / Math.PI;
+          if (al < aLo) aLo = al; if (al > aHi) aHi = al; } else p1u++; } }
+        if (inS){ p2a++; if (isSky){ if (dy > 0){ p2s++; mask[py * W + px] = 2; } else p2u++; } }
+      }
+    }
+    for (let k = 0, i = 0; k < W * H; k++, i += 4) if (ids[i] === ID.SKY) sky++;
+    /* And what the frame actually puts there, read on the set above and on the sky that is
+       NOT in either band, off the same wrapped render every colour number in this page
+       comes from. Two renders and not one, because "is it drawn" is a difference: the
+       second is the same frame with the bow's own uniform at zero. */
+    let drawn = null;
+    if (p1s + p2s > 0){
+      const s0 = skyMat.uniforms.uBow.value;
+      const on = Uint8Array.from(canvasRead(pr, W, H));
+      skyMat.uniforms.uBow.value = 0;
+      const off = Uint8Array.from(canvasRead(pr, W, H));
+      skyMat.uniforms.uBow.value = s0;
+      const acc = [[0,0,0,0],[0,0,0,0],[0,0,0,0]];   // primary, secondary, rest of sky
+      let chg = 0, sum = 0, mx = 0;
+      for (let k = 0, i = 0; k < W * H; k++, i += 4){
+        const m = mask[k];
+        const bin = m === 1 ? 0 : m === 2 ? 1 : (ids[i] === ID.SKY ? 2 : -1);
+        if (bin >= 0){ const A = acc[bin];
+          A[0] += on[i]; A[1] += on[i + 1]; A[2] += on[i + 2]; A[3]++; }
+        if (m === 0) continue;
+        const d = Math.max(Math.abs(on[i] - off[i]), Math.abs(on[i + 1] - off[i + 1]),
+                           Math.abs(on[i + 2] - off[i + 2]));
+        if (d < 1) continue;
+        chg++; sum += d; if (d > mx) mx = d;
+      }
+      const mean = A => A[3] ? [Math.round(A[0] / A[3]), Math.round(A[1] / A[3]),
+                                Math.round(A[2] / A[3])] : null;
+      drawn = { bowStrength: +s0.toFixed(4), inBandPx: p1s + p2s, changedPx: chg,
+                ofBand: +(chg / (p1s + p2s)).toFixed(4),
+                meanDeltaOnChanged: chg ? +(sum / chg).toFixed(2) : 0, maxDeltaLevels: mx,
+                primarySrgb: mean(acc[0]), secondarySrgb: mean(acc[1]),
+                skyOutsideBandsSrgb: mean(acc[2]) };
+    }
+    if (p1s > bestP){ bestP = p1s; bestPName = nm; }
+    if (p2s > bestS){ bestS = p2s; bestSName = nm; }
+    out.framings[nm] = { skyPx: sky, drawn,
+      primary: { skyPxInBand: p1s, anyPxInBand: p1a, subHorizonPx: p1u,
+                 ofSky: sky ? +(p1s / sky).toFixed(5) : null,
+                 altSpanDeg: p1s ? [+aLo.toFixed(2), +aHi.toFixed(2)] : null },
+      secondary: { skyPxInBand: p2s, anyPxInBand: p2a, subHorizonPx: p2u,
+                   ofSky: sky ? +(p2s / sky).toFixed(5) : null } };
+  }
+  out.visiblePrimaryPx = bestP; out.bestPrimaryFraming = bestPName;
+  out.visibleSecondaryPx = bestS; out.bestSecondaryFraming = bestSName;
+  out.anyArcVisible = bestP > 0 || bestS > 0;
+  out.note = 'the band is where the arc STANDS; skyPxInBand is what is not behind rock. '
+           + 'A bow over the mouth needs the antisolar point on bearing 292.5, i.e. the '
+           + 'sun on 112.5, which the settled 265/45 light and every hour the panel '
+           + 'reaches contradict - see the block in the sky shader';
+  renderer.info.reset();
+  return out;
+};
 /* ---- the caustic/wake coupling's own switch and its own A/B, round 29 ----------------
    `__navCausticWake(0|1)` flips the term. `__navCausticWake(null, {framing, t})` renders
    that framing twice at that clock, once at each setting, and counts what moved - which
@@ -24737,8 +25024,12 @@ window.__navCausticWake = function (v, o){
   const out = { on: CAUS_WAKE.value === 1, wakeSlots: WATER_WAKE_MAX,
                 wakesActive: waterWakeCount,
                 bound: [+B.x.toFixed(2), +B.y.toFixed(2), +B.z.toFixed(2), B.w],
-                callers: ['WaterSurface bed march', 'SeaFloor under the surface'],
-                notCoupled: 'the total-internal-reflection path, which has no surface entry' };
+                callers: ['WaterSurface bed march', 'SeaFloor under the surface',
+                          'WaterSurface total-internal-reflection path (round 31)'],
+                notCoupled: 'nothing. Round 29 left the TIR path out on the reasoning that '
+                          + 'the mirrored SIGHT ray never crosses the surface; the caustic '
+                          + 'is carried by the SUN ray, which does. Coupled in round 31 at '
+                          + 'the same entry point causticNet already uses for its own bands' };
   if (!o) return out;
   const pr = PRESETS[o.framing] || { p: camera.position.toArray(),
                                      t: controls.target.toArray(), fov: camera.fov };
@@ -25030,6 +25321,30 @@ window.__navFleetClearance = function (opts){
   window.__navActivity({ density: FLEET_MAX });
   const M = new THREE.Matrix4(), A = new THREE.Vector3(), B = new THREE.Vector3();
   let hull = { m: 1e9 }, wally = { m: 1e9 }, wreck = { m: 1e9 }, bed = { m: 1e9 }, samples = 0;
+  /* ---- the landing, judged as a landing, round 31 -----------------------------------
+     `pass` was permanently false and it was the instrument that was broken, not the
+     fleet. `minUnderKeelM` reported -0.107 m on the shore ferry, which is aground BY
+     CONSTRUCTION: `fleetLandings` stops that stem where there is still
+     FLEET_LAND_WATER_M = 0.28 m of water, against a 0.42 m draft, and six metres of boat
+     floating astern of it. That is what nosing a beach is, and the brief asks for it -
+     "a tender ferries a few people to the shingle and returns". A flag that scores it the
+     same as two hulls through each other cannot report either, so a real collision and a
+     broken handle read alike and the round that hits one cannot tell which it has.
+
+     So the ferry's STEM, and only its stem, and only inside FLEET_LAND_EXEMPT_R of its
+     OWN solved landing, leaves `minUnderKeelM` and is judged on its own floor instead -
+     and the floor is stronger than the one it left, because it is the design constant
+     rather than a sign test: the stem must never have less than 0.28 m of water under
+     it. A ferry that drove up the shingle, or a landing solver that returned a strip
+     that dries, still fails. Every other point of every other hull, and the ferry's own
+     midships and transom, keep the keel test unchanged - which is exactly the pair of
+     stations `fleetLandings` itself floats at draft + 0.35 and draft + 0.45. */
+  let land = { water: 1e9, uk: 1e9, n: 0, boat: null, t: null, veer: null };
+  /* The radius is overridable so the exemption can be FALSIFIED rather than trusted:
+     `__navFleetClearance({ exemptR: 0 })` exempts nothing and has to reproduce the old
+     reading exactly, which is the only way to show that what the exemption removes is the
+     landing and nothing else. */
+  const exR = o.exemptR === undefined ? FLEET_LAND_EXEMPT_R : o.exemptR;
   for (const v of veers){
     window.__navConditions({ windDeg: v }, false);
     for (let t = 0; t <= tMax; t += dt){
@@ -25039,7 +25354,8 @@ window.__navFleetClearance = function (opts){
         const T = FLEET_TYPES[J.type];
         fleetMeshes[J.type].getMatrixAt(J.slot, M);
         A.set(0, 0, 0).applyMatrix4(M); B.set(-T.loa, 0, 0).applyMatrix4(M);
-        seg.push({ key: T.key + '-' + J.k, a: A.toArray(), b: B.toArray(), r: 0.5 * T.beam, T });
+        seg.push({ key: T.key + '-' + J.k, a: A.toArray(), b: B.toArray(), r: 0.5 * T.beam, T,
+                   land: J.ferry && J.landing ? J.landing : null });
       }
       samples++;
       for (let i = 0; i < seg.length; i++){
@@ -25049,12 +25365,24 @@ window.__navFleetClearance = function (opts){
           if (q < hull.m) hull = { m: +q.toFixed(3), pair: S.key + ' / ' + seg[j].key, t, veer: v };
         }
         // both ends and the midpoint against the wreck, the Wallys and the bed
-        for (const P of [S.a, S.b, [(S.a[0] + S.b[0]) / 2, 0, (S.a[2] + S.b[2]) / 2]]){
+        const pts = [S.a, S.b, [(S.a[0] + S.b[0]) / 2, 0, (S.a[2] + S.b[2]) / 2]];
+        for (let q = 0; q < pts.length; q++){
+          const P = pts[q];
           const y = yachtClearance(P[0], 0.4, P[2], 400) - S.r;
           if (y < wally.m) wally = { m: +y.toFixed(3), boat: S.key, t, veer: v };
           const k = wreckClearance(P[0], 0.4, P[2], 400) - S.r;
           if (k < wreck.m) wreck = { m: +k.toFixed(3), boat: S.key, t, veer: v };
-          const u = -bedSmooth(P[0], P[2]) - S.T.draft;
+          const w = -bedSmooth(P[0], P[2]);
+          // q === 0 is the stem; S.land is non-null only on the ferry
+          const onLanding = q === 0 && S.land && exR > 0
+            && Math.hypot(P[0] - S.land.x, P[2] - S.land.z) <= exR;
+          if (onLanding){
+            land.n++;
+            if (w < land.water){ land.water = +w.toFixed(3); land.uk = +(w - S.T.draft).toFixed(3);
+                                 land.boat = S.key; land.t = t; land.veer = v; }
+            continue;
+          }
+          const u = w - S.T.draft;
           if (u < bed.m) bed = { m: +u.toFixed(3), boat: S.key, t, veer: v };
         }
       }
@@ -25063,10 +25391,21 @@ window.__navFleetClearance = function (opts){
   window.__navConditions({ windDeg: w0 }, false);
   fleetUpdate(saveT);
   window.__navActivity({ density: d0 });
+  const landOk = land.n === 0 || land.water >= FLEET_LAND_WATER_M - 1e-3;
   return { veersDeg: veers, tMaxS: tMax, dtS: dt, poseSamples: samples,
            minHullToHullM: hull, minHullToWallyM: wally, minHullToWreckM: wreck,
            minUnderKeelM: bed,
-           pass: hull.m > 0 && wally.m > 0 && wreck.m > 0 && bed.m > 0 };
+           landing: { exemptSamples: land.n, radiusM: exR,
+                      floorWaterM: FLEET_LAND_WATER_M,
+                      minStemWaterM: land.n ? land.water : null,
+                      minStemUnderKeelM: land.n ? land.uk : null,
+                      boat: land.boat, t: land.t, veer: land.veer, ok: landOk,
+                      note: 'the ferry stem inside its own landing, judged on the water '
+                          + 'under it rather than on its under-keel: it is aground there '
+                          + 'by design and floats at every other station' },
+           excludedFromUnderKeel: exR > 0
+             ? 'ferry stem within ' + exR + ' m of its landing' : 'nothing',
+           pass: hull.m > 0 && wally.m > 0 && wreck.m > 0 && bed.m > 0 && landOk };
 };
 
 /* ---- the fleet's own colour, on a mechanically pure mask.
